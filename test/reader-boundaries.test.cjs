@@ -104,13 +104,15 @@ table('identifiers are full addresses, and one that is written twice is mentione
   ['one child twice', 'REPEATED_MEMBER', packed([SERIAL, SERIAL])],
   ['one object twice', /^InvalidInput: .*duplicate list member/, own({ epcList: [SERIAL, SERIAL] })],
   ['two lots', 'quiet', lots({ epcClass: LOT, quantity: 1 }, { epcClass: LOT + 'B', quantity: 1 })],
+  ['a product with an amount', 'quiet', lots({ epcClass: 'https://id.gs1.org/01/09520123456788', quantity: 1 })],
   ['one lot in two amounts', 'REPEATED_MEMBER', lots({ epcClass: LOT, quantity: 1 }, { epcClass: LOT, quantity: 2 })],
   ['no list', /^InvalidInput: .*expected an array/, own({ epcList: SERIAL })],
 ]);
 
 const home = path => own({ epcList: ['https://id.gs1.org/' + path] });
 table('a GS1 Digital Link has one spelling, pairs of key and value, and a right check digit', [
-  ['a product', 'quiet', home('01/09520123456788')],
+  ['a product where single units are listed', 'LOT_IN_LIST_OF_UNITS', home('01/09520123456788')],
+  ['a lot there', 'LOT_IN_LIST_OF_UNITS', home('01/09520123456788/10/R7')],
   ['a serial number of a lot', 'quiet', home('01/09520123456788/10/R7/21/1001')],
   ['the same text as lot and serial number', 'quiet', home('01/09520123456788/10/7/21/7')],
   ['with a query', 'quiet', home('01/09520123456788/21/1001?linkType=gs1:pip')],

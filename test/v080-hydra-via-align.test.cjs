@@ -71,8 +71,8 @@ function transformation(id, time, inputs, outputs = [], { transformationID } = {
     eventTime: time,
     eventTimeZoneOffset: '+00:00',
     transformationID: transformationID || 'urn:example:t-' + id,
-    inputEPCList: inputs,
-    outputEPCList: outputs,
+    inputQuantityList: inputs.map(epcClass => ({ epcClass })),
+    outputQuantityList: outputs.map(epcClass => ({ epcClass })),
   };
 }
 
