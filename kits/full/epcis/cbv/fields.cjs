@@ -41,8 +41,11 @@ function normalize(doc, to) {
   events.forEach((event, i) => {
     const base = 'eventList[' + i + ']';
     walk(event, base, (obj, key, group, path) => {
-      const { entry, error, expanded } = classify(group, obj[key], ext);
+      const { entry, form, error, expanded } = classify(group, obj[key], ext);
       check(!error, path, error || 'unrecognized term', error);
+      // The event hash keeps an address below gs1.org as it is written. In
+      // another spelling the event would get another ID.
+      if (form === 'web' && obj[key] !== entry.web) return;
       if (entry) obj[key] = to === 'compact' ? entry.term : entry.web;
       else if (expanded && to === 'web') obj[key] = expanded;
     });

@@ -1,6 +1,6 @@
 'use strict';
 
-const { check, ProfileError } = require('../profile.cjs');
+const { check, expand, ProfileError } = require('../profile.cjs');
 const { envelope, validateEvent } = require('../validate.cjs');
 const { history } = require('../history.cjs');
 const { lookup } = require('./catalog.cjs');
@@ -41,19 +41,23 @@ function identityRole(id) {
   return level === 'instance' ? 'object' : 'class';
 }
 
-function roles(event, at, issue) {
+// Fields of a sensor element that hold an identifier or an address. The rules
+// below check a microorganism and a substance.
+const LINKS = ['deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules', 'uriValue', 'coordinateReferenceSystem'];
+function roles(event, ext, at, issue, strict) {
+  const full = value => expand(value, ext);
   function readable(value, path) {
-    const wrong = !/^urn:epc:(?:tag|raw):/i.test(value) && flaw(value);
+    const wrong = !/^urn:epc:(?:tag|raw):/i.test(full(value)) && flaw(full(value));
     if (!wrong) return true;
-    if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.');
+    if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.', !!wrong.reserved && !strict);
     else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
     return !wrong.sure;
   }
   function expect(value, expected, path) {
     if (!readable(value, path)) return;
-    const actual = identityRole(value);
+    const actual = identityRole(full(value));
     if (actual && actual !== expected) {
-      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(value)) {
+      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(full(value))) {
         issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
       } else {
         issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
@@ -68,7 +72,7 @@ function roles(event, at, issue) {
   }
   if (event.parentID) {
     // An AssociationEvent may explicitly associate a child with a location.
-    if (!(event.type === 'AssociationEvent' && identityRole(event.parentID) === 'place')) {
+    if (!(event.type === 'AssociationEvent' && identityRole(full(event.parentID)) === 'place')) {
       expect(event.parentID, 'object', at('parentID'));
     }
   }
@@ -85,8 +89,9 @@ function roles(event, at, issue) {
   event.sensorElementList?.forEach((element, i) => {
     const base = at('sensorElementList') + '[' + i + '].';
     [['sensorMetadata', element.sensorMetadata || {}], ...element.sensorReport.map((r, j) => ['sensorReport[' + j + ']', r])]
-      .forEach(([name, part]) => { if (part.deviceID) readable(part.deviceID, base + name + '.deviceID'); });
+      .forEach(([name, part]) => { for (const k of LINKS) if (part[k]) readable(part[k], base + name + '.' + k); });
   });
+  if (event.certificationInfo) [].concat(event.certificationInfo).forEach((v, i) => readable(v, at('certificationInfo') + '[' + i + ']'));
 }
 
 function physicalMeaning(event, at, issue, strict, unitChecks) {
@@ -170,18 +175,25 @@ const advice = {
   MeasurementURI: 'Use a web URI or a declared prefix for a measurement of your own.',
 };
 
-// Alerts of the plain check that the rules below do not repeat, with the
-// mode in which one is an error.
+// What the plain check says and the rules below do not repeat, with the modes
+// in which it is an error.
+const BOTH = ['compliant', 'compatible'];
 const NOTED = {
   NAME_WITHOUT_PREFIX: { code: 'NameWithoutPrefix' },
-  SENSOR_TIME_AFTER_EVENT: { code: 'SensorTimeAfterEvent', wrong: 'compliant' },
+  SENSOR_TIME_AFTER_EVENT: { code: 'SensorTimeAfterEvent', wrong: ['compliant'] },
   CONTEXT_NOT_READ: { code: 'ContextNotRead' },
   UNREAD_FIELD: { code: 'UnreadField' },
+  UNKNOWN_CBV_ATTRIBUTE: { code: 'UnknownCbvAttribute', wrong: BOTH },
+  LOCATION_ATTRIBUTE_IN_ILMD: { code: 'LocationAttributeInIlmd', wrong: ['compliant'] },
+  SENSOR_FIELD_CONFLICT: { code: 'SensorFieldTwice', wrong: ['compliant'] },
+  SENSOR_FIELD_REPEATED: { code: 'SensorFieldTwice', wrong: ['compliant'] },
+  CONTAINER_IN_ITSELF: { code: 'ContainerInItself', wrong: BOTH },
+  IDENTIFIER_NOT_ENCODED: { code: 'IdentifierNotEncoded' },
 };
 const noted = (issue, mode, root = '') => (kind, reason, detail, { path }) => {
-  if (kind !== 'alert' || !Object.hasOwn(NOTED, reason)) return;
-  const { code: id, wrong } = NOTED[reason];
-  issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', mode !== wrong);
+  if (!Object.hasOwn(NOTED, reason)) return;
+  const { code: id, wrong = [] } = NOTED[reason];
+  issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', !wrong.includes(mode));
 };
 
 function inspect(event, ext, path, mode, issue, seen, unitChecks) {
@@ -228,7 +240,7 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
   } else if (!UUID.test(event.eventID) && !HASH.test(event.eventID)) {
     issue('EventIDShape', at('eventID'), 'Use a UUID v1 or v4 URN or a CBV 2.0 Event Hash ID.', !strict);
   }
-  roles(event, at, issue);
+  roles(event, ext, at, issue, strict);
   physicalMeaning(event, at, issue, strict, unitChecks);
 }
 
@@ -243,13 +255,16 @@ function enforce(event, ext, path, mode) {
 function review(documents, mode = 'compliant') {
   modeName(mode);
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one document');
-  const findings = [], usage = new Map();
+  const findings = [], usage = new Map(), places = new Map();
   const unitChecks = { version: unitVersion, checked: 0, matched: 0, conflicts: 0, unverified: 0 };
   let events = 0, errors = 0, warnings = 0;
   function report(code, path, message, warning = false) {
     if (warning) warnings++;
     else errors++;
-    if (findings.length < 200) findings.push({ severity: warning ? 'warning' : 'error', code, path, message });
+    // An error takes the place of the last warning when the list is full.
+    const full = findings.length === 200, last = full && !warning ? findings.findLastIndex(x => x.severity === 'warning') : -1;
+    if (last >= 0) findings.splice(last, 1);
+    if (!full || last >= 0) findings.push({ severity: warning ? 'warning' : 'error', code, path, message });
   }
   function count(entry, form) {
     if (!usage.has(entry.term)) usage.set(entry.term, { group: entry.group, term: entry.term, compact: 0, web: 0 });
@@ -268,7 +283,11 @@ function review(documents, mode = 'compliant') {
     }
     if (!data.events.length) report('NoEvents', root + 'eventList', 'There is no event here, so nothing was checked.', true);
     events += data.events.length;
-    data.events.forEach((event, j) => inspect(event, data.ext, root + 'eventList[' + j + ']', mode, report, count, unitChecks));
+    data.events.forEach((event, j) => {
+      const place = root + 'eventList[' + j + ']';
+      places.set(String(event?.eventID), place);
+      inspect(event, data.ext, place, mode, report, count, unitChecks);
+    });
   });
   let historySummary = null;
   if (!errors) {
@@ -280,7 +299,9 @@ function review(documents, mode = 'compliant') {
       if (h.unresolved.length) report('UnresolvedCorrection', 'correctiveEventIDs', 'Load missing replacements before tracing.', true);
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
-      report(e.code, e.path, e.reason);
+      // A conflict may name its event. A report says where that one is.
+      const longest = [...places].sort((a, b) => b[0].length - a[0].length);
+      report(e.code, e.path, longest.reduce((reason, [id, place]) => reason.replaceAll(id, () => place), e.reason));
     }
   }
   return { profile: 'epcis/cbv/2.0/' + mode, scope: 'local checks only', valid: !errors,

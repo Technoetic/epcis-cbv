@@ -47,7 +47,8 @@ const reports = (docs, root = RAW) => ({ trace: trace(history(docs), root), stat
   blast: blastRadius(docs, { root }), weighted: weightedBlastRadius(docs, { root }), judgment: judge(docs, { root }) });
 const READER = ['CONTEXT_NOT_READ', 'NAME_WITHOUT_PREFIX', 'UNREADABLE_IDENTIFIER', 'IDENTIFIER_PREFIX_NOT_READ', 'UNDECLARED_PREFIX', 'UNKNOWN_SENSOR_TERM',
   'SENSOR_TIME_AFTER_EVENT', 'UNREAD_FIELD', 'NO_EVENTS', 'DERIVED_EVENT_ID', 'EVENT_ID_FROM_SAME_CONTENT', 'DUPLICATE_EVENT', 'REPEATED_MEMBER',
-  'OWN_SENSOR_TERM', 'MASTER_DATA_NOT_READ', 'NAMESPACE_WITHOUT_ENDING', 'PREFIX_NOT_A_SCHEME_NAME'];
+  'OWN_SENSOR_TERM', 'MASTER_DATA_NOT_READ', 'NAMESPACE_WITHOUT_ENDING', 'PREFIX_NOT_A_SCHEME_NAME', 'UNKNOWN_CBV_ATTRIBUTE', 'LOCATION_ATTRIBUTE_IN_ILMD',
+  'GS1_NAME_NOT_COMPARED', 'SENSOR_FIELD_CONFLICT', 'SENSOR_FIELD_REPEATED', 'IDENTIFIER_NOT_ENCODED', 'CONTAINER_IN_ITSELF'];
 const from = list => list.filter(x => READER.includes(x.reason)).map(x => x.reason + ' ' + x.count);
 // { report: [reasons of the reader among the alerts, among the notices] }, reports without any left out.
 function told(all) {

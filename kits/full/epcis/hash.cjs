@@ -63,7 +63,7 @@ function decimal(text, path) {
 
 function numeral(value, path) {
   settle(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER && !Object.is(value, -0), path,
-    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'JSON does not keep every digit of a number this large. Write it as text in quotes');
+    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'a number this large has no agreed spelling. Write it as text in quotes in a field of your own. For a sensor value give this event a UUID as its eventID');
   // JavaScript switches to an exponent below 0.000001.
   const m = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(String(value));
   return m ? m[1] + '0.' + '0'.repeat(m[4] - 1) + m[2] + (m[3] || '') : String(value);
@@ -167,7 +167,9 @@ function vocabulary(group, value, path, ns) {
   const hit = lookup(text);
   if (hit) {
     settle(hit.entry.group === group, path, 'this is a term of another CBV vocabulary. Use one that belongs in this field');
-    return hit.entry.web;
+    // Rule 15 completes a short name. An address that is already in full stays
+    // as it is, also below gs1.org instead of ref.gs1.org.
+    return /^https:/.test(text) ? text : hit.entry.web;
   }
   settle(/^[a-z][a-z0-9+.-]*:./i.test(text), path, 'unknown CBV term. Check the spelling with cbv list, or write a term of your own as a full URI');
   settle(!ns.has(text.split(':', 1)[0]), path, 'write a private term as its full URI, the standard does not say how a prefix is hashed');

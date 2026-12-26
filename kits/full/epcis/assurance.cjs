@@ -65,7 +65,8 @@ const EVENT = '/epcisBody/eventList/0/';
 const REPORT = EVENT + 'sensorElementList/0/sensorReport/0';
 const EXT = 'https://example.org/vocab/';
 const OTHER_ID = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab7000bb';
-const sense = report => doc => { ev(doc).sensorElementList = [{ sensorReport: [report] }]; };
+const sense = (report, sensorMetadata) => doc => { ev(doc).sensorElementList = [{ ...(sensorMetadata && { sensorMetadata }), sensorReport: [report] }]; };
+const made = ilmd => doc => { Object.assign(ev(doc), { action: 'ADD', bizStep: 'commissioning', disposition: 'active', ilmd }); };
 const declaration = (reason, ...correctiveEventIDs) => ({ declarationTime: '2026-12-16T14:00:00+09:00', reason,
   ...(correctiveEventIDs.length ? { correctiveEventIDs } : {}) });
 
@@ -231,6 +232,31 @@ const CASES = [
   { id: 'sensor-time-after-event', rule: 'A sensor time is not later than the event time',
     expect: { code: 'SensorTimeAfterEvent', pointer: REPORT + '/time' },
     mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T13:00:01+09:00' }) },
+  { id: 'sensor-field-in-two-places', rule: 'A field of a sensor element is given for all reports or in a report, not in both',
+    expect: { code: 'SensorFieldTwice', pointer: REPORT + '/time' },
+    mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T12:00:00+09:00' }, { time: '2026-12-16T11:00:00+09:00' }) },
+  { id: 'sensor-field-repeated', rule: 'The same value in both places is one too many as well',
+    expect: { code: 'SensorFieldTwice', pointer: REPORT + '/time' },
+    mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T12:00:00+09:00' }, { time: '2026-12-16T03:00:00Z' }) },
+  { id: 'unknown-cbv-attribute', rule: 'A master data attribute under the CBV address is one of the CBV',
+    expect: { code: 'UnknownCbvAttribute', pointer: EVENT + 'ilmd/cbvmda:lotNo' },
+    mutate: made({ 'cbvmda:lotNo': 'R7' }) },
+  { id: 'place-attribute-in-ilmd', rule: 'An attribute of a place or a party is not used in ilmd',
+    expect: { code: 'LocationAttributeInIlmd', pointer: EVENT + 'ilmd/cbvmda:city' },
+    mutate: made({ 'cbvmda:city': 'Seoul' }) },
+  { id: 'minted-gs1-urn', rule: 'An identifier cannot be minted below urn:epcglobal:',
+    expect: { code: 'IdentifierSyntax', pointer: EVENT + 'bizLocation/id' },
+    mutate: doc => { ev(doc).bizLocation = { id: 'urn:epcglobal:cbv:site:123' }; } },
+  { id: 'container-in-itself', rule: 'A container is not among its own contents, however it is spelled',
+    expect: { code: 'ContainerInItself', pointer: '/epcisBody/eventList/0' },
+    mutate: doc => {
+      const { epcList, ...event } = ev(doc);
+      doc.epcisBody.eventList[0] = { ...event, type: 'AggregationEvent', parentID: SSCC, childEPCs: [...epcList, 'urn:epc:id:sscc:9520123.0456789123'] };
+    } },
+  { id: 'identifier-not-encoded', rule: 'A character that a URI does not allow is reported, because a partner may refuse or change it',
+    expect: { code: 'IdentifierNotEncoded', pointer: EVENT + 'epcList/0' },
+    mutate: doc => { ev(doc).epcList = ['https://example.org/item/{1001}']; },
+    severity: 'warning' },
   { id: 'name-without-prefix', rule: 'A name without a prefix inside an extension is reported, because JSON-LD drops it',
     expect: { code: 'NameWithoutPrefix', pointer: '/epcisBody/eventList/0' },
     mutate: doc => {
@@ -323,6 +349,13 @@ const CASE_TIERS = {
   'unregistered-organism': 'external-reference',
   'alert-without-value': 'standard-clause',
   'sensor-time-after-event': 'standard-clause',
+  'sensor-field-in-two-places': 'standard-clause',
+  'sensor-field-repeated': 'standard-clause',
+  'unknown-cbv-attribute': 'standard-clause',
+  'place-attribute-in-ilmd': 'standard-clause',
+  'minted-gs1-urn': 'standard-clause',
+  'container-in-itself': 'synthetic-fixture',
+  'identifier-not-encoded': 'synthetic-fixture',
   'name-without-prefix': 'synthetic-fixture',
   'context-not-read': 'synthetic-fixture',
   'unread-field': 'synthetic-fixture',

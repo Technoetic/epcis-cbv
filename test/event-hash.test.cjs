@@ -67,6 +67,13 @@ test('extensions in every place and identifiers in every field count', () => {
   assert.equal(of('extension value as an SGTIN URN'), of('extension value as a custom Digital Link'));
   assert.equal(of('transformationID as a GDTI URN'), of('transformationID on a custom domain'));
   assert.equal(of('epcList on a custom domain'), of('no extension'));
+  // The three addresses of one term are three texts. Only a short name is completed.
+  const [gs1, www, ref] = ['gs1.org', 'www.gs1.org', 'ref.gs1.org'].map(host => of('type below https://' + host + '/voc/'));
+  assert.equal(new Set([gs1, www, ref]).size, 3);
+  for (const type of ['Temperature', 'gs1:Temperature']) {
+    assert.equal(hashOf(preHash({ ...base, ...sensors({ type, value: 4.2, uom: 'CEL' }) }, ext)), ref, type);
+    assert.equal(eventHash({ ...base, ...sensors({ type, value: 4.2, uom: 'CEL' }) }, ext).eventID, ref, type);
+  }
 });
 
 test('the order of fields, list members and white space does not change the hash', () => {

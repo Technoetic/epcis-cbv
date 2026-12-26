@@ -3,7 +3,7 @@
 const { CONTEXT, PREDECLARED, TYPES, OFFSET, ProfileError, check, object, list, distinct, instant, uri, expand,
   classify, term, context } = require('./profile.cjs');
 const { ignore } = require('./notes.cjs');
-const { flaw, namesMany } = require('./identity.cjs');
+const { flaw, keyOf, namesMany } = require('./identity.cjs');
 
 const COMMON = 'type eventID eventTime eventTimeZoneOffset recordTime errorDeclaration certificationInfo bizStep disposition readPoint bizLocation bizTransactionList sourceList destinationList sensorElementList';
 const EXTRA = {
@@ -62,8 +62,39 @@ function ownName(key, path, at, nested) {
 
 // Master data attributes of the CBV with type Date (sections 9.1.1 and 9.2),
 // and the certification dates of the GS1 Web Vocabulary.
-const DATES = new RegExp('^urn:epcglobal:cbv:mda:?(?:bestBeforeDate|firstFreezeDate|harvestEndDate|harvestStartDate|itemExpirationDate|sellByDate)$|' +
+const DATES = new RegExp('^urn:epcglobal:cbv:mda[:#]?(?:bestBeforeDate|firstFreezeDate|harvestEndDate|harvestStartDate|itemExpirationDate|sellByDate)$|' +
   '^https://(?:(?:ref|www)\\.)?gs1\\.org/voc/(?:certification\\w*|initialCertification)Date$');
+
+// The names of CBV 2.0 section 9: those of trade items with their parts, and
+// those of places and parties, which section 9.3 forbids in ILMD. Its own
+// example has additionalPartyID there. The text prints one name in two ways.
+const ATTRIBUTES = new Set(('additionalTradeItemIdentification additionalTradeItemID additionalTradeItemIDTypeCode addtionalTradeItemIDTypeCode ' +
+  'tradeItemIDTypeCode countryOfOrigin countryOfExport descriptionShort dosageFormType drainedWeight functionalName grossWeight ' +
+  'manufacturerOfTradeItemPartyName netContentDescription netWeight measurement measurementUnitCode labelDescription preservationTechniqueCode ' +
+  'regulatedProductName speciesForFisheryStatisticsPurposesCode speciesForFisheryStatisticsPurposesName strengthDescription ' +
+  'tradeItemConditionCode tradeItemDescription lotNumber bestBeforeDate firstFreezeDate growingMethodCode harvestEndDate harvestStartDate ' +
+  'itemExpirationDate productionMethodForFishAndSeafoodCode sellByDate storageStateCode unloadingPort farmList farm farmIdentification ' +
+  'farmIdentificationTypeCode vesselCatchInformationList vesselCatchInformation vesselOperatorGLN vesselID vesselName vesselFlagState ' +
+  'catchArea fishingGearTypeCode economicZone fishConservationReferenceSizeCode certificationList certification certificationAgency ' +
+  'certificationAgencyURL certificationAuditDate certificationEndDate certificationIdentification certificationStandard certificationStartDate ' +
+  'certificationStatement certificationStatus certificationSubject certificationType certificationURI certificationValue ' +
+  'initialCertificationDate additionalPartyID partyIDTypeCode').split(' '));
+const PLACE_ATTRIBUTES = new Set(('site sst ssa ssd name streetAddressOne streetAddressTwo streetAddressThree city state postalCode ' +
+  'countryCode latitude longitude geoLocation geoFence additionalPartyIdentification').split(' '));
+
+// A name in an address space of GS1. Partners look for the exact name, so a
+// misspelled one is lost on the way without an error. CBV 2.0 section 6.2 allows
+// no other name below urn:epcglobal:cbv: and urn:epc: than its own.
+function gs1Name(full, path, at, inILMD) {
+  const name = /^urn:epcglobal:cbv:mda[:#]?(.*)$/i.exec(full)?.[1] ?? (/^urn:(?:epcglobal:cbv|epc):/i.test(full) ? '' : undefined);
+  if (name === undefined) {
+    if (/^https?:\/\/(?:(?:ref|www)\.)?gs1\.org\/(?:voc|cbv)\//i.test(full)) at.tell('notice', 'GS1_NAME_NOT_COMPARED', 'a name of the GS1 Web Vocabulary is kept as it is. This tool has no list of those names, so check the spelling', path);
+  } else if (PLACE_ATTRIBUTES.has(name)) {
+    if (inILMD) at.tell('alert', 'LOCATION_ATTRIBUTE_IN_ILMD', 'an attribute of a place or a party describes no trade item, and CBV 2.0 section 9.3 forbids it in ilmd. Move it to the master data of the header', path);
+  } else if (!ATTRIBUTES.has(name)) {
+    at.tell('alert', 'UNKNOWN_CBV_ATTRIBUTE', 'not a master data attribute of CBV 2.0 section 9, so nobody will find it. Check the spelling and the case, or use a prefix of your own', path);
+  }
+}
 
 function isDate(value) {
   if (Array.isArray(value)) return value.length > 0 && value.every(isDate);
@@ -88,6 +119,8 @@ function own(obj, known, path, at, depth = 0) {
   for (const [k, value] of Object.entries(obj)) {
     if (known.includes(k)) continue;
     const full = ownName(k, path, at, depth > 0);
+    // Inside a field of one's own, a name or a city may belong to anything.
+    gs1Name(full, shown(k) === 'a field' ? path : path + '.' + k, at, depth === 0 && path.endsWith('.ilmd'));
     check(!DATES.test(full) || isDate(value), path, shown(k) + ' needs a date such as 2027-12-16, 2027-12 or 2027');
     extension(value, path, at, depth + 1);
   }
@@ -118,14 +151,31 @@ function link(value, path, at) {
   return value;
 }
 
+// RFC 3986 knows no Korean letters and no { } | ^ or backtick. Many programs
+// take them, some refuse them, and some change them on the way.
+function encoded(value, path, at) {
+  if (/[^\w\-.~:/?#[\]@!$&'()*+,;=%]/.test(value) && !flaw(expand(value, at.ext))) {
+    at.tell('notice', 'IDENTIFIER_NOT_ENCODED', 'an identifier with a character that RFC 3986 does not allow in a URI. A partner may refuse or change it. Write it percent-encoded, such as %EA%B0%80, and in the same way everywhere', path);
+  }
+  return value;
+}
+
+const identifier = (value, path, at) => encoded(link(value, path, at), path, at);
+
+// One thing may be spelled as a URN, as a Digital Link or with a prefix.
+const keyIn = (id, at) => keyOf(expand(id, at.ext));
+
+function repeated(ids, path, at) {
+  if (new Set(ids.map(id => keyIn(id, at))).size < ids.length) at.tell('notice', 'REPEATED_MEMBER', 'the same identifier is in one list more than once, perhaps in two spellings', path);
+  return ids;
+}
+
 // The schema asks for distinct members in epcList of an ObjectEvent and in the
 // EPC lists of a TransformationEvent only.
 function uris(values, path, at, unique = false) {
   if (values === undefined) return [];
-  const all = list(values, path).map((x, i) => link(x, path + '[' + i + ']', at));
-  if (unique) return distinct(all, path);
-  if (new Set(all).size < all.length) at.tell('notice', 'REPEATED_MEMBER', 'the same identifier is in one list more than once', path);
-  return all;
+  const all = list(values, path).map((x, i) => identifier(x, path + '[' + i + ']', at));
+  return repeated(unique ? distinct(all, path) : all, path, at);
 }
 
 function quantities(values, path, at) {
@@ -134,7 +184,7 @@ function quantities(values, path, at) {
   list(values, path).forEach((q, i) => {
     const p = path + '[' + i + ']';
     fields(q, 'epcClass quantity uom', p);
-    keys.push(link(q.epcClass, p + '.epcClass', at));
+    keys.push(identifier(q.epcClass, p + '.epcClass', at));
     if (q.quantity === undefined) {
       check(q.uom === undefined, p, 'a unit requires a quantity');
       return;
@@ -144,13 +194,13 @@ function quantities(values, path, at) {
     p, 'expected a positive integer count or a positive amount with a unit');
   });
   // The same lot in two amounts, for example from two pallets, is normal.
-  if (new Set(keys).size < keys.length) at.tell('notice', 'REPEATED_MEMBER', 'the same identifier is in one list more than once', path);
-  return keys;
+  return repeated(keys, path, at);
 }
 
 // A term of bizStep, disposition, reason or a list type.
 function vocabulary(kind, value, path, at) {
   const compact = term(kind, value, path, at.ext);
+  encoded(value, path, at);
   if (classify(kind, value, at.ext).error === 'UnboundPrefix') {
     uri(value, path);
     at.tell('alert', 'UNDECLARED_PREFIX', 'a term with a prefix that @context does not declare is read as a private term', path);
@@ -167,8 +217,18 @@ function sensorTerm(kind, value, path, at) {
     path, 'unknown term for ' + { MeasurementType: 'a measurement type', SensorAlertType: 'an exception', Comp: 'a component' }[kind] +
       '. Check the spelling, or use a term of your own under a declared prefix');
   uri(expand(value, at.ext), path);
+  encoded(value, path, at);
   if (error) at.tell('alert', 'UNKNOWN_SENSOR_TERM', 'not a term of the standard and not a private term with a declared address (' + error + ')', path);
   else at.tell('notice', 'OWN_SENSOR_TERM', 'a private term, its meaning is not known here', path);
+}
+
+// EPCIS 2.0.1 section 7.3.7.1: a field that is given for the whole element is
+// not given again in a report. Two values leave open which one counts.
+const SHARED = ['time', 'deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod'];
+function twice(name, whole, single, path, at) {
+  const same = name === 'time' ? instant(whole, path) === instant(single, path) : keyIn(whole, at) === keyIn(single, at);
+  if (same) at.tell('notice', 'SENSOR_FIELD_REPEATED', 'EPCIS 2.0.1 section 7.3.7.1 allows this field in sensorMetadata or in sensorReport, not in both. Both have the same value. Leave one out', path);
+  else at.tell('alert', 'SENSOR_FIELD_CONFLICT', 'this field has one value in sensorMetadata and another in sensorReport. EPCIS 2.0.1 section 7.3.7.1 allows it in one of them only, and nobody can tell which value counts. Leave one out', path);
 }
 
 function sensors(values, path, at, when) {
@@ -184,7 +244,7 @@ function sensors(values, path, at, when) {
     check(!(time.startTime >= time.endTime), p, 'empty or inverted sensor interval');
     for (const k of Object.keys(time)) late(k === 'startTime' ? time[k] + 1n : time[k], p + '.' + k);
     const links = ['deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules'];
-    for (const k of links) if (k in meta) link(meta[k], p + '.' + k, at);
+    for (const k of links) if (k in meta) identifier(meta[k], p + '.' + k, at);
     list(element.sensorReport, p + '.sensorReport', 1).forEach((r, j) => {
       const key = p + '.sensorReport[' + j + ']';
       fields(r, 'type exception deviceID deviceMetadata rawData dataProcessingMethod bizRules time microorganism chemicalSubstance coordinateReferenceSystem value component stringValue booleanValue hexBinaryValue uriValue minValue maxValue meanValue sDev percRank percValue uom', key, at);
@@ -193,7 +253,8 @@ function sensors(values, path, at, when) {
       if ('exception' in r) sensorTerm('SensorAlertType', r.exception, key + '.exception', at);
       if ('component' in r) sensorTerm('Comp', r.component, key + '.component', at);
       if ('time' in r) late(instant(r.time, key + '.time'), key + '.time');
-      for (const k of [...links, 'uriValue', 'microorganism', 'chemicalSubstance', 'coordinateReferenceSystem']) if (k in r) link(r[k], key + '.' + k, at);
+      for (const k of [...links, 'uriValue', 'microorganism', 'chemicalSubstance', 'coordinateReferenceSystem']) if (k in r) identifier(r[k], key + '.' + k, at);
+      for (const k of SHARED) if (k in meta && k in r) twice(k, meta[k], r[k], key + '.' + k, at);
       if ('uom' in r) check(typeof r.uom === 'string' && UOM.test(r.uom), key, 'invalid unit. EPCIS 2.0.1 section 7.3.7.1.5 asks for a code of 2 or 3 characters from UN/ECE Recommendation 20, such as CEL');
       for (const k of ['value', 'minValue', 'maxValue', 'meanValue', 'sDev', 'percRank', 'percValue']) {
         if (k in r) check(Number.isFinite(r[k]), key + '.' + k, 'expected a number');
@@ -214,19 +275,19 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   check(TYPES.includes(ev.type), name('type'), 'expected one of the five EPCIS event types');
   const at = scope(ext, note, typeof ev.eventID === 'string' ? ev.eventID : undefined);
   fields(ev, COMMON + ' ' + EXTRA[ev.type], path, at);
-  if ('eventID' in ev) link(ev.eventID, name('eventID'), at);
+  if ('eventID' in ev) identifier(ev.eventID, name('eventID'), at);
   const when = instant(ev.eventTime, name('eventTime'));
   check(typeof ev.eventTimeZoneOffset === 'string' && OFFSET.test(ev.eventTimeZoneOffset),
     name('eventTimeZoneOffset'), 'expected an offset from -14:00 to +14:00');
   if ('recordTime' in ev) instant(ev.recordTime, name('recordTime'));
-  for (const k of ['parentID', 'transformationID']) if (k in ev) link(ev[k], name(k), at);
+  for (const k of ['parentID', 'transformationID']) if (k in ev) identifier(ev[k], name(k), at);
   if (ev.type !== 'TransformationEvent') {
     check(['ADD', 'OBSERVE', 'DELETE'].includes(ev.action), name('action'), 'expected ADD, OBSERVE or DELETE');
   }
   for (const k of ['readPoint', 'bizLocation']) {
     if (!(k in ev)) continue;
     fields(ev[k], 'id', name(k), at);
-    link(ev[k].id, name(k) + '.id', at);
+    identifier(ev[k].id, name(k) + '.id', at);
   }
   if ('bizStep' in ev) vocabulary('BizStep', ev.bizStep, name('bizStep'), at);
   if ('disposition' in ev) vocabulary('Disp', ev.disposition, name('disposition'), at);
@@ -249,7 +310,7 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
     list(ev[key], name(key)).forEach((item, i) => {
       const p = name(key) + '[' + i + ']';
       fields(item, k + ' type', p);
-      link(item[k], p + '.' + k, at);
+      identifier(item[k], p + '.' + k, at);
       if (k !== 'bizTransaction' || 'type' in item) vocabulary(k === 'bizTransaction' ? 'BTT' : 'SDT', item.type, p + '.type', at);
     });
   }
@@ -290,6 +351,9 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
     check(ev.parentID || (ev.type === 'AggregationEvent' && ev.action === 'OBSERVE'), name('parentID'), 'missing parent');
     check(children.length || ev.action === 'DELETE', path, 'expected children or DELETE all');
     check(!children.includes(ev.parentID), path, 'parent cannot contain itself');
+    if ('parentID' in ev && children.some(id => keyIn(id, at) === keyIn(ev.parentID, at))) {
+      at.tell('alert', 'CONTAINER_IN_ITSELF', 'the container is in the list of its own contents, in another spelling. Correct one of the two', path);
+    }
   }
   return ev;
 }
@@ -301,13 +365,13 @@ function masterData(values, path, at) {
     uri(object(vocabularyType, p).type, p + '.type');
     list(vocabularyType.vocabularyElementList ?? [], p + '.vocabularyElementList').forEach((element, j) => {
       const e = p + '.vocabularyElementList[' + j + ']';
-      uri(object(element, e).id, e + '.id');
+      encoded(uri(object(element, e).id, e + '.id'), e + '.id', at);
       list(element.attributes ?? [], e + '.attributes').forEach((x, k) => {
         const a = e + '.attributes[' + k + ']';
-        uri(object(x, a).id, a + '.id');
+        gs1Name(expand(uri(object(x, a).id, a + '.id'), at.ext), a + '.id', at, false);
         check(x.attribute === undefined || ['string', 'number'].includes(typeof x.attribute) || object(x.attribute, a), a, 'expected text, a number or an object');
       });
-      list(element.children ?? [], e + '.children').forEach((x, k) => uri(x, e + '.children[' + k + ']'));
+      list(element.children ?? [], e + '.children').forEach((x, k) => encoded(uri(x, e + '.children[' + k + ']'), e + '.children[' + k + ']', at));
     });
   });
   if (values.length) at.tell('notice', 'MASTER_DATA_NOT_READ', 'master data is accepted, but no answer uses it', path);

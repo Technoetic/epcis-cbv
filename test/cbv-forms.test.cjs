@@ -19,7 +19,7 @@ const SERIAL = 'https://id.gs1.org/01/09520123456788/21/1001';
 const event = (more = {}) => ({ type: 'ObjectEvent', eventID: 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab7000aa', eventTime: '2026-12-16T13:00:00+09:00',
   eventTimeZoneOffset: '+09:00', action: 'OBSERVE', bizStep: 'shipping', disposition: 'in_transit', epcList: [SERIAL], ...more });
 const document = e => ({ '@context': [CONTEXT, { ext: 'https://example.com/vocab/' }], type: 'EPCISDocument', schemaVersion: '2.0',
-  creationDate: '2026-12-16T17:30:00+09:00', epcisBody: { eventList: [e] } });
+  creationDate: '2026-12-16T17:30:00+09:00', epcisBody: { eventList: [JSON.parse(JSON.stringify(e))] } });
 const codes = (e, mode) => review([document(e)], mode).findings.map(f => f.code);
 const measured = (type, more = {}) => event({ sensorElementList: [{ sensorReport: [{ type, value: 4, uom: 'CEL', ...more }] }] });
 const alerts = e => history([document(e)]).alerts.map(a => a.reason);
@@ -60,7 +60,10 @@ test('validate, the CBV check, the hash, the query and the trace agree about the
   for (const type of temperature) {
     const e = measured(type);
     assert.deepEqual([alerts(e), codes(e), codes(e, 'compatible')], [[], [], []], type);
-    assert.equal(eventHash(e).eventID, measure, type);
+    // The hash completes a short name and keeps an address as it is written.
+    assert.equal(eventHash(e).eventID === measure, !type.startsWith('https://gs1.org/'), type);
+    // Another spelling for the same event must not cost it its ID.
+    for (const to of ['compact', 'web']) assert.equal(eventHash(normalize(document(e), to).epcisBody.eventList[0]).eventID, eventHash(e).eventID, type + ' ' + to);
     assert.deepEqual(codes(measured(type, { uom: 'KGM' })), ['UnitMismatch'], type);
   }
 });
@@ -85,6 +88,7 @@ test('the sending and the receiving check see a wrong check digit in every GS1 k
   const HOME = 'https://id.gs1.org/';
   const transaction = bizTransaction => event({ bizTransactionList: [{ type: 'po', bizTransaction }] });
   const object = id => event({ epcList: [id] });
+  const process = transformationID => ({ ...event(), type: 'TransformationEvent', action: undefined, epcList: undefined, transformationID, outputEPCList: [SERIAL] });
   for (const [name, make, right, wrong] of [
     ['GRAI', object, HOME + '8003/09520123456788A1', HOME + '8003/09520123456789A1'],
     ['ITIP', object, HOME + '8006/095201234567880102/21/A1', HOME + '8006/095201234567890102/21/A1'],
@@ -95,6 +99,8 @@ test('the sending and the receiving check see a wrong check digit in every GS1 k
     ['GSIN', transaction, HOME + '402/95201234567890122', HOME + '402/95201234567890120'],
     ['GLN of a transaction', transaction, 'urn:epcglobal:cbv:bt:9520123456788:PO-1', 'urn:epcglobal:cbv:bt:9520123456789:PO-1'],
     ['GLN of a transaction, length', transaction, 'urn:epcglobal:cbv:bt:9520123456788:PO-1', 'urn:epcglobal:cbv:bt:952012345678:PO-1'],
+    ['GLN of a transformation', process, 'urn:epcglobal:cbv:xform:9520123456788:W-1', 'urn:epcglobal:cbv:xform:9520123456789:W-1'],
+    ['a colon in the number of a transformation', process, 'urn:epcglobal:cbv:xform:9520123456788:W-1', 'urn:epcglobal:cbv:xform:9520123456788:W:1'],
     ['serial number', object, HOME + '01/09520123456788/21/' + 'A'.repeat(20), HOME + '01/09520123456788/21/' + 'A'.repeat(21)],
   ]) {
     for (const mode of ['compliant', 'compatible']) {

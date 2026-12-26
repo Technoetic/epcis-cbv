@@ -258,6 +258,31 @@ test('lossless input checks reject duplicate keys, malformed UTF-8 and precision
   assert.deepEqual(parse('{"a":[{"a":1.0},{"a":0.30}],"q":"a\\\"b"}'), { a: [{ a: 1 }, { a: 0.3 }], q: 'a"b' });
 });
 
+test('a number is kept as it is written, and one of a sensor report is a double', () => {
+  const report = (field, number, list = 'sensorReport') => '{"epcisBody":{"eventList":[{},{"sensorElementList":[{"' + list + '":[{"a":1},{"' + field + '":' + number + '}]}]}]}}';
+  const read = text => { try { return parseJSON(Buffer.from(text)); } catch (e) { return [e.code, e.path]; } };
+  const of = (...args) => { const doc = read(report(...args)); return Array.isArray(doc) ? doc : doc.epcisBody.eventList[1].sensorElementList[0][args[2] || 'sensorReport'][1][args[0]]; };
+  // Many programs write a double with 17 digits, and large ones with an exponent.
+  for (const field of ['value', 'minValue', 'maxValue', 'meanValue', 'sDev', 'percRank', 'percValue']) {
+    assert.deepEqual([of(field, '21.300000000000001'), of(field, '1.5e20')], [21.3, 1.5e20], field);
+  }
+  for (const [text, value] of [['0.10000000000000001', 0.1], ['150000000000000000000', 1.5e20], ['-1e150', -1e150], ['1e-7', 1e-7], ['4.0', 4], ['0.000', 0], ['3.0000000000000004', 3.0000000000000004],
+    ['0.1000000000000000055511151231257827021181583404541015625', 0.1], ['9007199254740992', 2 ** 53], ['1E+20', 1e20]]) assert.equal(of('value', text), value, text);
+  // Where digits are lost, the message names the place.
+  const place = field => ['Unsupported', 'eventList[1].sensorElementList[0].sensorReport[1].' + field];
+  for (const text of ['9007199254740993', '0.123456789012345678901', '1.1e150', '-1e300', '1.7976931348623157e308', '1e999', '-1e999', '1e-999', '0.' + '1'.repeat(101)]) assert.deepEqual(of('value', text), place('value'), text);
+  // In every other field the digits have to come out again.
+  for (const text of ['21.300000000000001', '1.5e20', '9007199254740992', '-9007199254740992']) {
+    assert.deepEqual(of('ext:value', text), place('ext:value'), text);
+    assert.deepEqual(of('value', text, 'ext:report'), ['Unsupported', 'eventList[1].sensorElementList[0].ext:report[1].value'], text);
+  }
+  assert.deepEqual([of('ext:value', '9007199254740991'), of('ext:value', '-0.5e3')], [2 ** 53 - 1, -500]);
+  for (const [text, path] of [['{"queryResults":1,"a":[[1,"x,y",{"b c":1e30}]]}', 'a[0][2].?'], ['1e30', 'JSON'], ['[1e30,1e31]', '[0]'], ['{"a":{"b":1,"c":2},"d":1e30}', 'd'],
+    ['{"epcisBody":{"queryResults":{"resultsBody":{"eventList":[{"q":1e30}]}}}}', 'eventList[0].q'], ['{"a":"1e30, 5","b":[{},[],1e30]}', 'b[2]']]) assert.deepEqual(read(text), ['Unsupported', path], text);
+  // What is no JSON at all is still called that.
+  for (const text of ['[1e30', '{"a":1e30,}', '1.2.3', '-', '[1 2]']) assert.throws(() => parseJSON(Buffer.from(text)), /malformed input/, text);
+});
+
 test('PG adapter requires loopback, explicit scope and plain DSN', () => {
   assert.equal(parseDatabase('postgres://user@[::1]:5432/lab').host, '::1');
   for (const db of ['postgres://a:pass@127.0.0.1:5432/lab', 'postgresql://u@localhost:5432/lab',
