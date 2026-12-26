@@ -160,10 +160,17 @@ test('a lead time says why it may be wrong', () => {
   const crate = 'https://id.gs1.org/8003/09521234000037X9', used = event('TransformationEvent', 5, { inputEPCList: [crate], outputEPCList: [item(0) + '/21/9'] });
   const doubtful = lineageLeadTime(history([doc([make(1, RAW, [UNIT]), used])]), RAW);
   assert.deepEqual([doubtful.leadTimeMinutes, doubtful.alerts.map(x => x.reason)], [0, ['UNKNOWN_INPUT_CONTENTS']]);
+  // Half of a process is named once, and what else is doubtful beside it.
+  const half = event('TransformationEvent', 6, { inputEPCList: [UNIT], transformationID: 'https://example.com/run/7' });
+  assert.deepEqual(lineageLeadTime(history([doc([make(1, RAW, [UNIT]), used, half])]), RAW).alerts.map(x => x.reason), ['PROCESS_WITHOUT_OUTPUT', 'UNKNOWN_INPUT_CONTENTS']);
+  const origin = event('TransformationEvent', 6, { outputEPCList: [item(0) + '/21/8'], transformationID: 'https://example.com/run/8' });
+  assert.deepEqual(lineageLeadTime(history([doc([make(1, RAW, [UNIT]), origin])]), RAW).alerts.map(x => x.reason), ['PROCESS_WITHOUT_INPUT']);
   // A pallet of unknown load that leaves is a question for a trace, not for a lead time.
   const events = [make(1, RAW, [UNIT]), scan(3, 'shipping', [OTHER_PALLET])];
   assert.deepEqual(trace(history([doc(events)]), RAW).alerts.map(x => x.reason), ['NO_KNOWN_CONTENTS']);
   assert.deepEqual(lineageLeadTime(history([doc(events)]), RAW).alerts, []);
+  const arrived = [make(1, RAW, [UNIT], { readPoint: { id: PLANT } }), scan(3, 'receiving', [UNIT], { readPoint: { id: SHOP } })];
+  assert.deepEqual([trace(history([doc(arrived)]), RAW).alerts.map(x => x.reason), lineageLeadTime(history([doc(arrived)]), RAW).alerts], [['ARRIVED_WITHOUT_LEAVING'], []]);
   // In a trace these findings stand among its own.
   assert.equal(Object.hasOwn(trace(history([doc(events)]), RAW, undefined, { leadTime: true }).leadTime, 'alerts'), false);
 });
@@ -180,6 +187,14 @@ test('a place that cannot be read may be any place', () => {
   assert.deepEqual([leaves(SHOP), leaves(PLANT)], [[1, 0], [0, 1]]);
   assert.deepEqual(leaves(BROKEN_PLACE), [1, 0]);
   assert.deepEqual(leaves('https://example.com/sites/3'), [0, 1]); // a name of their own, and not that of the shop
+  // Goods that turn up somewhere have left, unless it is the place at which they were.
+  const arrives = (made, there) => {
+    const at = id => (id ? { readPoint: { id } } : {});
+    const out = trace(history([doc([make(1, RAW, [UNIT], at(made)), scan(3, 'receiving', [UNIT], at(there))])]), RAW);
+    return [out.alerts, out.notices].map(list => list.filter(x => x.reason === 'ARRIVED_WITHOUT_LEAVING').length);
+  };
+  assert.deepEqual([arrives(PLANT, SHOP), arrives(PLANT, PLANT), arrives(PLANT, null)], [[1, 0], [0, 1], [0, 1]]);
+  assert.deepEqual([arrives(PLANT, BROKEN_PLACE), arrives(BROKEN_PLACE, BROKEN_PLACE), arrives(BROKEN_PLACE, SHOP)], [[1, 0], [0, 1], [1, 0]]);
 });
 
 test('an older judgment is reported as made by another calculation, not as edited', () => {
