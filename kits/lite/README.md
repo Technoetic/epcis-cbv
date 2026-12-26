@@ -54,7 +54,7 @@ node scripts/epcis.cjs check --project "<이 폴더>" --profile lite --fail-on-f
 psql -X -d trace_db -f sql/queries/q01_forward_lot.sql
 ```
 
-q01은 결과가 두 개입니다. **두 번째 결과를 먼저 보세요.** `ALERT` 행은 목록이 완전하지 않을 수 있다는 뜻이고, `NOTICE` 행은 참고 사항입니다. 폐기한 물품은 첫 번째 결과에 출하 칸이 빈 행으로 나오며, 두 번째 결과의 `SCRAPPED` 행으로 구별합니다. (NACH)
+q01은 결과가 두 개입니다. **두 번째 결과를 먼저 보세요.** `ALERT` 행은 목록이 완전하지 않을 수 있다는 뜻이고, `NOTICE` 행은 참고 사항입니다. 폐기한 물품은 첫 번째 결과에 출하 칸이 빈 행으로 나오며, 두 번째 결과의 `SCRAPPED` 행으로 구별합니다.
 
 고객과 출하 수량은 `SHIP` 이벤트의 `attributes`에서 읽습니다. 고객은 `customer`, 로트의 수량과 단위는 `quantity`와 `uom`에 적습니다. 빠지면 `ALERT`로 알립니다.
 
