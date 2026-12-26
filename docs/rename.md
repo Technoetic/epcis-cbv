@@ -82,7 +82,8 @@ git checkout v0.15.0
 **v0.15.0 이하**에서 v0.16.0으로 올리면 다음이 달라집니다. 나머지는 [v0.16.0 안내](releases/v0.16.0.md)에 있습니다.
 
 - Full 데이터베이스는 [이전 스크립트](upgrade-0.2.md#schema-016)를 실행해야 새 질의 파일을 쓸 수 있습니다. 실행하기 전에는 `q02` 같은 질의가 오류로 멈춥니다.
-- `cbv validate`가 전에 통과시킨 문서를 거절할 수 있습니다. GRAI, GSRN, GDTI 등의 검사숫자와 문서 머리의 모르는 필드를 이제 확인합니다.
+- `cbv validate`가 전에 통과시킨 문서를 거절할 수 있습니다. GRAI, GSRN, GDTI 등의 검사숫자를 이제 확인합니다.
+- 문서 머리에 표준에 없는 필드가 있으면 `trace`를 포함한 모든 명령이 종료 코드 1로 멈춥니다. 회사가 정한 필드라면 `@context`에 접두사를 선언하고 `ext:comment`처럼 적으세요.
 - v0.15.0으로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 검증 기록은 `--file`로 원본을 주었을 때 `checks.verdict`가 `reproduced`이면 판정이 그대로입니다. 판정은 원본으로 새로 만드세요.
 - 현장 수집기가 다른 컴퓨터의 데이터베이스에 연결한다면, 바꾸기 전에 `EDGE_PG_DSN`에 `sslmode=verify-full`과 CA 인증서를 적으세요. 없으면 시작하지 않습니다.
 - 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.16.0.md#exit-codes)를 확인하세요. 잘못된 문서에 `validate`를 쓰면 표준 출력이 비지 않고 `valid: false`가 나옵니다.

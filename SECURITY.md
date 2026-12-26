@@ -36,7 +36,7 @@ EPCIS is a local CLI, static analyzer (24 deterministic controls), PostgreSQL 17
 4. **No hardcoded secrets in kits:** Scaffolded SQL, Python edge workers, and ops configs use explicit placeholders (`REPLACE_WITH_*`) or environment variables (`PGTRACE_DB_DSN` / `PGTRACE_FIXTURE_PASSWORD`). Static control `T15` fails if hardcoded credentials appear in scripts, code, settings or SQL (the forms it looks for are listed in `docs/controls.md`).
 5. **Privilege boundaries in SQL kits:** `SECURITY DEFINER` audit/calibration functions pin `SET search_path = pg_catalog, pg_temp` and revoke `EXECUTE` from `PUBLIC` (`T18`). PgBouncer `user_lookup` blocks superusers (`NOT rolsuper`) and expired accounts (`rolvaliduntil`, `T20`).
 6. **Checked connection of the edge worker:** `edge_store_and_forward.py` does not start with a database on another host unless the DSN has `sslmode=verify-full` or `verify-ca`. `--allow-plaintext` turns this off and prints a warning at every start.
-7. **No program from the current folder:** `trace --db` and `query --db` look for `psql` only in the absolute folders of `PATH`.
+7. **No program from the current folder:** the database commands look for `psql` only in the absolute folders of `PATH`.
 
 ## EPCIS & CBV lab
 
