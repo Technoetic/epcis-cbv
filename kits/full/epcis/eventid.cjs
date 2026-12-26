@@ -49,12 +49,18 @@ function sameOrConflict(map, entries, reason) {
 function assertions(documents, note = ignore) {
   const prefixes = new Map(), types = new Map(), rows = [];
   documents.forEach((doc, i) => {
-    const tell = documents.length === 1 ? note : (kind, reason, detail, example) => note(kind, reason, detail, { document: i, ...example });
+    const unnamed = []; // findings inside events that get their ID below
+    const tell = (kind, reason, detail, example) => {
+      const found = documents.length === 1 ? { ...example } : { document: i, ...example };
+      note(kind, reason, detail, found);
+      const at = found.eventID === undefined && /^eventList\[(\d+)\]/.exec(found.path);
+      if (at) (unnamed[at[1]] ||= []).push(found);
+    };
     const events = validateDocument(doc, true, tell);
     const ext = context(doc['@context']);
     sameOrConflict(prefixes, ext, 'conflicting extension prefix. Two documents give one prefix different addresses, so rename it in one of them');
     sameOrConflict(types, ext[CONTEXT].types, 'conflicting value type for one extension field in two documents');
-    events.forEach((event, j) => rows.push({ event, ext, tell, path: 'eventList[' + j + ']' }));
+    events.forEach((event, j) => rows.push({ event, ext, tell, path: 'eventList[' + j + ']', found: unnamed[j] || [] }));
   });
   if (!rows.length) note('alert', 'NO_EVENTS', 'there is no event in the input, so nothing was checked');
 
@@ -73,6 +79,7 @@ function assertions(documents, note = ignore) {
       const event = { eventID: id || key, ...x.event };
       written.set(event, x.event);
       Object.assign(x, { event, derived: true });
+      for (const found of x.found) found.eventID = event.eventID;
       if (id) x.tell('notice', 'EVENT_ID_FROM_SAME_CONTENT', 'an event without eventID has the same content as one with an ID and is counted as that event', { eventID: id, path: x.path });
       else x.tell('notice', 'DERIVED_EVENT_ID', 'eventID is optional in EPCIS. These events have none, so an ID was made from their content for this report', { eventID: key, path: x.path });
     }

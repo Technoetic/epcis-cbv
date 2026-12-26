@@ -52,10 +52,10 @@ function history(documents) {
     }
   }
   check(ready.length === rows.size, 'correctiveEventIDs', 'cycle in corrections', 'Conflict');
-  return {
+  return note.addTo({
     raw: raw.sort(byTime), effective: effective.sort(byTime), replayed, absentOriginals,
-    unresolved: [...unresolved], context, ...note.result(),
-  };
+    unresolved: [...unresolved], context,
+  });
 }
 
 module.exports = { history };

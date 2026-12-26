@@ -5,7 +5,9 @@
 const { check, instant, term } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
-const { trace, lineageLeadTime } = require('./trace.cjs');
+const { trace, lineageLeadTime, ABOUT_THE_COUNT } = require('./trace.cjs');
+const { keyOf, flaw } = require('./identity.cjs');
+const { passOn } = require('./notes.cjs');
 const { compile } = require('./query.cjs');
 const { lookup, entries, groups } = require('./cbv/catalog.cjs');
 const { inspectIdentifier, toDigitalLink } = require('./digitallink.cjs');
@@ -93,6 +95,21 @@ function eventIdentifiers(ev) {
   return out;
 }
 
+// The alerts of a report, in the form that a disclosure uses for warnings.
+const asWarnings = alerts => alerts.map(({ reason, ...details }) => ({ code: reason, ...details }));
+
+// What the reader noticed about the events that a report selected. gaps are the
+// alerts of the trace behind the selection; what the reader noticed is among
+// them too, but about another choice of events.
+function notedAbout(h, events, more, gaps = []) {
+  const chosen = new Set(events.map(ev => ev.eventID)), inUse = new Set(h.effective.map(ev => ev.eventID));
+  const { alerts, notices } = passOn(h, id => (chosen.has(id) ? true : inUse.has(id) ? false : undefined), more);
+  const told = new Set(alerts.map(x => x.reason));
+  return { alerts: [...gaps.filter(x => !told.has(x.reason)), ...alerts], notices };
+}
+
+// The events about one root: those that name something which its trace reaches.
+// Keys are compared, because one thing may be written in several ways.
 function rootScope(h, root) {
   const result = trace(h, root);
   const scope = new Set([result.root]);
@@ -110,7 +127,8 @@ function rootScope(h, root) {
       for (const m of entry.members || []) scope.add(m);
     }
   }
-  return scope;
+  return { covers: ev => scope.has(ev.eventID) || eventIdentifiers(ev).some(id => scope.has(keyOf(id))),
+    alerts: result.alerts.filter(x => !ABOUT_THE_COUNT.has(x.reason)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -258,7 +276,7 @@ function disclosureForLocalQuery(query, events, result, options = {}) {
 // ---------------------------------------------------------------------------
 
 function cooccurrenceContextId(ev) {
-  if (ev.type === 'TransformationEvent' && ev.transformationID) return 'process:' + ev.transformationID;
+  if (ev.type === 'TransformationEvent' && ev.transformationID) return 'process:' + keyOf(ev.transformationID);
   if ((ev.type === 'AggregationEvent' || ev.type === 'AssociationEvent') && ev.parentID) {
     return 'aggregation:' + ev.eventID;
   }
@@ -276,11 +294,8 @@ function lotCooccurrence(documents, options = {}) {
   let events = (options.events || h.effective).slice();
   const window = normalizeWindow(options.window || options.eventWindow);
   events = events.filter(ev => inWindow(ev, window));
-  if (options.root) {
-    const scope = rootScope(h, options.root);
-    events = events.filter(ev => eventIdentifiers(ev).some(id => scope.has(id)) ||
-      (ev.type === 'TransformationEvent' && scope.has(ev.transformationID)));
-  }
+  const scope = options.root ? rootScope(h, options.root) : null;
+  if (scope) events = events.filter(scope.covers);
   const resourcesWanted = new Set((options.resources || ['material', 'equipment', 'supplier']));
   for (const r of resourcesWanted) {
     check(['material', 'equipment', 'supplier'].includes(r), 'resources',
@@ -316,7 +331,9 @@ function lotCooccurrence(documents, options = {}) {
     return (ids || []).map(id => eventKeyById.get(id) || '').sort().join('\u0000');
   };
 
-  const warnings = [];
+  // A resource written in two ways is one resource. The first spelling is shown.
+  const spelling = new Map();
+  const same = id => { const key = keyOf(id); if (!spelling.has(key)) spelling.set(key, id); return spelling.get(key); };
   const contexts = new Map(); // id -> { resources: Map(key->{type,id}), events:Set, suppliersByRole: Map(role->Map(id->Set eventIDs)) }
   const unmapped = new Map(); // key -> { resource, eventIDs:Set }
   const resourceContexts = new Map();
@@ -326,17 +343,18 @@ function lotCooccurrence(documents, options = {}) {
       suppliersByRole: new Map() });
     return contexts.get(id);
   }
-  function addResource(ctx, ctxId, type, id, field, eventID) {
-    if (!id || !resourcesWanted.has(type)) return;
-    const key = type + '\u0000' + id;
+  function addResource(ctx, ctxId, type, written, field, eventID) {
+    if (!written || !resourcesWanted.has(type)) return;
+    const id = same(written), key = type + '\u0000' + id;
     if (!ctx.resources.has(key)) ctx.resources.set(key, { type, id, basis: new Set() });
     ctx.resources.get(key).basis.add(type + ':' + field);
-    if (type !== 'supplier' && /^urn:epc:/i.test(id)) {
-      try { toDigitalLink(id); }
-      catch (e) {
-        if (!unmapped.has(key)) unmapped.set(key, { resource: { type, id }, eventIDs: new Set() });
-        unmapped.get(key).eventIDs.add(eventID);
-      }
+    let mapped = !flaw(id);
+    if (mapped && type !== 'supplier' && /^urn:epc:/i.test(id)) {
+      try { toDigitalLink(id); } catch { mapped = false; }
+    }
+    if (!mapped) {
+      if (!unmapped.has(key)) unmapped.set(key, { resource: { type, id }, eventIDs: new Set() });
+      unmapped.get(key).eventIDs.add(eventID);
     }
     if (!resourceContexts.has(key)) resourceContexts.set(key, new Set());
     resourceContexts.get(key).add(ctxId);
@@ -361,7 +379,7 @@ function lotCooccurrence(documents, options = {}) {
     }
     for (const [field, key] of [['sourceList', 'source'], ['destinationList', 'destination']]) {
       for (const row of ev[field] || []) {
-        const id = row[key];
+        const id = same(row[key]);
         const sdt = sdTerm(row.type);
         if (!(sdt === 'owning_party' || sdt === 'possessing_party')) continue;
         addResource(ctx, ctxId, 'supplier', id, field, ev.eventID);
@@ -477,6 +495,11 @@ function lotCooccurrence(documents, options = {}) {
     compareText(x.pair?.b?.id || '', y.pair?.b?.id || '') ||
     (contentKeyOrder ? compareText(tailKey(x.evidenceEventIDs), tailKey(y.evidenceEventIDs)) : 0));
 
+  // A source or destination of a type that nobody can read is not among the suppliers.
+  const noted = notedAbout(h, events, {
+    IDENTIFIER_PREFIX_NOT_READ: near => near && 'alert',
+    UNDECLARED_PREFIX: (near, where) => near && /\.(?:source|destination)List\[\d+\]\.type$/.test(where) && 'alert',
+  }, scope?.alerts);
   const base = {
     schema: 'epcis/lot-cooccurrence/1.0',
     reviewRequired: true,
@@ -494,26 +517,27 @@ function lotCooccurrence(documents, options = {}) {
       limits: { minCount, rareThreshold },
       truncated: false,
       appliedBy: 'cli',
-      warnings: h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : [],
+      warnings: [...(h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : []), ...asWarnings(noted.alerts)],
       ...(options.budgetMilestones ? { budgetMilestones: true } : {}),
       ...(options.budget ? { budget: options.budget } : {}),
     }),
+    ...(noted.notices.length ? { notices: noted.notices } : {}),
   };
 
   if (adjustEnabled) {
     // Third-resource (A -> C -> B) cross adjustment. Link strength is the
     // Jaccard overlap of the two resources' context sets (not lift, which is
     // unbounded). Only proposals are added; pairs and anomalies are unchanged.
-    const keyOf = r => r.type + '\u0000' + r.id;
+    const resourceKey = r => r.type + '\u0000' + r.id;
     const infoByKey = new Map();
     const link = new Map(); // "keyA\u0001keyB" -> weight (keys sorted)
     for (const p of pairList) {
-      const ka = keyOf(p.a), kb = keyOf(p.b);
+      const ka = resourceKey(p.a), kb = resourceKey(p.b);
       infoByKey.set(ka, p.a);
       infoByKey.set(kb, p.b);
     }
     for (const p of pairList) {
-      const ka = keyOf(p.a), kb = keyOf(p.b);
+      const ka = resourceKey(p.a), kb = resourceKey(p.b);
       const ca = resourceContexts.get(ka) || new Set();
       const cb = resourceContexts.get(kb) || new Set();
       const inter = p.lotCount;
@@ -557,7 +581,7 @@ function lotCooccurrence(documents, options = {}) {
     }
     const direct = new Map();
     for (const p of pairList) {
-      const ka = keyOf(p.a), kb = keyOf(p.b);
+      const ka = resourceKey(p.a), kb = resourceKey(p.b);
       direct.set(ka + '\u0001' + kb, p);
     }
     const list = [...candidates.values()].map(slot => {
@@ -762,7 +786,7 @@ function identifierRetirementChain(input = {}, options = {}) {
     }
   }
 
-  let terminal = null;
+  let terminal = null, alerts = [];
   if (input.eventID !== undefined) {
     const docs = options.documents || input.documents || [];
     if (!docs.length) {
@@ -773,6 +797,9 @@ function identifierRetirementChain(input = {}, options = {}) {
       terminal = { kind: 'event-id', value: input.eventID, present: false, corrected: false };
     } else {
       const h = history(docs);
+      // What can hide an event, or which event another one names.
+      ({ alerts } = passOn(h, () => false, {
+        IDENTIFIER_PREFIX_NOT_READ: (near, where) => /\.(?:eventID|correctiveEventIDs\[\d+\])$/.test(where) && 'alert' }));
       const byId = new Map();
       for (const ev of h.raw) {
         if (!byId.has(ev.eventID)) byId.set(ev.eventID, { originals: [], declarations: [] });
@@ -854,13 +881,14 @@ function identifierRetirementChain(input = {}, options = {}) {
   const status = statuses.length
     ? statuses.reduce((a, b) => rank[b] > rank[a] ? b : a, 'mapped')
     : (terminal && terminal.present ? 'mapped' : 'unmapped');
-  if (!hasInput || (!steps.length && !terminal)) reviewRequired = true;
+  if (!hasInput || (!steps.length && !terminal) || alerts.length) reviewRequired = true;
   const base = {
     schema: 'epcis/identifier-retirement-chain/1.0',
     steps,
     terminal,
     status,
     reviewRequired,
+    ...(alerts.length ? { alerts } : {}),
     caveat: RETIREMENT_CAVEAT,
   };
   if (envelopeWanted(options)) {
@@ -870,7 +898,7 @@ function identifierRetirementChain(input = {}, options = {}) {
       source: { count: Object.keys(sourceInput).length, input: structuredClone(sourceInput),
         documents: Array.isArray(options.documents || input.documents) ? (options.documents || input.documents).length : 0 },
       advisory: { kind: 'candidate-proposal', steps: base.steps, terminal: base.terminal,
-        status: base.status, reviewRequired: base.reviewRequired, caveat: base.caveat },
+        status: base.status, reviewRequired: base.reviewRequired, ...(alerts.length ? { alerts } : {}), caveat: base.caveat },
       summary: { steps: steps.length, status, reviewRequired, digest: digestOf(base) },
     };
   }
@@ -969,10 +997,8 @@ function sensorTraceAnomaly(documents, options = {}) {
   let events = (options.events || h.effective).slice();
   const window = normalizeWindow(options.window || options.eventWindow);
   events = events.filter(ev => inWindow(ev, window));
-  if (options.root) {
-    const scope = rootScope(h, options.root);
-    events = events.filter(ev => eventIdentifiers(ev).some(id => scope.has(id)));
-  }
+  const scope = options.root ? rootScope(h, options.root) : null;
+  if (scope) events = events.filter(scope.covers);
   const eventKeyById = new Map();
   if (contentKeyOrder) {
     for (const ev of h.effective || []) eventKeyById.set(ev.eventID, contentKey(ev));
@@ -1433,6 +1459,7 @@ function sensorTraceAnomaly(documents, options = {}) {
 }
 
 module.exports = {
+  asWarnings,
   queryWindowDisclosure,
   queryWindowForQuery,
   disclosureForLocalQuery,

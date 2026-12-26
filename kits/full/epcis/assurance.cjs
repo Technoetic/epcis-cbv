@@ -243,7 +243,7 @@ const CASES = [
     mutate: doc => { doc['@context'].push('https://example.org/context.jsonld'); },
     severity: 'warning' },
   { id: 'unread-field', rule: 'A field beside the event list is reported, because nobody reads it',
-    expect: { code: 'UnreadField', pointer: '/epcisBody' },
+    expect: { code: 'UnreadField', pointer: '/epcisBody/note' },
     mutate: doc => { doc.epcisBody.note = 'x'; },
     severity: 'warning' },
   { id: 'no-events', rule: 'A document without events is reported, because nothing was checked',

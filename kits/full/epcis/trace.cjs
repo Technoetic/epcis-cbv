@@ -4,11 +4,19 @@ const { TERMS, check, uri, instant, byTime } = require('./profile.cjs');
 const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
+const { passOn } = require('./notes.cjs');
 const { LEAVES, ARRIVES, BEFORE_LEAVING, name, step, things, processID, read, reaches, met, present, wasInside, quantityAt, addUp } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
 const OTHER_WAYS_OUT = new Set(['retail_selling', 'dispensing', 'entering_exiting', 'collecting']);
 const EXAMPLES = 5;
+// Alerts about how often something was counted, or by which way it went. They do
+// not question which things and processes the root reaches, so a report about
+// those does not repeat them.
+const ABOUT_THE_COUNT = new Set(['CLASS_MEMBERSHIP_NOT_SERIALIZED', 'GONE_BEFORE_SCAN', 'LATE_TRANSFORMATION_INPUT', 'LEFT_BEFORE_USE',
+  'LOT_AMOUNT_UNCERTAIN', 'LOT_LEFT_MORE_THAN_MADE', 'LOT_MAY_BE_COUNTED_TWICE', 'OBSERVED_WITHOUT_STEP', 'OLD_LOAD_MAY_REMAIN',
+  'OUTPUT_AFTER_SCAN', 'PACKED_AFTER_LEAVING', 'POSSIBLE_SHIPMENT', 'PREPARED_NOT_SHIPPED', 'REVIEW_VOID_SHIPPING',
+  'UNDECLARED_PREFIX', 'UNKNOWN_BUSINESS_STEP', 'UNSUPPORTED_SHIPMENT_OBSERVATION', 'USED_LOT_MAY_REMAIN']);
 
 function compareText(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -837,13 +845,14 @@ function trace(h, root, at, options = {}) {
     return out;
   }
   // One key for the parts of a site: everything below one location number, and
-  // the door and the hall that an event names together.
+  // the door and the hall that an event names together. A place that cannot be
+  // read may be any place.
   function siteOf(eventID) {
     if (!sites) {
       const up = new Map(), one = new Map();
       const top = x => { const path = []; while (up.has(x)) { path.push(x); x = up.get(x); } for (const y of path) up.set(y, x); return x; };
       for (const { ev } of events) {
-        const [a, b] = [ev.readPoint?.id, ev.bizLocation?.id].filter(Boolean).map(x => keyOf(x).replace(/\/254\/.*$/, ''));
+        const [a, b] = [ev.readPoint?.id, ev.bizLocation?.id].filter(x => x && !describe(x).problem).map(x => keyOf(x).replace(/\/254\/.*$/, ''));
         if (a !== undefined) one.set(ev.eventID, a);
         if (b !== undefined && top(a) !== top(b)) up.set(top(a), top(b));
       }
@@ -1331,13 +1340,15 @@ function trace(h, root, at, options = {}) {
   const packaging = holders(reading, 'packed', scope);
   const relevant = [...scope, ...packaging.map(x => x.parent)];
   const associations = holders(reading, 'attached', relevant);
+  const near = new Set([...relevant, ...associations.map(x => x.parent)]);
+  const keysOf = ev => { const { items, amounts } = named(ev); return [...items, ...amounts.map(q => q.key)]; };
+  const about = keys => keys.some(id => near.has(id) || affected(id));
 
   // An identifier that cannot be read may be another name of something here.
   const broken = new Map(reading.problems.map(x => [x.id, x.reason]));
   if (describe(asked).problem) broken.set(asked, describe(asked).problem);
   const linked = new Set(broken.has(asked) || affected(asked) ? [asked] : []);
   if (broken.size) {
-    const near = new Set([...relevant, ...associations.map(x => x.parent)]);
     // While something affected is not seen leaving, a name that nobody can read
     // may be that thing, or what it is packed in, once it moved, was packed or
     // was used. Not when its item can be read and is none of those in question.
@@ -1348,8 +1359,7 @@ function trace(h, root, at, options = {}) {
     const hidden = id => open && (itemText(id) === null || items.has(itemText(id)));
     const travelled = new Set([...scans.flatMap(s => [...s.items, ...s.view.nested, ...s.view.vague]), ...passing.keys()]);
     for (const { ev } of events) {
-      const n = named(ev), keys = [...n.items, ...n.amounts.map(q => q.key)];
-      const close = keys.some(id => near.has(id) || affected(id));
+      const keys = keysOf(ev), close = about(keys);
       const moved = new Set(ev.type === 'TransformationEvent' ? things(ev, 'input').map(x => x.key) : /^A/.test(ev.type) ? keys : []);
       for (const id of keys) if (broken.has(id) && (close || ((moved.has(id) || travelled.has(id)) && hidden(id)))) linked.add(id);
     }
@@ -1357,6 +1367,14 @@ function trace(h, root, at, options = {}) {
   const unread = [...broken].sort(([a], [b]) => compareText(a, b)).map(([id, detail]) => ({ id, reason: 'UNRESOLVED_EPC_SCHEME', detail }));
   finished.push(...merge(unread.filter(x => linked.has(x.id))));
   notices.push(...unread.filter(x => !linked.has(x.id)));
+
+  // What the reader noticed. A disposition whose prefix nobody declared may be
+  // one that this report would have listed.
+  const seen = new Map(events.map(({ ev }) => [ev.eventID, ev]));
+  const noted = passOn(h, id => (seen.has(id) ? about(keysOf(seen.get(id))) : undefined), {
+    UNDECLARED_PREFIX: (close, where) => close && /\.(?:disposition|persistentDisposition)$/.test(where) && 'alert' });
+  finished.push(...noted.alerts);
+  notices.push(...noted.notices);
 
   const reported = new Set(all.filter(p => affected(p) || before.has(p)).map(p => p.id));
   const review = recordReview(h, until, [root, ...scope], reading, reported);
@@ -1379,7 +1397,7 @@ function trace(h, root, at, options = {}) {
       recordWindow: h.asOf?.recordTime ? { at: h.asOf.recordTime, unknown: review.unknown, later: review.later } : null };
   }
   if (options.leadTime === true) {
-    out.leadTime = lineageLeadTime(review.history, asked, { ...options, at });
+    out.leadTime = leadTimeOf(review.history, asked, { ...options, at });
     if (h.asOf?.recordTime) {
       // The lower-level fold diagnostic keeps IDs for local reconciliation.
       // The trace surface discloses a reason only, even with --lead-time.
@@ -1423,10 +1441,35 @@ function minBig(a, b) { return a < b ? a : b; }
 function maxBig(a, b) { return a > b ? a : b; }
 function roundMinutes(diff) { return Number((Number(diff) / 60000000).toFixed(6)); }
 
+// Alerts of a trace that can mean that a process is missing, although they are
+// not about the event of a process.
+const MAY_HIDE_A_PROCESS = new Set(['ROOT_NOT_OBSERVED', 'CLASS_ROOT_NOT_EXPANDED', 'UNRESOLVED_EPC_SCHEME', 'MISSING_ORIGINALS',
+  'OBSERVED_NOT_PACKED', 'UNMATCHED_DELETE', 'UNMATCHED_DELETE_ALL', 'ORDER_AT_SAME_TIME_UNKNOWN', 'PACKING_CYCLE']);
+
+/**
+ * The lead time as a report of its own: what leadTimeOf() says, and why it may
+ * be wrong. A trace with a lead time has these findings among its own alerts.
+ */
 function lineageLeadTime(input, root, options = {}) {
+  const h = Array.isArray(input) ? foldState(input, options.fold || {}) : input;
+  const { schema, root: key, complete, ...rest } = leadTimeOf(h, root, options);
+  const until = options.at === undefined || options.at === null ? null : instant(options.at, 'at');
+  const events = new Map((h.effective || []).filter(ev => until === null || instant(ev.eventTime) <= until).map(ev => [ev.eventID, ev]));
+  // Without a hidden or missing record the same history can be traced.
+  const known = complete || rest.missing.every(x => x.reason === 'NO_TRANSFORMATION_PATH');
+  const process = x => events.get(x.eventID)?.type === 'TransformationEvent';
+  const doubts = known ? trace(h, root, options.at ?? undefined).alerts.filter(x => !ABOUT_THE_COUNT.has(x.reason) &&
+    (MAY_HIDE_A_PROCESS.has(x.reason) || process(x) || x.examples?.some(process) || x.count > EXAMPLES)) : [];
+  const way = new Set(rest.criticalPath.map(x => x.node));
+  const noted = passOn(h, id => (events.has(id) ? way.has(processID(events.get(id))) : undefined));
+  const told = new Set(noted.alerts.map(x => x.reason));
+  const alerts = [...merge(rest.missing), ...doubts.filter(x => !told.has(x.reason)), ...noted.alerts];
+  return { schema, root: key, complete, reviewRequired: alerts.length > 0, ...rest, alerts, notices: noted.notices };
+}
+
+function leadTimeOf(h, root, options) {
   uri(root, 'root');
   root = keyOf(root);
-  const h = Array.isArray(input) ? foldState(input, options.fold || {}) : input;
   const until = options.at === undefined || options.at === null ? null : instant(options.at, 'at');
 
   // Fail closed: any record hidden by the fold (other than a deliberate
@@ -1570,4 +1613,4 @@ function lineageLeadTime(input, root, options = {}) {
   };
 }
 
-module.exports = { trace, lineageLeadTime };
+module.exports = { trace, lineageLeadTime, ABOUT_THE_COUNT };

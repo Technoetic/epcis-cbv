@@ -10,7 +10,7 @@ const { eventHash } = require('./hash.cjs');
 const { database } = require('./postgres.cjs');
 const { envelope, documentErrors } = require('./validate.cjs');
 const { foldState } = require('./fold.cjs');
-const { queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
+const { asWarnings, queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
 const { help } = require('./options.cjs');
 
 const HELP = [
@@ -232,7 +232,7 @@ async function run(argv) {
     const resultEvents = compile(where)(events);
     const doc = queryDocument(h.context, resultEvents);
     if (opts.disclosure) doc.disclosure = disclosureForLocalQuery(where, events, resultEvents,
-      { effective: !!opts.effective,
+      { effective: !!opts.effective, warnings: asWarnings(h.alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
     output(doc);
@@ -257,7 +257,7 @@ async function run(argv) {
         eventWindow: opts.at !== undefined ? { at: opts.at } : null,
         recordWindow: asOfRecord !== undefined ? { at: asOfRecord } : null,
         effective: true, limits: {}, truncated: false, appliedBy: 'cli',
-        warnings: result.alerts.map(({ reason, ...details }) => ({ code: reason, ...details })),
+        warnings: asWarnings(result.alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       });

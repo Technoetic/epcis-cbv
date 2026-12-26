@@ -12,7 +12,7 @@ const {
 const { wrapDte, verifyDte, maskEvents, verifyConnectivity } = require('./dte.cjs');
 const { readSecretFile, writeSecretFile } = require('./masking.cjs');
 const {
-  queryWindowDisclosure, disclosureForLocalQuery,
+  asWarnings, disclosureForLocalQuery,
   lotCooccurrence, identifierRetirementChain, sensorTraceAnomaly, lineageLeadTime,
 } = require('./contracts.cjs');
 const { runConformance, validationReceipt, verifyReceipt, openReceipt, blastRadius } = require('./assurance.cjs');
@@ -44,6 +44,13 @@ function outputReview(report, opts) {
   output(report);
   reviewLine(report);
   if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
+}
+
+// The same for a report that keeps its warnings in a disclosure.
+function outputDisclosed(report) {
+  output(report);
+  const { warnings } = report.disclosure.advisory || report.disclosure;
+  reviewLine({ alerts: warnings.map(x => ({ reason: x.code })), reviewRequired: warnings.length > 0 });
 }
 
 // What was made from a log, or why nothing was. A log that does not fit itself or
@@ -172,7 +179,7 @@ function runFold(args) {
     ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) });
   const alerts = [['UNRESOLVED_CORRECTIONS', folded.unresolved], ['MISSING_ORIGINALS', folded.absentOriginals],
     ['UNKNOWN_RECORD_TIME', folded.bitemporal.unknownRecordTime.map(x => x.eventID)]]
-    .filter(([, ids]) => ids.length).map(([reason, ids]) => ({ reason, count: ids.length, examples: ids.slice(0, 5) }));
+    .filter(([, ids]) => ids.length).map(([reason, ids]) => ({ reason, count: ids.length, examples: ids.slice(0, 5) })).concat(folded.alerts);
   const report = {
     profile: 'epcis/fold-state/1.0',
     asOf: folded.asOf,
@@ -180,7 +187,7 @@ function runFold(args) {
     stateDigest: folded.bitemporal.stateDigest,
     effectiveEventIDs: folded.bitemporal.effectiveEventIDs,
     reviewRequired: alerts.length > 0,
-    alerts,
+    alerts, notices: folded.notices,
     effective: folded.effective,
     declarations: folded.raw.filter(e => e.errorDeclaration),
     absentOriginals: folded.absentOriginals,
@@ -574,10 +581,10 @@ function runContracts(args) {
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'],
         ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) })
       : history(docs);
-    output(lineageLeadTime(folded, opts.root, {
+    outputReview(lineageLeadTime(folded, opts.root, {
       ...(opts.at !== undefined && opts['as-of-record-time'] === undefined ? { at: opts.at } : {}),
       ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
-    }));
+    }), opts);
     return;
   }
   if (name === 'lotCooccurrence') {
@@ -610,7 +617,7 @@ function runContracts(args) {
         ? { fold: { eventTime: opts.at, recordTime: opts['as-of-record-time'],
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
-    output(result);
+    outputDisclosed(result);
     return;
   }
   if (name === 'identifierRetirementChain') {
@@ -625,6 +632,8 @@ function runContracts(args) {
     const result = identifierRetirementChain(input, { documents: docs,
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}) });
     output(result);
+    const { alerts = [] } = result.advisory || result;
+    reviewLine({ alerts, reviewRequired: alerts.length > 0 });
     return;
   }
   if (name === 'queryWindowDisclosure') {
@@ -638,10 +647,11 @@ function runContracts(args) {
     const events = opts.effective ? h.effective : h.raw;
     const resultEvents = compile(where)(events);
     const doc = queryDocument(h.context, resultEvents);
-    doc.disclosure = disclosureForLocalQuery(where, events, resultEvents, { effective: !!opts.effective,
+    doc.disclosure = disclosureForLocalQuery(where, events, resultEvents, { effective: !!opts.effective, warnings: asWarnings(h.alerts),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
     output(doc);
+    reviewLine({ alerts: h.alerts, reviewRequired: h.alerts.length > 0 });
     return;
   }
   if (name === 'sensorTraceAnomaly') {

@@ -18,6 +18,7 @@
 const { check, uri, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
+const { passOn } = require('./notes.cjs');
 const { LEAVES, ARRIVES, EVER, step, read, reaches, things, met } = require('./joins.cjs');
 
 const RELATIONS = ['material', 'contents', 'container', 'co-packed'];
@@ -339,6 +340,10 @@ function entry(reason, detail, found, more = {}) {
   return { reason, count: found.length, ...(found.length === 1 ? found[0] : { examples: found.slice(0, EXAMPLES) }), ...more, detail };
 }
 
+// Does the event name one of these things?
+const names = (ev, wanted) => (ev.parentID && wanted.has(keyOf(ev.parentID))) ||
+  ['epc', 'child', 'input', 'output'].some(role => things(ev, role).some(x => wanted.has(x.key)));
+
 // Say what the search could not know.
 function review(r) {
   const { h, J, root, observed, uses, excluded } = r;
@@ -366,8 +371,7 @@ function review(r) {
   };
 
   if (!observed) {
-    const withdrawn = h.raw.filter(ev => ev.errorDeclaration && ((ev.parentID && keyOf(ev.parentID) === root) ||
-      ['epc', 'child', 'input', 'output'].some(role => things(ev, role).some(x => x.key === root)))).map(ev => ev.eventID);
+    const withdrawn = h.raw.filter(ev => ev.errorDeclaration && names(ev, new Set([root]))).map(ev => ev.eventID);
     alert('ROOT_NOT_OBSERVED', withdrawn.length
       ? 'Only events that were declared wrong name the root. An empty list does not show that nothing is affected.'
       : 'No event names the root. An empty list does not show that nothing is affected: check the identifier and whether the documents are complete.',
@@ -490,6 +494,11 @@ function review(r) {
   if (observed && !r.affected.length && !alerts.length && !r.depthLimited) {
     notices.push({ reason: 'NOTHING_LINKED', id: root, detail: 'The documents name the root, but no process, container or part links it to anything else.' });
   }
+
+  const inUse = new Map(h.effective.map(ev => [ev.eventID, ev])), shown = new Set([root, ...r.affected.map(x => x.id)]);
+  const noted = passOn(h, id => (inUse.has(id) ? names(inUse.get(id), shown) : undefined));
+  alerts.push(...noted.alerts);
+  notices.push(...noted.notices);
 
   const omitted = Math.max(0, r.affected.length - r.budget);
   if (omitted) alerts.push({ reason: 'TRUNCATED', budget: r.budget, omitted,

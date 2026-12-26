@@ -101,11 +101,16 @@ function fields(obj, names, path, at) {
 
 // JSON-LD also allows prefix:name for an identifier. Two documents may give
 // the prefix different addresses, so an identifier has to be written in full.
+// Which prefixes a context defines that nobody read is not known.
+const SCHEMES = /^(?:https?|urn|ni|geo|did|tag|info|mailto|tel)$/i;
 function link(value, path, at) {
   uri(value, path);
   const prefix = value.slice(0, value.indexOf(':'));
   check(!Object.hasOwn(at.ext, prefix) && !Object.hasOwn(PREDECLARED, prefix), path,
     'an identifier written with a prefix of the context. JSON-LD allows it, this tool compares full addresses. Write the whole address', 'Unsupported');
+  if (at.ext[CONTEXT]?.remote.length && !SCHEMES.test(prefix) && !value.startsWith('//', prefix.length + 1)) {
+    at.tell('alert', 'IDENTIFIER_PREFIX_NOT_READ', 'may be written with a prefix from the context that is not read, and is compared as plain text', path);
+  }
   const wrong = flaw(value);
   if (wrong) at.tell('alert', 'UNREADABLE_IDENTIFIER', 'looks like a GS1 identifier and is compared as plain text: ' + wrong.reason, path);
   return value;
@@ -342,7 +347,7 @@ function envelope(doc, allowQuery = false, note = ignore) {
   } else {
     // The schema allows more fields here. Nobody reads them.
     for (const k of Object.keys(body)) {
-      if (k !== 'eventList') at.tell('alert', 'UNREAD_FIELD', shown(k) + ' beside eventList is not a field of the standard and was not read', 'epcisBody');
+      if (k !== 'eventList') at.tell('alert', 'UNREAD_FIELD', 'a field beside eventList is not a field of the standard and was not read', shown(k) === 'a field' ? 'epcisBody' : 'epcisBody.' + k);
     }
   }
   list(events, 'eventList');

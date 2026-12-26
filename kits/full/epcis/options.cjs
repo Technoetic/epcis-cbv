@@ -68,7 +68,7 @@ const commands = {
       REVIEW,
     ] },
     lineageLeadTime: { does: 'Time from the root to each product, along the recorded processes.', guide: 'docs/epcis.md#v080', options: [
-      ROOT, DOCS, AT, KNOWN_AT, CONTENT_ORDER,
+      ROOT, DOCS, AT, KNOWN_AT, CONTENT_ORDER, REVIEW,
     ] },
 
     // keeping a verdict

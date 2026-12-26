@@ -170,7 +170,8 @@ test('trace --lead-time opts in to leadTime while the default trace output has n
   assert.equal(withLead.leadTime.complete, true);
   assert.equal(withLead.leadTime.leadTimeMinutes, 25);
   const contract = json(run(['contracts', 'lineageLeadTime', '--file', file, '--root', ROOT], dir));
-  assert.deepEqual(contract, withLead.leadTime);
+  // By itself it says what a person must look at. In a trace the trace says so.
+  assert.deepEqual(contract, { ...withLead.leadTime, reviewRequired: false, alerts: [], notices: [] });
   assert.deepEqual(trace(history([doc]), ROOT), plain);
   assert.equal(trace(history([doc]), ROOT, undefined, { leadTime: true }).leadTime.leadTimeMinutes, 25);
 });

@@ -171,9 +171,9 @@ function foldState(documents, options = {}) {
     ? effective.map(e => instant(e.eventTime).toString() + '\n' + contentKey(e)).join('\n')
     : effective.map(e => e.eventID).join('\n')).digest('hex');
   const asOf = { eventTime: eventRaw ?? null, recordTime: recordRaw ?? null };
-  const state = {
+  const state = note.addTo({
     raw, effective, replayed, absentOriginals, unresolved: [...unresolved],
-    context, ...note.result(),
+    context,
     asOf,
     bitemporal: {
       asOf,
@@ -188,7 +188,7 @@ function foldState(documents, options = {}) {
       stateDigest: 'sha256:' + digest,
       ...(contentKeyOrder ? { contentKeyOrder: true } : {}),
     },
-  };
+  }, id => visibleOriginals.has(id) || visibleDeclarations.has(id));
   if (recordCutoff !== null) {
     const excluded = new Map();
     for (const item of ignored) {
