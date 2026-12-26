@@ -162,15 +162,22 @@ test('a hash lists the texts that count as a number, and only those', () => {
   assert.match(stop.reason, /bytes.*UUID/);
 });
 
+test('objects and lists in an extension are read, and what is in them counts in the hash', () => {
+  const place = v => ({ readPoint: { id: HOME + '/414/' + GLN, 'ext:x': { 'ext:y': v } } });
+  for (const more of [v => ({ 'ext:v': { 'ext:w': v } }), v => ({ 'ext:v': ['a', v] }), v => ({ action: 'ADD', ilmd: { 'ext:v': [v] } }), place]) {
+    validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more('b') })]));
+    const hash = v => eventHash(plain(more(v)), EXT).eventID;
+    assert.equal(hash('b'), hash('b'));
+    assert.notEqual(hash('b'), hash('c'), JSON.stringify(more('b')));
+  }
+});
+
 test('a form that the standard allows and this version does not read is called that', () => {
-  const place = { readPoint: { id: HOME + '/414/' + GLN, 'ext:x': { 'ext:y': 1 } } };
-  for (const [more, at] of [[{ 'ext:v': { 'ext:w': 1 } }, 'event.ext:v'], [{ 'ext:v': ['a', 'b'] }, 'event.ext:v'], [{ action: 'ADD', ilmd: { 'ext:v': [1] } }, 'ext:v'],
-    [place, 'ext:x'], [{ eventTime: '2026-12-01T00:00:00.1234567Z' }, 'event.eventTime']]) {
-    for (const e of [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more })])))]) {
-      assert.equal(e.code, 'Unsupported', at);
-      assert.ok(e.path.endsWith(at.replace(/^event\./, '')), e.path);
-      assert.match(e.reason, /standard allows .* this version reads .*If you write the document/);
-    }
+  const more = { eventTime: '2026-12-01T00:00:00.1234567Z' };
+  for (const e of [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more })])))]) {
+    assert.equal(e.code, 'Unsupported');
+    assert.ok(e.path.endsWith('eventTime'), e.path);
+    assert.match(e.reason, /standard allows .* this version reads .*If you write the document/);
   }
   // Wrong is still wrong, and what can be read is still read.
   for (const more of [{ 'nope:v': 1 }, { eventTime: '2026-02-30T00:00:00Z' }, { eventTime: '2026-12-01T00:00:00.Z' }, { eventTime: '2026-02-30T00:00:00.1234567Z' }]) {
@@ -222,15 +229,15 @@ test('the command line shows the same', t => {
   const file = path.join(dir, 'events.json');
   fs.writeFileSync(file, JSON.stringify(doc([
     { ...plain({ action: 'ADD', ilmd: { 'ext:lotNumber': '0100' } }), eventID: signed },
-    event('ObjectEvent', 1, { ...plain(), 'ext:v': ['a', 'b'] }),
+    event('ObjectEvent', 1, { ...plain(), eventTime: '2026-12-01T01:00:00.1234567Z' }),
   ])));
   const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' }); return [r.status, r.stdout, r.stderr]; };
   const [status, out] = cli('hash', '--file', file), rows = [].concat(JSON.parse(out)).flatMap(x => x.events || x.rows || x.results || x);
   assert.equal(status, 3);
   assert.deepEqual([rows[0].status, rows[0].respelled], ['match', ['ilmd.ext:lotNumber']]);
-  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.ext:v']);
+  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.eventTime']);
   const [checked, , said] = cli('validate', '--file', file);
   assert.equal(checked, 1);
-  assert.match(said, /ext:v.*this version reads scalar extensions only/);
+  assert.match(said, /eventTime.*this version reads up to 6/);
   assert.equal(cli('dl', 'validate', '--value', HOME + '/255/' + GLN + 'ABC')[0], 2);
 });
