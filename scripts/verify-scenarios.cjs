@@ -210,13 +210,16 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
     [change(doc, e => { e.inputQuantityList[0].quantity = -1; }), /Invalid quantity/],
     [change(doc, e => { e.eventTime = '2026-11-13T12:00:00'; }), /Expected a timestamp/],
     [change(doc, e => { e.outputEPCList = []; delete e.outputQuantityList; }), /both input and output/],
-    [change(correction, e => { e.errorDeclaration.declarationTime = '2025-01-01T00:00:00Z'; }), /Invalid error declaration/],
+    [change(correction, e => { e.errorDeclaration = 'withdrawn'; }), /Invalid error declaration/],
     [change(correction, e => { e.errorDeclaration.correctiveEventIDs = ['urn:missing:id']; }), /Missing or self/],
     [change(correction, (e, fix) => {
       fix.errorDeclaration = { ...e.errorDeclaration, correctiveEventIDs: [e.eventID] };
     }), /Cyclic corrective/],
   ];
   for (const [badDoc, error] of negative) assert.match(run(app + capture(badDoc), {}, true), error);
+  // The wrong time of an event may lie after its declaration.
+  const early = change(correction, e => { e.errorDeclaration.declarationTime = '2025-01-01T00:00:00Z'; });
+  assert.deepEqual(run(imported + capture(early) + compare(early)), ['1|0|0', '1|0|1', 't']);
   const changed = change(doc, e => { e.inputQuantityList[0].quantity = 123; });
   assert.match(run(imported + capture(changed), {}, true), /different body/);
   const remap = { ...bindings, 'https://example.org/lot/paste-a': bindings['https://example.org/lot/bolt'] };

@@ -466,7 +466,9 @@ test('capture uses the requested gate, preserves rejection indices and forbids p
   const stats = await capture(store, mixed, 'proceed', 'compliant');
   assert.equal(stats.inserted, 1);
   assert.equal(stats.rejected, 1);
-  assert.deepEqual(stats.errors, [{ index: 0, code: 'UnitMismatch', path: 'eventList[0].sensorElementList[0].sensorReport[0].uom' }]);
+  const [{ reason, ...error }] = stats.errors;
+  assert.deepEqual([stats.errors.length, error], [1, { index: 0, code: 'UnitMismatch', path: 'eventList[0].sensorElementList[0].sensorReport[0].uom' }]);
+  assert.match(reason, /Unit has an incompatible dimension/);
   assert.deepEqual(stored, sample('xyz').epcisBody.eventList);
   assert.equal((await capture(store, mixed)).inserted, 2);
   await assert.rejects(capture(store, mixed, 'rollback', 'invalid'));
