@@ -182,6 +182,8 @@ test('an ID in capitals is the same ID, for a UUID and for a hash', () => {
     const one = { ...ship, eventID: name }, gone = { ...one, eventID: high(name), errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'incorrect_data', correctiveEventIDs: ['urn:uuid:0ABCDEF0-0000-4000-8000-00000000ABCE'] } };
     assert.deepEqual(shipped(doc([all, one]), doc([{ ...one, eventID: high(name) }])), [[100], [], ['EVENT_IN_TWO_SPELLINGS']]);
     assert.deepEqual(shipped(doc([all, one]), doc([gone, { ...less, eventID: 'urn:uuid:0abcdef0-0000-4000-8000-00000000abce' }])), [[40], [], []]);
+    const usual = { ...gone, eventID: name }, right = { ...less, eventID: 'urn:uuid:0abcdef0-0000-4000-8000-00000000abce' };
+    for (const documents of [[doc([all, one, usual, right])], [doc([all, one]), doc([usual]), doc([right])]]) assert.deepEqual(shipped(...documents), [[40], [], []]);
     assert.deepEqual(conflict(doc([one]), doc([{ ...less, eventID: high(name) }])).slice(0, 2), ['Conflict', 'eventID']);
   }
   // Nobody knows that of another address.
@@ -197,10 +199,10 @@ test('an event without an ID matches its copy when only the digits after the mil
 });
 
 test('a question about two copies comes up when the second one was recorded', () => {
-  const [early, late] = ['01', '03'].map(day => `2026-12-${day}T12:00:00Z`), asked = times => foldState([doc([made, ...times.map(recordTime => ({ ...ship, ...(recordTime && { recordTime }) }))])],
-    { recordTime: '2026-12-02T12:00:00Z' }).alerts.map(x => [x.reason, x.count]);
+  const [early, cutoff, late] = ['01', '02', '03'].map(day => `2026-12-${day}T12:00:00Z`), asked = times => foldState([doc([made, ...times.map(recordTime => ({ ...ship, ...(recordTime && { recordTime }) }))])],
+    { recordTime: cutoff }).alerts.map(x => [x.reason, x.count]);
   for (const times of [[early, late], [late, early], [late, late], [early]]) assert.deepEqual(asked(times), [], times.join());
-  for (const times of [[early, early], [early, late, early], [late, early, early], [early, undefined], [undefined, early]]) assert.deepEqual(asked(times), [[EQUAL[0][0], 1]], times.join());
+  for (const times of [[early, early], [early, cutoff], [early, late, early], [late, early, early], [early, undefined], [undefined, early]]) assert.deepEqual(asked(times), [[EQUAL[0][0], 1]], times.join());
 });
 
 test('a declaration is the same when its time, its reason and its replacements are', () => {
@@ -271,7 +273,8 @@ test('a prefix that only another document declares is read, and somebody is aske
   assert.deepEqual([trace(history([doc([run]), doc([out])]), 'ext:steel').shipped, read(doc([run]), doc([out]))], [['ext:pump'], [[], []]]);
   // Events that name an ID, and readings of a device, are asked about in the reports that go by them.
   const wrong = { ...out, eventID: 'ext:e1', errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', correctiveEventIDs: [id(8)] } };
-  assert.deepEqual(identifierRetirementChain({ eventID: 'ext:e1' }, { documents: [doc([desk], EXT), doc([wrong])] }).alerts.map(x => x.reason).filter(x => x === FROM), [FROM]);
+  const chain = (eventID, event) => identifierRetirementChain({ eventID }, { documents: [doc([desk], EXT), doc([event])] }).alerts?.map(x => x.reason).filter(x => x === FROM) ?? [];
+  assert.deepEqual([chain('ext:e1', wrong), chain(id(2), out)], [[FROM], []]);
   const warm = event(11, { eventID: id(7), bizStep: 'storing', epcList: [UNIT], sensorElementList: [{ sensorMetadata: { deviceID: 'ext:probe' }, sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL' }] }] });
   const asked = documents => sensorTraceAnomaly(documents, {}).alerts.some(x => x.reason === FROM);
   assert.deepEqual([asked([doc([desk], EXT), doc([warm])]), asked([doc([desk], EXT), doc([warm], EXT)])], [true, false]);
