@@ -800,11 +800,13 @@ function trace(h, root, at, options = {}) {
     }
   }
   for (const p of processes.values()) {
-    const above = new Map(p.contents.map(x => [x.eventID + ' ' + x.key, x.membership]));
+    // The way up to the container that was used, for each such container alone:
+    // one box can be on record in two of them, and two boxes in each other.
+    const above = new Map(p.contents.map(x => [[x.eventID, x.container, x.key].join(' '), x.membership]));
     for (const x of p.contents) {
       if (!x.serial || !affected(x.key) || notYet(x.key, x.time)) continue;
-      const route = [x.membership];
-      while (route.at(-1).container !== x.container && above.has(x.eventID + ' ' + route.at(-1).container)) route.push(above.get(x.eventID + ' ' + route.at(-1).container));
+      const route = [];
+      for (let m = x.membership; m && !route.includes(m); m = m.container === x.container ? null : above.get([x.eventID, x.container, m.container].join(' '))) route.push(m);
       const last = lastLeft(x.key, x.time, route);
       if (!last || doubted.has(x.container) || (moves.get(x.container) || []).some(s => s.leaving && s.time <= x.time && s.time >= x.membership.from)) continue;
       alerts.push({ eventID: x.eventID, id: x.key, reason: 'LEFT_BEFORE_USE', container: x.container, left: last.eventID });

@@ -135,10 +135,13 @@ function reach(documents, options, report) {
   const uses = new Map(), serialUses = new Set();
   for (const p of J.processes.values()) {
     for (const x of p.inputs) { serialUses.add(x); push(uses, x.key, { p, eventID: x.eventID, time: x.time, container: null, serial: true }); }
-    const around = new Map(p.contents.map(x => [x.eventID + ' ' + x.key, x.membership.container]));
+    // One box can be on record in two containers, and two boxes in each other:
+    // follow the way up to each container that was used alone.
+    const around = new Map(p.contents.map(x => [[x.eventID, x.container, x.key].join(' '), x.membership.container]));
     for (const x of p.contents) {
+      const passed = new Set();
       let c = x.membership.container, all = serial(c);
-      while (all && c !== x.container) { c = around.get(x.eventID + ' ' + c); all = serial(c); }
+      while (all && c !== x.container) { passed.add(c); c = around.get([x.eventID, x.container, c].join(' ')); all = c !== undefined && !passed.has(c) && serial(c); }
       if (all && !x.again) serialUses.add(x);
       push(uses, x.key, { p, eventID: x.eventID, time: x.time, container: x.container, serial: all && !x.again, again: x.again });
     }
