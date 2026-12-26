@@ -1,4 +1,28 @@
-# Security Policy
+# 보안 정책 · Security Policy
+
+## 취약점 알리기
+
+**공개 이슈에 적지 말고** 저장소의 **Security → [Report a vulnerability](https://github.com/Technoetic/EPCIS-CBV/security/advisories/new)**로 알려 주세요. 알린 사람과 관리자만 볼 수 있습니다. 재현 방법은 합성 데이터로 적어 주세요. 실제 접속 정보, 서명 키, 사내 스키마, 거래 기록은 보내지 마세요.
+
+- **첫 답**: 7일 안에 받았다고 답합니다. 관리자가 한 명이라 더 빠른 답은 약속하지 않습니다.
+- **그다음**: 재현되면 고칠 버전과 공개 시점을 함께 정합니다. 재현되지 않거나 범위 밖이면 이유를 알려 드립니다. 고치는 데 걸리는 날짜는 미리 약속하지 않습니다.
+- **공개**: 고친 릴리스와 함께 [보안 권고](https://github.com/Technoetic/EPCIS-CBV/security/advisories)를 냅니다. 릴리스 안내에도 어떤 버전이 영향을 받는지 적습니다. 원하면 알려 준 사람의 이름을 적습니다.
+
+조용히 틀린 답도 취약점으로 봅니다. 서명이 없거나 틀린데 통과로 나오거나, 이해하지 못한 입력을 경고 없이 0건으로 답하거나, 가려야 할 식별자가 결과에 남는 경우입니다.
+
+## 고쳐 주는 버전
+
+**가장 최근 마이너 버전만** 고칩니다. 예를 들어 최신이 0.16.x이면 수정은 0.16.x의 다음 패치나 그다음 버전으로 나갑니다. 0.15.x에는 따로 패치를 내지 않으니 최신 버전으로 올려 주세요. 1.0 전에는 마이너 버전에서 출력이나 종료 코드가 바뀔 수 있고, 바뀐 점은 릴리스 안내에 적습니다.
+
+작은 수정은 모아서 냅니다. 정해진 주기는 없습니다. 보안 수정과 틀린 답을 내는 결함은 모으지 않고 냅니다. 받은 파일이 이 저장소에서 만든 것인지 확인하는 방법은 [릴리스하기](docs/releasing.md#verify)에 있습니다.
+
+## Reporting a vulnerability (English)
+
+Please do not open a public issue. Use **Security → [Report a vulnerability](https://github.com/Technoetic/EPCIS-CBV/security/advisories/new)**, which only you and the maintainer can read. Use synthetic data, never live credentials, keys, production schemas or trading records.
+
+You get a first answer within 7 days. There is one maintainer, so no faster answer and no date for a fix is promised. A confirmed problem is fixed in a release and announced in a [security advisory](https://github.com/Technoetic/EPCIS-CBV/security/advisories) and in the release notes, with credit if you want it. A silently wrong answer counts: a missing or bad signature reported as valid, input that was not understood reported as zero, or an identifier left in masked output.
+
+**Only the latest minor version gets fixes.** Older versions get no patches of their own. Small changes are collected into a release and there is no fixed schedule. Security fixes are not held back. [How to check a downloaded file](docs/releasing.md#verify)
 
 ## Scope
 
@@ -20,7 +44,3 @@ Check externally supplied vocabulary with `cbv validate` before capture. Enable 
 - `epcis serve` listens on IPv4 loopback with a fixed plant and requires a random writer token in `PGTRACE_EPCIS_TOKEN`. An optional `PGTRACE_EPCIS_READ_TOKEN` can read every event in that plant. Keep both secrets and `PGPASSWORD` out of command lines and logs. Run the process locally with an isolated lab PostgreSQL role. Do not forward its port, share its tokens with partners or rely on it for TLS, tenant identity, field filtering, durable jobs or delivery guarantees.
 - The adapter restricts DSNs to explicit loopback names and ports, strips ambient libpq routing variables and scopes each transaction to the application role and plant. Direct SQL clients can set custom PostgreSQL parameters. Trust only a service that binds the plant to an authenticated caller before applying RLS. Never give a trading partner the service account.
 - Keep source bytes and signatures separately. The database stores event JSONB. Hash matching, append-only corrections and event ID checks cannot authenticate a sender. Validate input against the agreed GS1 schema and local partner policy before exchange.
-
-## Reporting a Vulnerability
-
-If you discover a security bug in the analyzer, scaffolder, SQL kits, or edge worker, please avoid posting live credentials or production schemas in public issues. Open a GitHub Security Advisory on `Technoetic/EPCIS-CBV` or report a minimal synthetic reproduction.
