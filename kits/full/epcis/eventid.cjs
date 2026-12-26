@@ -1,19 +1,23 @@
 'use strict';
 
-// Every event of several documents, with an ID to join it by.
+// Every event of several documents, with an ID to join it by, and the copies of
+// one event put together.
 //
 // eventID is optional in EPCIS 2.0. An event without one is recognized by its
 // content, as section 7.4.1.2 of the standard describes for error declarations:
-// everything except errorDeclaration and recordTime. The key is the CBV Event
-// Hash where it can be computed, so that two spellings of one event match, and
-// otherwise a fingerprint of the JSON content.
+// everything except errorDeclaration and recordTime. Two copies are the same
+// when their CBV Event Hash is, so that two spellings of one event match, or
+// when nothing but the spelling differs in an event that cannot be hashed.
 //
 // A derived ID says so itself: urn:epcis-cbv:event-hash:… or
-// urn:epcis-cbv:content:…. It is for reports only. asWritten() gives back the
+// urn:epcis-cbv:content:…. It is for reports only, like the full address of an
+// identifier that the author wrote as prefix:name. asWritten() gives back the
 // event of the author, and only that goes into documents.
-const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, instant, context } = require('./profile.cjs');
+const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant, expand, context } = require('./profile.cjs');
 const { validateDocument } = require('./validate.cjs');
-const { eventHash, contentKey } = require('./hash.cjs');
+const { lookup } = require('./cbv/catalog.cjs');
+const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
+const { keyOf, namesMany } = require('./identity.cjs');
 const { ignore } = require('./notes.cjs');
 
 const DERIVED = 'urn:epcis-cbv:';
@@ -21,15 +25,86 @@ const isDerived = id => typeof id === 'string' && id.startsWith(DERIVED);
 
 const written = new WeakMap();
 const asWritten = event => written.get(event) || event;
+// The event of the author, with the ID that was made for it if it has none.
+function withID(event) {
+  const own = asWritten(event);
+  if (Object.hasOwn(own, 'eventID')) return own;
+  const shown = { eventID: event.eventID, ...own };
+  written.set(shown, own);
+  return shown;
+}
 
-function contentID(event, ext) {
-  const { eventID, errorDeclaration, recordTime, ...data } = event;
+// What the text in a field of the standard is. Own fields have a colon in
+// their name, and nobody here knows what theirs is.
+const KIND = new Map(Object.entries({
+  address: 'eventID correctiveEventIDs parentID transformationID epcList childEPCs inputEPCList outputEPCList epcClass id bizTransaction source ' +
+    'destination deviceID deviceMetadata rawData dataProcessingMethod bizRules uriValue microorganism chemicalSubstance coordinateReferenceSystem certificationInfo',
+  term: 'bizStep disposition set unset reason type exception component',
+  time: 'eventTime declarationTime time startTime endTime',
+}).flatMap(([kind, names]) => names.split(' ').map(name => [name, kind])));
+
+// A copy with another text where change has a function for its kind.
+function rewrite(value, change, key = '') {
+  if (Array.isArray(value)) return value.map(x => rewrite(x, change, key));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k.includes(':') ? v : rewrite(v, change, k)]));
+  }
+  return typeof value === 'string' && change[KIND.get(key)] ? change[KIND.get(key)](value) : value;
+}
+
+/** The event with every identifier as its full address. */
+function inFull(event, ext) {
+  let changed = false;
+  if (!Object.keys(ext).length) return event;
+  const full = rewrite(event, { address: x => { const y = expand(x, ext); changed ||= y !== x; return y; } });
+  if (!changed) return event;
+  written.set(full, asWritten(event));
+  return full;
+}
+
+/** The query with the identifiers that it asks for as full addresses, as the events of a history have them. */
+function queryInFull(query, { context: [, ext] }) {
+  if (!ext || query === null || typeof query !== 'object' || Array.isArray(query)) return query;
+  return Object.fromEntries(Object.entries(query).map(([k, v]) => [k, Array.isArray(v) &&
+    /^(?:MATCH_|EQ_(?:readPoint|bizLocation|eventID|transformationID|correctiveEventID|(?:bizTransaction|source|destination)_))/.test(k)
+    ? v.map(x => (typeof x === 'string' ? expand(x, ext) : x)) : v]));
+}
+
+const fullTerm = (x, ext) => lookup(x)?.entry.term ?? expand(x, ext);
+// Two documents may give one address different prefixes, and GS1 writes two of its own in more than one way.
+const fullName = (name, ext) => expand(name, ext).replace(/^urn:epcglobal:cbv:mda:?/, PREDECLARED.cbvmda)
+  .replace(/^https:\/\/(?:www\.)?gs1\.org\/voc\//, PREDECLARED.gs1);
+
+// The same for every spelling of a value: one key for a thing, one name for a
+// term, a time in microseconds, lists in one order, nothing for an empty list.
+function usual(value, ext, key = '') {
+  const own = key.includes(':');
+  if (Array.isArray(value)) {
+    const all = value.map(x => usual(x, ext, key));
+    return own ? all : (key === 'correctiveEventIDs' ? [...new Set(all)] : all).map(x => [canonicalJson(x), x]).sort(([a], [b]) => (a < b ? -1 : Number(a > b))).map(x => x[1]);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).filter(([k, v]) => k !== 'rdfs:comment' && (own || !Array.isArray(v) || v.length))
+      .map(([k, v]) => [k.includes(':') ? fullName(k, ext) : k, usual(v, ext, own ? key : k)]));
+  }
+  if (own) return value;
+  return rewrite(value, { address: x => keyOf(expand(x, ext)), term: x => fullTerm(x, ext), time: x => String(instant(x)) }, key);
+}
+
+// What an event says, without who recorded it when, and without what the Event
+// Hash leaves out.
+const content = ({ eventID, errorDeclaration, recordTime, certificationInfo, ...data }) => data;
+
+// The names under which the same content can be found again.
+function contentKeys({ event, ext }) {
+  const keys = [DERIVED + 'content:sha-256:' + contentKey(usual(content(event), ext))];
   try {
-    return DERIVED + 'event-hash:sha-256:' + /;([0-9a-f]{64})/.exec(eventHash(data, ext).eventID)[1];
+    const { eventID } = eventHash(rewrite(content(event), { term: x => fullTerm(x, ext) }), ext);
+    keys.unshift(DERIVED + 'event-hash:sha-256:' + /;([0-9a-f]{64})/.exec(eventID)[1]);
   } catch (e) {
     if (!(e instanceof ProfileError)) throw e;
-    return DERIVED + 'content:sha-256:' + contentKey(data);
   }
+  return keys;
 }
 
 function sameOrConflict(map, entries, reason) {
@@ -41,18 +116,23 @@ function sameOrConflict(map, entries, reason) {
   }
 }
 
+// A quantity list, or a lot among single units: two such events may be two
+// parts of one amount, while a single unit does one thing at a time.
+const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'].some(k => ev[k]?.length) ||
+  ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList'].some(k => ev[k]?.some(namesMany));
+
 /**
- * rows     [{ event, derived }], events with an ID of their author first.
- *          derived is true when the ID was made here.
+ * rows     [{ event, ext, document, path, tell, derived }], events with an ID
+ *          of their author first. derived is true when the ID was made here.
  * context  one context that covers all documents
  */
-function assertions(documents, note = ignore) {
+function assertions(documents, note) {
   const prefixes = new Map(), types = new Map(), rows = [];
   documents.forEach((doc, i) => {
     const unnamed = []; // findings inside events that get their ID below
-    const tell = (kind, reason, detail, example) => {
+    const tell = (kind, reason, detail, example, event) => {
       const found = documents.length === 1 ? { ...example } : { document: i, ...example };
-      note(kind, reason, detail, found);
+      note(kind, reason, detail, found, event);
       const at = found.eventID === undefined && /^eventList\[(\d+)\]/.exec(found.path);
       if (at) (unnamed[at[1]] ||= []).push(found);
     };
@@ -60,7 +140,7 @@ function assertions(documents, note = ignore) {
     const ext = context(doc['@context']);
     sameOrConflict(prefixes, ext, 'conflicting extension prefix. Two documents give one prefix different addresses, so rename it in one of them');
     sameOrConflict(types, ext[CONTEXT].types, 'conflicting value type for one extension field in two documents');
-    events.forEach((event, j) => rows.push({ event, ext, tell, path: 'eventList[' + j + ']', found: unnamed[j] || [] }));
+    events.forEach((event, j) => rows.push({ event: inFull(event, ext), ext, document: i, tell, path: 'eventList[' + j + ']', found: unnamed[j] || [], derived: false }));
   });
   if (!rows.length) note('alert', 'NO_EVENTS', 'there is no event in the input, so nothing was checked');
 
@@ -68,27 +148,93 @@ function assertions(documents, note = ignore) {
   if (without.length) {
     // The same event may also be here with its ID, from another source.
     const moment = x => x.event.type + ' ' + instant(x.event.eventTime);
-    const moments = new Set(without.map(moment)), known = new Map();
+    const moments = new Set(without.map(moment)), known = new Map(), made = new Map();
     for (const x of rows) {
       if (!Object.hasOwn(x.event, 'eventID') || !moments.has(moment(x))) continue;
-      const key = contentID(x.event, x.ext), id = x.event.eventID;
-      known.set(key, known.has(key) && known.get(key) !== id ? null : id);
+      for (const key of contentKeys(x)) known.set(key, (known.get(key) || new Set()).add(x.event.eventID));
     }
     for (const x of without) {
-      const key = contentID(x.event, x.ext), id = known.get(key);
-      const event = { eventID: id || key, ...x.event };
-      written.set(event, x.event);
+      const keys = contentKeys(x), ids = new Set(keys.flatMap(key => [...known.get(key) || []]));
+      const [id] = ids.size === 1 ? ids : [], name = id || keys.map(key => made.get(key)).find(Boolean) || keys[0];
+      const event = { eventID: name, ...x.event };
+      written.set(event, asWritten(x.event));
       Object.assign(x, { event, derived: true });
-      for (const found of x.found) found.eventID = event.eventID;
+      for (const found of x.found) found.eventID = name;
       if (id) x.tell('notice', 'EVENT_ID_FROM_SAME_CONTENT', 'an event without eventID has the same content as one with an ID and is counted as that event', { eventID: id, path: x.path });
-      else x.tell('notice', 'DERIVED_EVENT_ID', 'eventID is optional in EPCIS. These events have none, so an ID was made from their content for this report', { eventID: key, path: x.path });
+      else {
+        for (const key of keys) made.set(key, name);
+        x.tell('notice', 'DERIVED_EVENT_ID', 'eventID is optional in EPCIS. These events have none, so an ID was made from their content for this report', { eventID: name, path: x.path });
+        if (ids.size && hasAmount(event)) {
+          x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'an event without eventID says the same as several events with one, and is counted beside them. If it repeats one of them, leave it out', { eventID: name, path: x.path });
+        }
+      }
     }
   }
   const extra = { ...Object.fromEntries(prefixes), ...Object.fromEntries(types) };
-  return {
-    rows: [...rows.filter(x => !x.derived), ...rows.filter(x => x.derived)].map(({ event, derived = false }) => ({ event, derived })),
-    context: Object.keys(extra).length ? [PINNED, extra] : [PINNED],
-  };
+  return { rows: [...rows.filter(x => !x.derived), ...rows.filter(x => x.derived)], context: Object.keys(extra).length ? [PINNED, extra] : [PINNED] };
 }
 
-module.exports = { assertions, asWritten, isDerived };
+// The first field that says something else, by the name that its author gave it.
+function firstDifference(a, b) {
+  const [x, y] = [a, b].map(({ event, ext }) => new Map(Object.entries(content(event)).map(([k, v]) => [fullName(k, ext), [k, canonicalJson(usual({ [k]: v }, ext))]])));
+  const at = [...x.keys(), ...y.keys()].find(k => x.get(k)?.[1] !== y.get(k)?.[1]);
+  return at && (x.get(at) || y.get(at))[0];
+}
+
+const declaration = ({ event, ext }) => canonicalJson(usual({ errorDeclaration: event.errorDeclaration }, ext));
+
+/**
+ * One row for each eventID. It has at most one original and one declaration:
+ * { data, original, declaration, originalRecordTime, declarationRecordTime }.
+ * replayed counts the other copies.
+ */
+function records(documents, note = ignore) {
+  const { rows: all, context: covering } = assertions(documents, note), rows = new Map();
+  let replayed = 0;
+  for (const x of all) {
+    const { eventID, errorDeclaration, recordTime, ...data } = x.event;
+    const slot = errorDeclaration ? 'declaration' : 'original', at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
+    let row = rows.get(eventID);
+    if (!row) rows.set(eventID, row = { data, first: x, seen: { original: [], declaration: [] } });
+    const [before] = row.seen[slot];
+
+    // A derived ID already means the same content, maybe in another spelling.
+    let respelled = null;
+    const [one, other] = [row.first, x].map(y => ({ ...asWritten(y.event), eventID: null, recordTime: null, errorDeclaration: null }));
+    if (!x.derived && x !== row.first && !sameContent(one, other)) {
+      const field = firstDifference(row.first, x), keys = contentKeys(row.first);
+      check(!field || contentKeys(x).some(key => keys.includes(key)), 'eventID', 'different content for the same ID ' + eventID +
+        ': ' + field + ' is not the same. If these are two events, give one of them another eventID', 'Conflict');
+      // A certificate that only one copy names is more than a spelling, so say that first.
+      respelled = ['certificationInfo', ...Object.keys(one), ...Object.keys(other)].find(k => !sameContent(one[k], other[k]));
+    }
+    if (before && !sameContent(asWritten(before.event).errorDeclaration, asWritten(x.event).errorDeclaration)) {
+      check(declaration(before) === declaration(x), 'errorDeclaration', 'cannot replace a declaration. Two of them for ' + eventID +
+        ' differ in time, reason or replacements', 'Conflict');
+      respelled ||= 'errorDeclaration';
+    }
+    if (respelled) {
+      x.tell('notice', 'EVENT_IN_TWO_SPELLINGS', 'one eventID is here in two spellings and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
+        'which leaves out certificationInfo and comments and reads 01 as 1', { eventID, path: x.path, field: respelled });
+    }
+
+    if (before) {
+      replayed++;
+      if (x.derived && slot === 'original' && hasAmount(x.event) && row.seen.original.some(y => y.document === x.document)) {
+        x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount, and are counted once. ' +
+          'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event);
+      } else if (x.derived) {
+        note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
+          'which leaves out certificationInfo and comments and reads 01 as 1', { eventID });
+      }
+      if (at !== null && (row[slot + 'RecordTime'] === null || at < row[slot + 'RecordTime'])) row[slot + 'RecordTime'] = at;
+    } else {
+      row[slot] = x.event;
+      row[slot + 'RecordTime'] = at;
+    }
+    row.seen[slot].push(x);
+  }
+  return { rows, replayed, context: covering };
+}
+
+module.exports = { records, inFull, queryInFull, asWritten, withID, isDerived };

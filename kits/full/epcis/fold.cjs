@@ -18,8 +18,8 @@ function excludedAtCutoff(state, id) { return excludedRecords.get(state)?.get(id
 // are at or before that cutoff. Original event IDs and error declarations are
 // never modified and missing replacements are never fabricated.
 const { createHash } = require('node:crypto');
-const { check, byTime, instant, sameContent } = require('./profile.cjs');
-const { assertions } = require('./eventid.cjs');
+const { check, byTime, instant } = require('./profile.cjs');
+const { records } = require('./eventid.cjs');
 const { notes } = require('./notes.cjs');
 const { contentKey } = require('./hash.cjs');
 
@@ -45,32 +45,8 @@ function foldState(documents, options = {}) {
   const eventCutoff = eventRaw === undefined || eventRaw === null ? null : instant(eventRaw, 'asOfEventTime');
   const recordCutoff = recordRaw === undefined || recordRaw === null ? null : instant(recordRaw, 'asOfRecordTime');
 
-  const note = notes();
-  const rows = new Map();
-  const { rows: events, context } = assertions(documents, note);
-  let replayed = 0;
-  for (const { event, derived } of events) {
-    const { eventID, errorDeclaration, recordTime, ...data } = event;
-    let row = rows.get(eventID);
-    if (!row) {
-      row = { data };
-      rows.set(eventID, row);
-    }
-    check(derived || sameContent(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
-    const slot = errorDeclaration ? 'declaration' : 'original';
-    const recordKey = slot + 'RecordTime';
-    const at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
-    if (row[slot]) {
-      check(sameContent(row[slot].errorDeclaration, errorDeclaration),
-        'errorDeclaration', 'cannot replace a declaration', 'Conflict');
-      replayed++;
-      if (derived) note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once with the same content and is counted once', { eventID });
-      if (at !== null && (row[recordKey] === null || at < row[recordKey])) row[recordKey] = at;
-    } else {
-      row[slot] = event;
-      row[recordKey] = at;
-    }
-  }
+  const note = notes(), refused = options.refused || new Set(); // as in history()
+  const { rows, replayed, context } = records(documents, note);
 
   const raw = [], effective = [], absentOriginals = [], unresolved = new Set();
   const ignored = [], unknownRecordTime = [], unresolvedDetails = [], absentOriginalDetails = [];
@@ -110,7 +86,7 @@ function foldState(documents, options = {}) {
         visibleDeclarations.add(id);
         raw.push(row.declaration);
         for (const ref of row.declaration.errorDeclaration.correctiveEventIDs || []) {
-          if (!rows.has(ref)) {
+          if (!rows.has(ref) && !refused.has(ref)) {
             unresolved.add(ref);
             unresolvedDetails.push({ correctiveEventID: ref, declaredBy: id, reason: 'ABSENT' });
           }

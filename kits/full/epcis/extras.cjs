@@ -4,6 +4,7 @@ const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
 const { MAX_RECEIPT_BYTES, readJSON, readReceipt, receiptText, reviewLine } = require('./input.cjs');
 const { history } = require('./history.cjs');
+const { queryInFull, withID } = require('./eventid.cjs');
 const { foldState } = require('./fold.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const {
@@ -198,8 +199,8 @@ function runFold(args) {
     effectiveEventIDs: folded.bitemporal.effectiveEventIDs,
     reviewRequired: alerts.length > 0,
     alerts, notices: folded.notices,
-    effective: folded.effective,
-    declarations: folded.raw.filter(e => e.errorDeclaration),
+    effective: folded.effective.map(withID),
+    declarations: folded.raw.filter(e => e.errorDeclaration).map(withID),
     absentOriginals: folded.absentOriginals,
     unresolvedCorrections: folded.unresolved,
     ignored: folded.bitemporal.ignored,
@@ -655,10 +656,10 @@ function runContracts(args) {
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'] })
       : history(docs);
     if (opts.effective) check(!h.unresolved.length, 'correctiveEventIDs', 'include missing corrective events for the effective view', 'InvalidInput');
-    const events = opts.effective ? h.effective : h.raw;
-    const resultEvents = compile(where)(events);
+    const events = opts.effective ? h.effective : h.raw, asked = queryInFull(where, h);
+    const resultEvents = compile(asked)(events);
     const doc = queryDocument(h.context, resultEvents);
-    doc.disclosure = disclosureForLocalQuery(where, events, resultEvents, { effective: !!opts.effective, warnings: asWarnings(h.alerts),
+    doc.disclosure = disclosureForLocalQuery(asked, events, resultEvents, { effective: !!opts.effective, warnings: asWarnings(h.alerts),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
     output(doc);

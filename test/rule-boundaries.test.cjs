@@ -174,11 +174,13 @@ test('event fields that carry no usable assertion are refused', () => {
   assert.throws(() => validateEvent(event({ action: 'DELETE', ilmd }), ext), /ILMD needs/);
 });
 
-test('a declaration follows its event and never names that event as the replacement', () => {
+test('a declaration older than the time of its event is mentioned, and none names that event as the replacement', () => {
   const declare = (declarationTime, ...correctiveEventIDs) => event({ errorDeclaration: { declarationTime, reason: 'incorrect_data',
     ...(correctiveEventIDs.length ? { correctiveEventIDs } : {}) } });
-  validateEvent(declare(WHEN, OTHER));
-  assert.throws(() => validateEvent(declare('2026-12-16T12:59:59+09:00')), /precedes/);
+  // An event dated ten years ahead by mistake is declared wrong today.
+  const said = time => { const h = history([document(event(), declare(time))]); return [h.effective.length, h.alerts, h.notices.map(x => x.reason)]; };
+  assert.deepEqual(said('2026-12-16T12:59:59+09:00'), [0, [], ['DECLARATION_BEFORE_EVENT_TIME']]);
+  for (const time of [WHEN, '2026-12-16T13:00:01+09:00']) assert.deepEqual(said(time), [0, [], []]);
   assert.throws(() => validateEvent(declare(WHEN, ID)), /self correction/);
   assert.throws(() => history([document(event(), declare(WHEN, OTHER)), document(declare(WHEN))]),
     e => e.code === 'Conflict' && /declaration/.test(e.reason));

@@ -2,7 +2,7 @@
 
 // Offline BioQ/AstroQ-style result contracts. Each function works only on
 // local EPCIS documents and standard rules; no service is contacted.
-const { check, instant, term } = require('./profile.cjs');
+const { check, expand, instant, term } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace, lineageLeadTime, ABOUT_THE_COUNT } = require('./trace.cjs');
@@ -806,7 +806,7 @@ function identifierRetirementChain(input = {}, options = {}) {
         if (ev.errorDeclaration) byId.get(ev.eventID).declarations.push(ev);
         else byId.get(ev.eventID).originals.push(ev);
       }
-      let current = input.eventID;
+      let current = expand(input.eventID, h.context[1]);
       const visited = new Set([current]);
       let corrected = false;
       let stop = false;
