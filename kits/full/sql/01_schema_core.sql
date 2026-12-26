@@ -251,7 +251,7 @@ CREATE INDEX idx_test_brin_time  ON trace.test_measurements USING brin (measured
 CREATE TABLE trace.quality_holds (
     hold_id              UUID PRIMARY KEY DEFAULT trace.uuidv7(),
     plant_id             SMALLINT NOT NULL REFERENCES master.plants(plant_id),
-    hold_code            VARCHAR(32) NOT NULL UNIQUE,
+    hold_code            VARCHAR(32) NOT NULL,
     target_type          VARCHAR(16) NOT NULL CHECK (target_type IN ('UNIT','LOT','WORK_ORDER','EQUIP_WINDOW')),
     target_unit_id       UUID REFERENCES mes.serialized_units(unit_id),
     target_lot_id        UUID REFERENCES mes.material_lots(lot_id),
@@ -266,7 +266,10 @@ CREATE TABLE trace.quality_holds (
     released_at          TIMESTAMPTZ,
     release_signature    TEXT,
     release_signer_name  TEXT,
-    release_sign_meaning TEXT
+    release_sign_meaning TEXT,
+    -- Every plant numbers its own holds. A number that is taken must not tell one
+    -- plant what another one has.
+    UNIQUE (plant_id, hold_code)
 );
 CREATE INDEX idx_qholds_active_unit ON trace.quality_holds (target_unit_id)
   WHERE hold_status = 'ACTIVE' AND target_unit_id IS NOT NULL;

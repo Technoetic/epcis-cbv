@@ -69,9 +69,11 @@ END $maintenance$;
 -- the role that attaches it for the right to use their functions.
 GRANT EXECUTE ON FUNCTION trace.enforce_equipment_calibration(), trace.register_fact() TO trace_owner;
 
--- The calibration and receipt triggers run as trace_ri_guard. That role bypasses
--- RLS when a superuser installed the kit. Elsewhere these policies give it the
--- same reach: read calibrations and executions, lock a calibration, add a receipt.
+-- The calibration and receipt triggers run as trace_ri_guard, and so does the
+-- function that counts links in other plants. That role bypasses RLS when a
+-- superuser installed the kit. Elsewhere these policies give it the same reach:
+-- read calibrations, executions and links, lock a calibration, add a receipt. What
+-- it may read of the last four tables are the columns granted in 03_recall.sql.
 DO $guard$
 DECLARE
     r record;
@@ -81,7 +83,11 @@ BEGIN
         ('master.equipment_calibrations', 'ri_guard_read', 'SELECT', 'USING (true)'),
         ('master.equipment_calibrations', 'ri_guard_lock', 'UPDATE', 'USING (true) WITH CHECK (false)'),
         ('trace.operation_executions',    'ri_guard_read', 'SELECT', 'USING (true)'),
-        ('trace.ingest_receipts',         'ri_guard_add',  'INSERT', 'WITH CHECK (true)')
+        ('trace.ingest_receipts',         'ri_guard_add',  'INSERT', 'WITH CHECK (true)'),
+        ('trace.unit_genealogy',          'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('mes.serialized_units',          'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('mes.material_lots',             'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('mes.shipment_units',            'ri_guard_read', 'SELECT', 'USING (true)')
     ) AS v(tbl, pol, cmd, rule)
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS %I ON %s', r.pol, r.tbl);

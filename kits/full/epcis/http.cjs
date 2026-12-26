@@ -79,7 +79,7 @@ function serverFor(store, { token, readToken, cbv, now = Date.now, pageTTL = 600
     try {
       const stats = await capture(store, input, job.captureErrorBehaviour, cbv);
       job.errors = stats.errors.map(e => problem(e.sqlstate === '23505' ? 409 : 400, 'Event rejected',
-        'eventList[' + e.index + '] ' + (e.sqlstate || (e.code + ' ' + e.path))));
+        'eventList[' + e.index + '] ' + (e.sqlstate || (e.code + ' ' + e.path)) + (e.reason ? '. ' + e.reason : '')));
       job.success = job.errors.length === 0;
       job.counts = { inserted: stats.inserted, replayed: stats.replayed, declared: stats.declared, rejected: stats.rejected };
     } catch (e) {

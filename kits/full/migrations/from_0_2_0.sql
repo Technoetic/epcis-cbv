@@ -3,6 +3,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+\ir check_role.sql
 LOCK TABLE trace.epcis_events, trace.epcis_materials IN ACCESS EXCLUSIVE MODE;
 DO $check$
 BEGIN

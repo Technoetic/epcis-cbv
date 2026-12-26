@@ -1,4 +1,6 @@
 -- [Full Query 03] Only current, in-plant top-level units can receive this hold.
+-- A unit whose whole lot was shipped as an amount is not in the plant. When only a
+-- part of the lot left, nobody can tell which units went: they get the hold.
 -- Lots made from the source lot get none here. Result 3 of q02 lists them: set
 -- their qc_status or insert a hold with target_type LOT.
 \if :{?plant_id}
@@ -34,13 +36,21 @@ WITH root AS MATERIALIZED (
     SELECT trace.recall_root(:'plant_id'::int, :'supplier_lot_no', :'supplier_code',
                              :'item_code', nullif(:'root_lot_id','')::uuid) AS lot_id
 ),
+reached AS MATERIALIZED (
+    SELECT r.lot_id, n.node_id
+    FROM root r CROSS JOIN LATERAL trace.recall_nodes(:'plant_id'::int, r.lot_id, 'current') n
+    WHERE n.node_type = 'U'
+),
+left_with_lot AS MATERIALIZED (
+    SELECT d.unit_id
+    FROM trace.unit_departures(:'plant_id'::int, ARRAY(SELECT n.node_id FROM reached n)) d WHERE d.whole
+),
 targets AS (
     SELECT u.plant_id, u.unit_id, r.lot_id
-    FROM root r
-    CROSS JOIN LATERAL trace.recall_nodes(:'plant_id'::int, r.lot_id, 'current') n
-    JOIN mes.serialized_units u ON n.node_type = 'U' AND u.unit_id = n.node_id
-      AND u.plant_id = :'plant_id'::int
-    WHERE trace.in_plant_target(u.plant_id, u.unit_id, u.unit_status, u.shipped_at)
+    FROM reached r
+    JOIN mes.serialized_units u ON u.unit_id = r.node_id AND u.plant_id = :'plant_id'::int
+    WHERE trace.unit_at_hand(u.plant_id, u.unit_id, u.unit_status, u.shipped_at)
+      AND NOT EXISTS (SELECT FROM left_with_lot w WHERE w.unit_id = u.unit_id)
       -- v0.1.0 did not record target_lot_id on propagated holds.
       AND NOT EXISTS (
           SELECT 1 FROM trace.quality_holds h

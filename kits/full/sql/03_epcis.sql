@@ -20,6 +20,78 @@ RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
         value COLLATE "C" ~ '^[A-Za-z][A-Za-z0-9+.-]*:[^[:space:]<>"]+$', false)
 $$;
 
+-- What a document declares in @context: { "ext": "https://example.com/vocab/" }
+-- and the type of a single field, { "ext:when": { "@type": "xsd:date" } }.
+-- The same rules as in epcis/profile.cjs. No address is fetched.
+CREATE OR REPLACE FUNCTION trace.epcis_prefixes(ctx jsonb)
+RETURNS jsonb LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    -- Every name in the GS1 context. None of them can get another meaning.
+    names constant text := 'id type baseURL ObjectEvent AggregationEvent TransformationEvent AssociationEvent TransactionEvent Collection member eventTime recordTime eventTimeZoneOffset action certificationInfo bizStep disposition bizLocation readPoint transformationID epcList sourceList destinationList persistentDisposition quantity epcClass uom quantityList bizTransactionList parentID childEPCs childQuantityList inputEPCList outputEPCList inputQuantityList outputQuantityList sensorElementList errorDeclaration eventID creationDate sender receiver instanceIdentifier schemaVersion ilmd EPCISDocument EPCISQueryDocument epcisHeader masterData vocabularyList epcisBody queryResults subscriptionID queryName resultsBody eventList children';
+    own constant jsonb := '{"epcis":["https://ref.gs1.org/epcis/"],"cbv":["https://ref.gs1.org/cbv/"],"cbvmda":["urn:epcglobal:cbv:mda:","urn:epcglobal:cbv:mda"],"gs1":["https://ref.gs1.org/voc/","https://gs1.org/voc/","https://www.gs1.org/voc/"],"rdfs":["http://www.w3.org/2000/01/rdf-schema#"],"owl":["http://www.w3.org/2002/07/owl#"],"xsd":["http://www.w3.org/2001/XMLSchema#"],"dcterms":["http://purl.org/dc/terms/"]}';
+    found jsonb := '{}';
+    standard boolean := false;
+    part jsonb;
+    entry record;
+    base jsonb;
+BEGIN
+    FOR part IN SELECT value FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ctx) = 'array' THEN ctx ELSE jsonb_build_array(ctx) END) LOOP
+        IF jsonb_typeof(part) = 'string' THEN
+            IF part #>> '{}' !~ '^https?://(ref\.gs1\.org/standards/epcis/(2\.0\.[01]/)?|gs1\.github\.io/EPCIS/)epcis-context\.jsonld$' THEN
+                RAISE EXCEPTION 'EPCIS envelope names a context address that is not read' USING ERRCODE = '22023',
+                    HINT = 'Declare the prefixes in the document itself, such as { "ext": "https://example.com/vocab/" }, and leave the other address out';
+            END IF;
+            standard := true;
+            CONTINUE;
+        END IF;
+        FOR entry IN SELECT * FROM jsonb_each(CASE WHEN jsonb_typeof(part) = 'object' THEN part ELSE '{"":0}' END) LOOP
+            base := entry.value;
+            IF entry.key = '@version' AND base = '1.1' THEN CONTINUE; END IF;
+            IF jsonb_typeof(base) = 'object' AND strpos(entry.key,':') = 0 THEN
+                -- Without @prefix this names one property without a colon,
+                -- which cannot occur in an event.
+                IF base->'@prefix' IS DISTINCT FROM 'true' AND base ? '@id' AND entry.key <> ALL(string_to_array(names,' ')) THEN
+                    CONTINUE;
+                END IF;
+                base := base->'@id';
+            END IF;
+            IF (CASE
+                WHEN strpos(entry.key,':') > 0 THEN jsonb_typeof(base) <> 'object' OR coalesce(base->>'@id',entry.key) <> entry.key
+                    OR base - ARRAY['@id','@type','@prefix','@container','@language','@direction','@protected'] <> '{}'
+                WHEN own ? entry.key THEN NOT coalesce(own->entry.key @> base,false)
+                ELSE entry.key !~ '^[^@[:space:]/?#][^[:space:]/?#]*$' OR entry.key ~* '^(urn|https?|ni|geo|did|_)$'
+                    OR entry.key = ANY(string_to_array(names,' ')) OR jsonb_typeof(base) IS DISTINCT FROM 'string'
+                    OR base #>> '{}' !~* '^(https?://[^/?#]|urn:[a-z0-9-]+:)' OR NOT trace.epcis_uri(base #>> '{}')
+                END)
+               OR found->entry.key <> base THEN
+                RAISE EXCEPTION 'Unsupported namespace dictionary' USING ERRCODE = '22023',
+                    HINT = 'Give each prefix one http, https or urn address, and do not redefine names of the EPCIS context';
+            END IF;
+            IF NOT own ? entry.key OR entry.key = 'cbvmda' THEN
+                found := found || jsonb_build_object(entry.key,base);
+            END IF;
+        END LOOP;
+    END LOOP;
+    IF NOT standard THEN
+        RAISE EXCEPTION 'EPCIS envelope without the GS1 context of EPCIS 2.0' USING ERRCODE = '22023',
+            HINT = 'Add https://ref.gs1.org/standards/epcis/epcis-context.jsonld to @context';
+    END IF;
+    RETURN found;
+END;
+$$;
+
+-- Whether an event uses a prefix that it was stored with and that this document
+-- does not declare. A prefix that nothing uses makes no difference, and cbvmda
+-- belongs to the GS1 context.
+CREATE OR REPLACE FUNCTION trace.epcis_prefix_lost(ev jsonb, stored jsonb, ext jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+    SELECT stored <> '{}' AND EXISTS (SELECT FROM jsonb_object_keys(stored - 'cbvmda' - ARRAY(SELECT jsonb_object_keys(ext))) k
+        WHERE strpos(ev::text, rtrim(to_jsonb(k || ':')::text,'"')) > 0)
+$$;
+
 -- p_bindings maps each class URI to a local lot UUID, each instance URI to a
 -- local unit UUID. Both lists can occur on either side of a transformation.
 -- The caller can neither create master data nor update event rows directly.
@@ -47,16 +119,13 @@ DECLARE
     attach boolean;
     seen int;
     e_list jsonb := p_doc #> '{epcisBody,eventList}';
-    pinned constant text := 'https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld';
-    context_uri constant text := 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld';
 BEGIN
     IF p_plant IS NULL OR p_plant IS DISTINCT FROM nullif(current_setting('app.plant_id', true), '')::int THEN
         RAISE EXCEPTION 'EPCIS plant scope mismatch' USING ERRCODE = '42501';
     END IF;
     IF p_doc->>'type' IS DISTINCT FROM 'EPCISDocument'
-       OR p_doc->'schemaVersion' IS DISTINCT FROM '"2.0"'::jsonb
-       OR NOT coalesce(p_doc->'@context' IN (to_jsonb(context_uri), jsonb_build_array(context_uri),
-           to_jsonb(pinned), jsonb_build_array(pinned)), false)
+       OR NOT coalesce((p_doc->'schemaVersion')::text ~ '^"2\.0(\.[0-9]+)*"$', false)
+       OR trace.epcis_prefixes(p_doc->'@context') <> '{}'
        OR jsonb_typeof(e_list) IS DISTINCT FROM 'array'
        OR jsonb_typeof(p_bindings) IS DISTINCT FROM 'object' THEN
         RAISE EXCEPTION 'Expected EPCIS 2.0 document, standard context, eventList and URI map'
@@ -82,8 +151,9 @@ BEGIN
         instant := trace.epcis_instant(ev->>'eventTime');
         err := ev->'errorDeclaration';
         IF err IS NOT NULL THEN
+            -- It can be older than the event: the wrong time may lie ahead.
             IF jsonb_typeof(err) <> 'object'
-               OR trace.epcis_instant(err->>'declarationTime') < instant
+               OR trace.epcis_instant(err->>'declarationTime') IS NULL
                OR (err ? 'correctiveEventIDs' AND jsonb_typeof(err->'correctiveEventIDs') <> 'array') THEN
                 RAISE EXCEPTION 'Invalid error declaration' USING ERRCODE = '22023';
             END IF;
@@ -95,7 +165,7 @@ BEGIN
             INSERT INTO trace.epcis_events(plant_id,event_id,event_at,body)
             VALUES (p_plant,eid,instant,ev - 'errorDeclaration') RETURNING * INTO stored;
             inserted := inserted + 1;
-        ELSIF stored.prefixes <> '{}' OR stored.body - 'recordTime' IS DISTINCT FROM
+        ELSIF trace.epcis_prefix_lost(ev,stored.prefixes,'{}') OR stored.body - 'recordTime' IS DISTINCT FROM
               (ev - ARRAY['errorDeclaration','recordTime']) THEN
             RAISE EXCEPTION 'EPCIS eventID reused with different body' USING ERRCODE = '23505';
         END IF;

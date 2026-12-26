@@ -263,7 +263,7 @@ function disclosureForLocalQuery(query, events, result, options = {}) {
     if (['orderBy', 'orderDirection', 'eventCountLimit', 'maxEventCount'].includes(k)) continue;
     base[k] = v;
   }
-  const matched = compile(base)(events).length;
+  const matched = options.matched ?? compile(base)(events).length;
   const returned = result.length;
   return queryWindowForQuery(query, { matchedCount: matched, returnedCount: returned,
     truncated: returned < matched, omittedCount: matched - returned }, {

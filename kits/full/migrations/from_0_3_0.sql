@@ -9,5 +9,6 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+\ir check_role.sql
 \ir steps_0_16_0.sql
 COMMIT;

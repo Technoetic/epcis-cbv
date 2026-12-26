@@ -5,9 +5,10 @@
 -- 1. One row per shipment of a reached item: finished serials, finished lots with
 --    the shipped amount, shipped intermediates, and the source lot itself when it
 --    was sold on. Items that were never shipped and never used follow with empty
---    shipment columns: those are still in the plant.
--- 2. ALERT rows mean that the list may be incomplete. No row means nothing was
---    found missing.
+--    shipment columns: those are still in the plant, unless the second result
+--    calls them SCRAPPED.
+-- 2. ALERT rows mean that the list may be incomplete, NOTICE rows tell something
+--    about an item of the list. No row means nothing was found missing.
 --
 -- Pass finished_part_no to choose one product, serials or lots, shipped or not.
 -- Historical outgoing edges disqualify an unshipped intermediate from becoming a
@@ -138,6 +139,17 @@ FROM (VALUES
           AND NOT EXISTS (SELECT 1 FROM trace.v_effective_event x
                           WHERE x.site_code = :'site_code' AND x.subject_object_id = r.object_id
                             AND x.event_type = 'SCRAP')
+        ORDER BY 1)),
+    ('NOTICE', 'SCRAPPED',
+     'has a SCRAP event, so it is not in the plant any more; for a lot, the amount that was scrapped', ARRAY(
+        SELECT o.part_no || ' ' || o.trace_code || CASE WHEN o.object_type = 'LOT' THEN coalesce(' (' || string_agg(
+                   btrim((x.attributes ->> 'quantity') || ' ' || coalesce(x.attributes ->> 'uom', '')), ' + '
+                   ORDER BY x.occurred_at, x.event_id) || ')', ' (no amount recorded)') ELSE '' END
+        FROM descendants d
+        JOIN trace.trace_object o ON o.site_code = :'site_code' AND o.object_id = d.object_id
+        JOIN trace.v_effective_event x ON x.site_code = o.site_code AND x.subject_object_id = o.object_id AND x.event_type = 'SCRAP'
+        WHERE :'finished_part_no' IN ('', o.part_no)
+        GROUP BY o.object_id, o.object_type, o.part_no, o.trace_code
         ORDER BY 1))
 ) AS g(level, reason, meaning, found)
 WHERE cardinality(g.found) > 0

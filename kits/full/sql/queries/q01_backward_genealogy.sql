@@ -97,17 +97,24 @@ CROSS JOIN LATERAL (
 ORDER BY k.sort_key, e.started_at, e.relation;
 
 -- Links to another plant that this trace could not follow. Normally no rows. New
--- links of this kind are refused; an upgrade reports and keeps the old ones.
+-- links of this kind are refused; an upgrade reports and keeps the old ones. For a
+-- part that another plant booked into a unit of this one, only the number of such
+-- links is shown, and foreign_id is the unit of this plant.
 WITH start AS MATERIALIZED (
     SELECT s.node_type, s.node_id
     FROM trace.ancestry_start(:'plant_id'::int, :'serial_no', nullif(:'lot_id','')::uuid, :'paths') s
 )
-SELECT 'ALERT' AS level, 'CROSS_PLANT_LINK' AS reason, x.table_name, x.row_key, x.column_name, x.foreign_id
-FROM trace.cross_plant_links x
-WHERE x.plant_id = :'plant_id'::int AND (x.from_type, x.from_id) IN (
+, seen AS MATERIALIZED (
     SELECT s.node_type, s.node_id FROM start s
     UNION ALL
     SELECT n.node_type, n.node_id FROM start s
     CROSS JOIN LATERAL trace.ancestor_nodes(:'plant_id'::int, s.node_type, s.node_id) n
 )
-ORDER BY x.table_name, x.row_key, x.column_name;
+SELECT 'ALERT' AS level, 'CROSS_PLANT_LINK' AS reason, x.table_name, x.row_key, x.column_name, x.foreign_id
+FROM trace.cross_plant_links x
+WHERE x.plant_id = :'plant_id'::int AND (x.from_type, x.from_id) IN (SELECT s.node_type, s.node_id FROM seen s)
+UNION ALL
+SELECT 'ALERT', 'CROSS_PLANT_LINK', 'trace.unit_genealogy', o.links || ' recorded by another plant', 'parent_unit_id', o.node_id
+FROM trace.links_in_other_plants(:'plant_id'::int, ARRAY(SELECT s.node_type FROM seen s ORDER BY s.node_type, s.node_id),
+                                 ARRAY(SELECT s.node_id FROM seen s ORDER BY s.node_type, s.node_id), 'backward') o
+ORDER BY 3, 4, 5, 6;

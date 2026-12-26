@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { check, ProfileError } = require('./profile.cjs');
+const { PINNED, CONTEXT, check, ProfileError } = require('./profile.cjs');
 const { envelope, validateEvent } = require('./validate.cjs');
 
 const { modeName, enforce } = require('./cbv/review.cjs');
@@ -112,18 +112,20 @@ function reviewLine(report) {
   if (report.reviewRequired) console.error('epcis: review required — ' + reasons.length + ' reason(s): ' + reasons.join(', '));
 }
 
-// The database keeps one row for each class in a list.
-function oneLinePerClass(event, path) {
-  for (const k of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
-    const all = (event[k] || []).map(q => q.epcClass);
-    check(new Set(all).size === all.length, path + '.' + k, 'the same lot or class is on two lines. EPCIS allows it and the file commands ' +
-      'add the lines up, but the database keeps one line. Add the amounts up into one line', 'Unsupported');
-  }
+// @context and the version can be written in many ways that mean the same. The
+// database gets one address, one object with every prefix, and version 2.0. The
+// events stay as their author wrote them.
+function forDatabase(doc, ext, eventList) {
+  const own = { ...ext, ...ext[CONTEXT].types };
+  return { '@context': Object.keys(own).length ? [PINNED, own] : [PINNED], type: 'EPCISDocument', schemaVersion: '2.0',
+    creationDate: doc.creationDate, epcisBody: { eventList } };
 }
 
 async function capture(store, doc, policy = 'rollback', cbv) {
   if (cbv !== undefined) modeName(cbv);
   const { events, ext } = envelope(doc);
+  check(!ext[CONTEXT].remote.length, '@context', 'names another context address. This tool fetches none, so the database could not say later ' +
+    'what the names from it mean. Declare the prefixes in the document itself, such as { "ext": "https://example.com/vocab/" }, and leave that address out', 'Unsupported');
   check(['rollback', 'proceed'].includes(policy), 'policy', 'expected rollback or proceed');
   check(policy !== 'proceed' || !events.some(e => e && Object.hasOwn(e, 'errorDeclaration')),
     'policy', 'correction sets require rollback');
@@ -133,18 +135,17 @@ async function capture(store, doc, policy = 'rollback', cbv) {
       const path = 'eventList[' + index + ']';
       if (cbv) enforce(event, ext, path, cbv);
       else validateEvent(event, ext, path);
-      oneLinePerClass(event, path);
       check('eventID' in event, path + '.eventID', 'missing. eventID is optional in EPCIS, but the database keeps every event under its ID. ' +
         'Add a UUID such as urn:uuid:…, or the Event Hash ID that epcis hash prints', 'Unsupported');
       indices.push(index);
       accepted.push(event);
     } catch (e) {
       if (policy === 'rollback' || !(e instanceof ProfileError)) throw e;
-      errors.push({ index, path: e.path, code: e.code });
+      errors.push({ index, path: e.path, code: e.code, reason: e.reason });
     }
   });
   if (accepted.length === 0) return { inserted: 0, replayed: 0, declared: 0, rejected: errors.length, errors };
-  const stats = await store.capture({ ...doc, epcisBody: { eventList: accepted } }, policy);
+  const stats = await store.capture(forDatabase(doc, ext, accepted), policy);
   for (const error of stats.errors) errors.push({ ...error, index: indices[error.index] });
   return { ...stats, rejected: errors.length, errors: errors.sort((a, b) => a.index - b.index) };
 }

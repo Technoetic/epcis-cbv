@@ -1,8 +1,10 @@
 -- ==============================================================================
 -- [PG 17 Full Kit 03] Recall answers on top of 03_flow.sql
--- What a source lot reached and who received it, the backward trace that visits
--- each thing once, and the choice of the part to remove in a rework.
--- Everything here runs with the rights and the plant scope of the caller.
+-- What a source lot reached and who received it, what that answer could not see,
+-- the backward trace that visits each thing once, and the choice of the part to
+-- remove in a rework.
+-- Everything here runs with the rights and the plant scope of the caller, except
+-- trace.links_in_other_plants(), which counts and shows nothing.
 -- Shared by the installation and the migrations. Re-runnable.
 -- ==============================================================================
 
@@ -62,6 +64,77 @@ FROM mes.shipment_units su
 WHERE EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = 'mes.shipment_units'::regclass
               AND c.conname = 'fk_shipunits_unit_plant' AND NOT c.convalidated)
   AND NOT EXISTS (SELECT FROM mes.serialized_units u WHERE u.plant_id = su.plant_id AND u.unit_id = su.unit_id);
+
+-- The other half of that view. A lot of this plant that another plant built into
+-- its own goods has its link stored there, where row level security hides it from
+-- this plant. This function runs as trace_ri_guard, which may read the columns of
+-- the links and nothing else. The caller names items of the plant of the session
+-- and gets one number for each: no name, number or ID of the other plant.
+GRANT USAGE ON SCHEMA mes TO trace_ri_guard;
+GRANT SELECT (plant_id, parent_unit_id, child_unit_id, child_lot_id) ON trace.unit_genealogy TO trace_ri_guard;
+GRANT SELECT (plant_id, unit_id, lot_id) ON mes.serialized_units TO trace_ri_guard;
+GRANT SELECT (plant_id, lot_id, parent_lot_id) ON mes.material_lots TO trace_ri_guard;
+GRANT SELECT (plant_id, unit_id) ON mes.shipment_units TO trace_ri_guard;
+GRANT USAGE, CREATE ON SCHEMA trace TO trace_ri_guard;
+SET ROLE trace_ri_guard;
+
+CREATE OR REPLACE FUNCTION trace.links_in_other_plants(
+    p_plant int, p_types text[], p_ids uuid[], p_way text DEFAULT 'forward'
+) RETURNS TABLE (node_type text, node_id uuid, links bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_closed text[];
+BEGIN
+    -- A login that sees every plant anyway may ask for any of them.
+    IF p_plant IS DISTINCT FROM nullif(current_setting('app.plant_id', true), '')::int
+       AND NOT (SELECT r.rolsuper OR r.rolbypassrls OR pg_has_role(r.oid, 'trace_owner', 'MEMBER')
+                FROM pg_roles r WHERE r.rolname = session_user) THEN
+        RAISE EXCEPTION 'Recall plant scope mismatch' USING ERRCODE = '42501';
+    END IF;
+    IF p_way IS NULL OR p_way NOT IN ('forward','backward') THEN
+        RAISE EXCEPTION 'Use forward or backward' USING ERRCODE = '22023';
+    END IF;
+    -- A validated key has looked at every row already.
+    SELECT array_agg(c.conname::text) INTO v_closed FROM pg_constraint c
+    WHERE c.convalidated AND c.contype = 'f'
+      AND c.conrelid IN ('trace.unit_genealogy'::regclass, 'mes.serialized_units'::regclass,
+                         'mes.material_lots'::regclass, 'mes.shipment_units'::regclass);
+    v_closed := coalesce(v_closed, '{}');
+    RETURN QUERY
+    WITH own AS MATERIALIZED (
+        SELECT DISTINCT n.kind, n.id FROM unnest(p_types, p_ids) AS n(kind, id)
+        WHERE (n.kind = 'U' AND EXISTS (SELECT FROM mes.serialized_units u WHERE u.plant_id = p_plant AND u.unit_id = n.id))
+           OR (n.kind = 'L' AND EXISTS (SELECT FROM mes.material_lots l WHERE l.plant_id = p_plant AND l.lot_id = n.id))
+    ), filed AS (
+        SELECT o.kind, o.id FROM own o JOIN trace.unit_genealogy g ON g.child_unit_id = o.id AND g.plant_id <> p_plant
+        WHERE p_way = 'forward' AND o.kind = 'U' AND 'fk_gen_child_unit_plant' <> ALL (v_closed)
+        UNION ALL
+        SELECT o.kind, o.id FROM own o JOIN trace.unit_genealogy g ON g.child_lot_id = o.id AND g.plant_id <> p_plant
+        WHERE p_way = 'forward' AND o.kind = 'L' AND 'fk_gen_child_lot_plant' <> ALL (v_closed)
+        UNION ALL
+        SELECT o.kind, o.id FROM own o JOIN mes.serialized_units u ON u.lot_id = o.id AND u.plant_id <> p_plant
+        WHERE p_way = 'forward' AND o.kind = 'L' AND 'fk_units_lot_plant' <> ALL (v_closed)
+        UNION ALL
+        SELECT o.kind, o.id FROM own o JOIN mes.material_lots l ON l.parent_lot_id = o.id AND l.plant_id <> p_plant
+        WHERE p_way = 'forward' AND o.kind = 'L' AND 'fk_lots_parent_plant' <> ALL (v_closed)
+        UNION ALL
+        SELECT o.kind, o.id FROM own o JOIN mes.shipment_units s ON s.unit_id = o.id AND s.plant_id <> p_plant
+        WHERE p_way = 'forward' AND o.kind = 'U' AND 'fk_shipunits_unit_plant' <> ALL (v_closed)
+        UNION ALL
+        -- Backwards: a part that another plant booked into a unit of this one.
+        SELECT o.kind, o.id FROM own o JOIN trace.unit_genealogy g ON g.parent_unit_id = o.id AND g.plant_id <> p_plant
+        WHERE p_way = 'backward' AND o.kind = 'U' AND 'fk_gen_parent_plant' <> ALL (v_closed)
+    )
+    SELECT f.kind, f.id, count(*) FROM filed f GROUP BY f.kind, f.id;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION trace.links_in_other_plants(int, text[], uuid[], text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION trace.links_in_other_plants(int, text[], uuid[], text) TO trace_owner, mes_app_rw, qa_recall_ro;
+
+SET ROLE trace_owner;
+REVOKE CREATE ON SCHEMA trace FROM trace_ri_guard;
 
 -- Everything a source lot ever reached, one row per thing and never per path.
 -- reached_by names every kind of link that leads to it from another reached
@@ -127,6 +200,336 @@ LANGUAGE sql STABLE AS $$
     FROM lines d
     JOIN items i ON i.node_type = d.kind AND i.node_id = d.id
     JOIN mes.shipments s ON s.plant_id = p_plant AND s.shipment_id = d.shipment_id
+$$;
+
+-- ------------------------------------------------------------------------------
+-- Goods that left as an amount of their lot. A serial without a shipment line of
+-- its own may be gone all the same: somebody shipped its lot, or a part of it.
+-- ------------------------------------------------------------------------------
+
+-- One name per unit of measure: EPCIS writes KGM and H87 where a plant writes KG
+-- and EA. Other names of the same unit only, never a conversion.
+CREATE OR REPLACE FUNCTION trace.uom_name(p_uom text) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE upper(btrim(p_uom))
+        WHEN 'KGM' THEN 'KG' WHEN 'GRM' THEN 'G' WHEN 'LTR' THEN 'L' WHEN 'MTR' THEN 'M'
+        WHEN 'H87' THEN 'EA' WHEN 'C62' THEN 'EA' WHEN 'PCE' THEN 'EA' WHEN 'PCS' THEN 'EA'
+        ELSE upper(btrim(p_uom)) END
+$$;
+
+-- Five examples are enough to start with. The count beside them is exact.
+CREATE OR REPLACE FUNCTION trace.first_five(p_list text[]) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT array_to_string(p_list[1:5], ', ') || CASE WHEN cardinality(p_list) > 5 THEN ', ...' ELSE '' END
+$$;
+
+-- What the records of the unit itself say: in this plant and in no other unit.
+-- This applies to a finished good that is mounted into another product, too.
+CREATE OR REPLACE FUNCTION trace.unit_at_hand(
+    p_plant int, p_unit uuid, p_status text, p_shipped_at timestamptz
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT p_status <> 'SCRAPPED'
+       AND NOT trace.shipment_recorded(p_plant, p_unit, p_status, p_shipped_at)
+       AND NOT EXISTS (
+           SELECT 1 FROM trace.flow_edges f
+           WHERE f.plant_id = p_plant AND f.src_type = 'U' AND f.src_id = p_unit
+             AND trace.link_visible(f.state, f.started_at, f.ended_at, 'current', NULL)
+       )
+$$;
+
+-- The amount of a lot in each shipment, in the unit of the lot. Pieces with a
+-- line of their own in the same shipment are the same goods written twice, so
+-- they are taken off. other_uom: a line in a unit that cannot be compared.
+CREATE OR REPLACE FUNCTION trace.loose_lot_lines(p_plant int, p_lots uuid[])
+RETURNS TABLE (lot_id uuid, shipment_id uuid, loose numeric, other_uom boolean)
+LANGUAGE sql STABLE AS $$
+    SELECT d.lot_id, d.shipment_id,
+           greatest(coalesce(d.qty, 0) - CASE WHEN d.uom = 'EA' THEN (
+               SELECT count(*) FROM mes.shipment_units su
+               JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.unit_id = su.unit_id
+               WHERE su.plant_id = p_plant AND su.shipment_id = d.shipment_id
+                 AND u.lot_id = d.lot_id AND u.item_id = d.item_id) ELSE 0 END, 0),
+           d.other_uom
+    FROM (
+        SELECT l.lot_id, l.item_id, trace.uom_name(l.uom) AS uom, sl.shipment_id,
+               sum(sl.shipped_qty) FILTER (WHERE trace.uom_name(sl.uom) = trace.uom_name(l.uom)) AS qty,
+               bool_or(trace.uom_name(sl.uom) <> trace.uom_name(l.uom)) AS other_uom
+        FROM (SELECT DISTINCT n.id FROM unnest(p_lots) AS n(id)) n
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = n.id
+        JOIN mes.shipment_lots sl ON sl.plant_id = p_plant AND sl.lot_id = l.lot_id
+        GROUP BY l.lot_id, l.item_id, l.uom, sl.shipment_id
+    ) d
+$$;
+
+-- Lots of which an amount left that no serial accounts for. whole: the amounts
+-- and the serials whose own records say where they are make up all of the lot, so
+-- none of it can be here. A serial that is marked as shipped and has no line is
+-- one of the pieces in an amount.
+CREATE OR REPLACE FUNCTION trace.lot_departures(p_plant int, p_lots uuid[])
+RETURNS TABLE (lot_id uuid, lot_no text, whole boolean, shipment_nos text[], recipients text)
+LANGUAGE sql STABLE AS $$
+    WITH loose AS MATERIALIZED (
+        SELECT x.* FROM trace.loose_lot_lines(p_plant, p_lots) x WHERE x.loose > 0 OR x.other_uom
+    ), amounts AS (
+        SELECT x.lot_id, sum(x.loose) AS qty, bool_or(x.other_uom) AS other_uom,
+               array_agg(s.shipment_no::text ORDER BY s.shipment_no) AS shipment_nos,
+               trace.first_five(array_agg(s.shipment_no || ' to ' || s.customer_code ORDER BY s.shipment_no)) AS recipients
+        FROM loose x JOIN mes.shipments s ON s.plant_id = p_plant AND s.shipment_id = x.shipment_id
+        GROUP BY x.lot_id
+    ), pieces AS (
+        SELECT l.lot_id, count(*) AS made, count(*) FILTER (WHERE v.marked) AS marked,
+               count(*) FILTER (WHERE NOT v.marked AND NOT trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at)) AS placed
+        FROM amounts a
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = a.lot_id AND trace.uom_name(l.uom) = 'EA'
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.lot_id = l.lot_id AND u.item_id = l.item_id
+        CROSS JOIN LATERAL (SELECT (u.unit_status = 'SHIPPED' OR u.shipped_at IS NOT NULL) AND NOT EXISTS (
+            SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id) AS marked) v
+        GROUP BY l.lot_id
+    )
+    SELECT l.lot_id, l.lot_no::text,
+           a.qty > 0 AND greatest(a.qty, coalesce(p.marked, 0)) + coalesce(p.placed, 0)
+                         >= greatest(l.received_qty, coalesce(p.made, 0)),
+           a.shipment_nos, a.recipients
+    FROM amounts a
+    JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = a.lot_id
+    LEFT JOIN pieces p ON p.lot_id = a.lot_id
+    WHERE a.other_uom OR a.qty > coalesce(p.marked, 0)
+$$;
+
+-- Units that are here by their own records although their lot, or a lot split from
+-- it, left as an amount. whole: they left with it. Otherwise nobody can tell.
+-- Only a lot of the same item counts: a unit made from a lot of material is not
+-- in a shipment of that material.
+CREATE OR REPLACE FUNCTION trace.unit_departures(p_plant int, p_units uuid[])
+RETURNS TABLE (unit_id uuid, serial_no text, lot_id uuid, whole boolean, shipment_nos text[], detail text)
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE units AS MATERIALIZED (
+        SELECT u.unit_id, u.serial_no::text AS serial_no, u.unit_status, u.shipped_at, u.lot_id
+        FROM (SELECT DISTINCT n.id FROM unnest(p_units) AS n(id)) n
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.unit_id = n.id
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = u.lot_id AND l.item_id = u.item_id
+    ), family(lot_id, part_id) AS (
+        SELECT DISTINCT u.lot_id, u.lot_id FROM units u
+        UNION
+        SELECT f.lot_id, c.lot_id FROM family f
+        JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = f.part_id
+        JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = p.lot_id AND c.item_id = p.item_id
+    ), gone AS MATERIALIZED (
+        SELECT d.* FROM trace.lot_departures(p_plant, ARRAY(SELECT DISTINCT f.part_id FROM family f)) d
+    ), lots AS MATERIALIZED (
+        SELECT f.lot_id, bool_or(g.whole AND f.part_id = f.lot_id) AS whole,
+               string_agg('lot ' || g.lot_no || ' (root_lot_id ' || g.lot_id || ') in ' || g.recipients, ', '
+                          ORDER BY g.lot_no, g.lot_id) AS detail,
+               ARRAY(SELECT DISTINCT s.no FROM family f2 JOIN gone g2 ON g2.lot_id = f2.part_id
+                     CROSS JOIN LATERAL unnest(g2.shipment_nos) AS s(no) WHERE f2.lot_id = f.lot_id ORDER BY s.no) AS shipment_nos
+        FROM family f JOIN gone g ON g.lot_id = f.part_id
+        GROUP BY f.lot_id
+    )
+    SELECT u.unit_id, u.serial_no, u.lot_id, l.whole, l.shipment_nos, l.detail
+    FROM units u JOIN lots l ON l.lot_id = u.lot_id
+    WHERE trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at)
+$$;
+
+-- Only top-level units that are still in the plant are eligible for propagated
+-- holds. For many units ask trace.unit_departures() once, as q02 and q03 do.
+CREATE OR REPLACE FUNCTION trace.in_plant_target(
+    p_plant int, p_unit uuid, p_status text, p_shipped_at timestamptz
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT trace.unit_at_hand(p_plant, p_unit, p_status, p_shipped_at)
+       AND NOT EXISTS (SELECT FROM trace.unit_departures(p_plant, ARRAY[p_unit]) d WHERE d.whole)
+$$;
+
+-- Lots whose stock went down by more than all records together explain, each in
+-- the unit of the lot. missing is the amount without a record. comparable is
+-- false when a record in another unit, a product with its own yield or serials
+-- still in the plant could be the reason: then nobody can tell from here.
+CREATE OR REPLACE FUNCTION trace.lot_use_gaps(p_plant int, p_lots uuid[])
+RETURNS TABLE (lot_id uuid, missing numeric, uom text, comparable boolean)
+LANGUAGE sql STABLE AS $$
+    WITH lots AS MATERIALIZED (
+        SELECT l.lot_id, l.item_id, l.received_qty, l.remaining_qty, trace.uom_name(l.uom) AS uom, l.uom::text AS written
+        FROM (SELECT DISTINCT n.id FROM unnest(p_lots) AS n(id)) n
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = n.id
+        WHERE l.remaining_qty < l.received_qty
+    ), direct AS MATERIALIZED (
+        -- Mounted, also when it was taken out again: it did not go back into stock.
+        SELECT l.lot_id, g.parent_unit_id AS product, g.consumed_qty AS qty, true AS exact
+        FROM lots l JOIN trace.unit_genealogy g ON g.plant_id = p_plant AND g.child_lot_id = l.lot_id
+        UNION ALL
+        -- A split keeps the amount. A product made from the lot has a yield.
+        SELECT l.lot_id, c.lot_id, CASE WHEN trace.uom_name(c.uom) = l.uom THEN c.received_qty ELSE 0 END,
+               trace.uom_name(c.uom) = l.uom AND c.item_id = l.item_id
+        FROM lots l JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = l.lot_id
+    ), inputs AS MATERIALIZED (
+        SELECT l.lot_id, m.node_id, CASE WHEN trace.uom_name(m.uom) = l.uom THEN m.quantity ELSE 0 END AS qty,
+               trace.uom_name(m.uom) = l.uom AS exact
+        FROM lots l
+        JOIN trace.epcis_materials m ON m.plant_id = p_plant AND m.lot_id = l.lot_id AND m.side = 'input'
+        JOIN trace.epcis_events e ON e.plant_id = p_plant AND e.node_id = m.node_id AND e.declaration IS NULL
+    ), outputs AS MATERIALIZED (
+        SELECT DISTINCT i.lot_id, i.node_id, coalesce(o.unit_id, o.lot_id) AS product
+        FROM inputs i JOIN trace.epcis_materials o ON o.plant_id = p_plant AND o.node_id = i.node_id AND o.side = 'output'
+    ), events AS (
+        -- A transformation whose product is linked to the lot directly is one use
+        -- written twice. Take the larger of the two amounts.
+        SELECT i.lot_id, sum(i.qty) FILTER (WHERE NOT v.twice) AS qty, sum(i.qty) FILTER (WHERE v.twice) AS twice,
+               bool_and(i.exact OR v.twice) AS exact
+        FROM inputs i
+        CROSS JOIN LATERAL (SELECT EXISTS (
+            SELECT FROM outputs o JOIN direct d ON d.lot_id = o.lot_id AND d.product = o.product
+            WHERE o.lot_id = i.lot_id AND o.node_id = i.node_id) AS twice) v
+        GROUP BY i.lot_id
+    ), linked AS (
+        SELECT d.lot_id, sum(d.qty) AS qty, bool_and(d.exact) AS exact,
+               sum(d.qty) FILTER (WHERE EXISTS (SELECT FROM outputs o WHERE o.lot_id = d.lot_id AND o.product = d.product)) AS twice
+        FROM direct d GROUP BY d.lot_id
+    ), shipped AS (
+        SELECT x.lot_id, sum(x.loose) AS qty, bool_and(NOT x.other_uom) AS exact
+        FROM trace.loose_lot_lines(p_plant, ARRAY(SELECT l.lot_id FROM lots l)) x GROUP BY x.lot_id
+    ), serials AS (
+        SELECT l.lot_id,
+               count(*) FILTER (WHERE s.same AND s.marked) AS marked,
+               count(*) FILTER (WHERE s.same AND NOT s.marked AND NOT s.at_hand) AS gone,
+               count(*) FILTER (WHERE s.same AND s.at_hand) AS here,
+               count(*) FILTER (WHERE NOT s.same) AS made,
+               bool_and(l.uom = 'EA' AND s.same) AS exact
+        FROM lots l
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.lot_id = l.lot_id
+        CROSS JOIN LATERAL (SELECT u.item_id = l.item_id AS same,
+            (u.unit_status = 'SHIPPED' OR u.shipped_at IS NOT NULL) AND NOT EXISTS (
+                SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id) AS marked,
+            trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at) AS at_hand) s
+        WHERE NOT EXISTS (SELECT FROM direct d WHERE d.lot_id = l.lot_id AND d.product = u.unit_id)
+          AND NOT EXISTS (SELECT FROM outputs o WHERE o.lot_id = l.lot_id AND o.product = u.unit_id)
+        GROUP BY l.lot_id
+    ), rounding AS (
+        -- Thirds of a kilogram do not add up to one. Allow half of the last digit
+        -- for each amount with three or four decimals, and nothing for the others.
+        SELECT v.lot_id, sum(CASE min_scale(v.qty) WHEN 3 THEN 0.0005 WHEN 4 THEN 0.00005 ELSE 0 END) AS qty
+        FROM (
+            SELECT d.lot_id, d.qty FROM direct d UNION ALL SELECT i.lot_id, i.qty FROM inputs i
+            UNION ALL SELECT l.lot_id, l.received_qty FROM lots l UNION ALL SELECT l.lot_id, l.remaining_qty FROM lots l
+            UNION ALL SELECT sl.lot_id, sl.shipped_qty FROM lots l
+                      JOIN mes.shipment_lots sl ON sl.plant_id = p_plant AND sl.lot_id = l.lot_id
+        ) v GROUP BY v.lot_id
+    ), totals AS (
+        SELECT l.lot_id, l.written, l.remaining_qty, r.qty AS allowed,
+               l.received_qty - l.remaining_qty - coalesce(k.qty, 0)
+                   - coalesce(e.qty, 0) - greatest(coalesce(e.twice, 0) - coalesce(k.twice, 0), 0)
+                   - CASE WHEN l.uom = 'EA'
+                          THEN greatest(coalesce(h.qty, 0), coalesce(s.marked, 0)) + coalesce(s.gone + s.made, 0)
+                               -- More serials here than stock: those have left the stock already.
+                               + greatest(coalesce(s.here, 0) - l.remaining_qty, 0)
+                          ELSE coalesce(h.qty, 0) END AS missing,
+               CASE WHEN l.uom = 'EA' THEN least(coalesce(s.here, 0), l.remaining_qty) ELSE 0 END AS perhaps,
+               coalesce(k.exact, true) AND coalesce(e.exact, true) AND coalesce(h.exact, true) AND coalesce(s.exact, true) AS exact
+        FROM lots l
+        JOIN rounding r ON r.lot_id = l.lot_id
+        LEFT JOIN linked k ON k.lot_id = l.lot_id
+        LEFT JOIN events e ON e.lot_id = l.lot_id
+        LEFT JOIN shipped h ON h.lot_id = l.lot_id
+        LEFT JOIN serials s ON s.lot_id = l.lot_id
+    )
+    SELECT t.lot_id, trim_scale(t.missing), t.written, t.exact AND t.missing > t.perhaps + t.allowed
+    FROM totals t WHERE t.missing > t.allowed
+$$;
+
+-- What a recall from this lot could not see, one row per reason. No row means
+-- nothing was found missing. ALERT: the answer may be wrong or incomplete.
+-- NOTICE: something to know that does not make it wrong.
+CREATE OR REPLACE FUNCTION trace.recall_gaps(p_plant int, p_root uuid)
+RETURNS TABLE (level text, reason text, count bigint, detail text)
+LANGUAGE sql STABLE AS $$
+    WITH items AS MATERIALIZED (SELECT a.* FROM trace.recall_items(p_plant, p_root) a),
+    gaps(level, reason, meaning, n, examples, more) AS (
+        SELECT 'ALERT', 'SHIPPED_WITHOUT_SHIPMENT_LINE',
+               'marked as shipped, but in no shipment, so the customer is unknown', count(*),
+               array_agg(a.item_no || coalesce(' (its lot is in ' || x.recipients || ')', '') ORDER BY a.item_no), ''
+        FROM items a
+        JOIN mes.serialized_units u ON a.node_type = 'U' AND u.plant_id = p_plant AND u.unit_id = a.node_id
+        LEFT JOIN LATERAL (
+            SELECT trace.first_five(array_agg(DISTINCT s.shipment_no || ' to ' || s.customer_code)) AS recipients
+            FROM mes.material_lots l
+            JOIN mes.shipment_lots sl ON sl.plant_id = p_plant AND sl.lot_id = l.lot_id
+            JOIN mes.shipments s ON s.plant_id = p_plant AND s.shipment_id = sl.shipment_id
+            WHERE l.plant_id = p_plant AND l.lot_id = u.lot_id AND l.item_id = u.item_id
+        ) x ON true
+        WHERE (u.unit_status = 'SHIPPED' OR u.shipped_at IS NOT NULL OR u.shipment_no IS NOT NULL)
+          AND NOT EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = u.plant_id AND su.unit_id = u.unit_id)
+        HAVING count(*) > 0
+        UNION ALL
+        SELECT v.level, v.reason, v.meaning, count(*), array_agg(d.serial_no ORDER BY d.serial_no),
+               '; ' || trace.first_five(array_agg(DISTINCT d.detail))
+        FROM trace.unit_departures(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'U')) d
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN d.whole AND EXISTS (SELECT FROM items a WHERE a.node_type = 'L' AND a.node_id = d.lot_id)
+                        THEN 'NOTICE' ELSE 'ALERT' END AS level,
+                   CASE WHEN d.whole THEN 'SHIPPED_WITH_ITS_LOT' ELSE 'MAY_HAVE_LEFT_WITH_ITS_LOT' END AS reason
+        ) k
+        CROSS JOIN LATERAL (
+            SELECT k.level, k.reason, CASE
+                WHEN k.level = 'NOTICE' THEN 'counted as shipped, because the whole lot was shipped as an amount; the customers have a row for the lot'
+                WHEN d.whole THEN 'counted as shipped, because the whole lot was shipped as an amount, but not in the list of customers; ask again with this root_lot_id'
+                ELSE 'an amount of the lot was shipped, so these may be in the plant or at a customer; look for them and ask again with this root_lot_id' END AS meaning
+        ) v
+        GROUP BY v.level, v.reason, v.meaning
+        UNION ALL
+        SELECT v.level, v.reason, v.meaning, count(*), array_agg(a.item_no || ' ' || g.missing || ' ' || g.uom ORDER BY a.item_no), ''
+        FROM trace.lot_use_gaps(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'L')) g
+        JOIN items a ON a.node_type = 'L' AND a.node_id = g.lot_id
+        CROSS JOIN LATERAL (SELECT * FROM (VALUES
+            (1, a.item_status = 'SCRAPPED', 'NOTICE', 'SCRAPPED_LOT',
+             'the lot is scrapped, so the amount without a record is taken as scrapped'),
+            (2, NOT g.comparable, 'NOTICE', 'LOT_USE_NOT_COMPARED',
+             'stock went down by more than the records in the same unit say, and records in another unit, products or serials may explain it'),
+            (3, true, 'ALERT', 'LOT_USE_NOT_RECORDED',
+             'stock went down, but no unit, lot, transformation or shipment says where this amount went')
+        ) AS c(pos, fits, level, reason, meaning) WHERE c.fits ORDER BY c.pos LIMIT 1) v
+        GROUP BY v.level, v.reason, v.meaning
+        UNION ALL
+        SELECT 'ALERT', 'CROSS_PLANT_LINK', 'linked to another plant, where this recall does not look', sum(c.n)::bigint,
+               array_agg(c.example ORDER BY c.example), ''
+        FROM (
+            SELECT 1::bigint AS n, x.table_name || ' ' || x.row_key || ' ' || x.column_name AS example
+            FROM trace.cross_plant_links x
+            WHERE x.plant_id = p_plant AND (x.from_type, x.from_id) IN (SELECT a.node_type, a.node_id FROM items a)
+            UNION ALL
+            SELECT o.links, a.item_no || ' (' || o.links || ' recorded by another plant)'
+            FROM trace.links_in_other_plants(p_plant, ARRAY(SELECT a.node_type FROM items a ORDER BY a.node_type, a.node_id),
+                                             ARRAY(SELECT a.node_id FROM items a ORDER BY a.node_type, a.node_id)) o
+            JOIN items a ON a.node_type = o.node_type AND a.node_id = o.node_id
+        ) c
+        HAVING count(*) > 0
+        UNION ALL
+        SELECT 'NOTICE', 'SHIPMENT_WITHOUT_LINE',
+               'shipments of this plant that name no unit and no lot, so nobody can tell what they carried', count(*),
+               array_agg(s.shipment_no::text ORDER BY s.shipment_no), ''
+        FROM mes.shipments s
+        WHERE s.plant_id = p_plant
+          AND NOT EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.shipment_id = s.shipment_id)
+          AND NOT EXISTS (SELECT FROM mes.shipment_lots sl WHERE sl.plant_id = p_plant AND sl.shipment_id = s.shipment_id)
+        HAVING count(*) > 0
+        UNION ALL
+        -- Goods that left according to a captured EPCIS event. The kit stores these
+        -- events and does not turn them into shipments.
+        SELECT 'NOTICE', 'EPCIS_DEPARTURES_NOT_READ',
+               'EPCIS shipping, departing or consigning events in this plant are not in mes.shipments; ask the EPCIS trace command too',
+               count(*), array_agg(e.event_id ORDER BY e.event_id), CASE WHEN count(*) = 1000 THEN ' (the count stops at 1000)' ELSE '' END
+        FROM (
+            SELECT ev.event_id COLLATE "default" AS event_id FROM trace.epcis_events ev
+            WHERE ev.plant_id = p_plant AND ev.declaration IS NULL
+              AND ev.body->>'type' IN ('ObjectEvent','AggregationEvent','AssociationEvent','TransactionEvent','TransformationEvent')
+              AND ev.body->>'bizStep' IN ('shipping','departing','consigning',
+                  'cbv:BizStep-shipping','cbv:BizStep-departing','cbv:BizStep-consigning',
+                  'https://ref.gs1.org/cbv/BizStep-shipping','https://ref.gs1.org/cbv/BizStep-departing',
+                  'https://ref.gs1.org/cbv/BizStep-consigning',
+                  'urn:epcglobal:cbv:bizstep:shipping','urn:epcglobal:cbv:bizstep:departing','urn:epcglobal:cbv:bizstep:consigning')
+            LIMIT 1000  -- enough to say so; a large plant has millions
+        ) e
+        HAVING count(*) > 0
+    )
+    SELECT g.level, g.reason, g.n, g.meaning || ': ' || trace.first_five(g.examples) || g.more
+    FROM gaps g ORDER BY g.level, g.reason
 $$;
 
 -- Where a backward trace starts. An unknown number is an error: an empty

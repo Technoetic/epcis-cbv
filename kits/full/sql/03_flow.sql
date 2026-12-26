@@ -87,20 +87,6 @@ CREATE OR REPLACE FUNCTION trace.link_visible(
         ELSE false END
 $$;
 
--- Only top-level units are eligible for propagated holds. This applies to
--- a finished good that is itself mounted into another product, too.
-CREATE OR REPLACE FUNCTION trace.in_plant_target(
-    p_plant int, p_unit uuid, p_status text, p_shipped_at timestamptz
-) RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT p_status <> 'SCRAPPED'
-       AND NOT trace.shipment_recorded(p_plant, p_unit, p_status, p_shipped_at)
-       AND NOT EXISTS (
-           SELECT 1 FROM trace.flow_edges f
-           WHERE f.plant_id = p_plant AND f.src_type = 'U' AND f.src_id = p_unit
-             AND trace.link_visible(f.state, f.started_at, f.ended_at, 'current', NULL)
-       )
-$$;
-
 -- Reachability only. UNION on a finite typed key terminates even for cycles and
 -- reconverging paths. Never sum quantities over this set.
 CREATE OR REPLACE FUNCTION trace.recall_nodes(
