@@ -40,7 +40,7 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
   const parent = { supplier_lot_no: 'SPLIT' };
   const rows = run(split + app + '\n' + q2, parent);
   assert.ok(rows.some(x => x.startsWith('FG-MOD-01|MOUNTED|2|1|1|')), rows.join('\n'));
-  assert.ok(rows.includes('2|1|1|1|1'));
+  assert.ok(rows.includes('2|1|1|1|1|FINISHED_UNIT'));
   assert.ok(rows.some(x => x.startsWith('CUST-A|')));
   assert.ok(run(split + q1).some(x => x.includes('|PARENT|S1|SPLIT|')));
   const holds = run(split + app + '\n' + q3 + '\n' + q3, parent);
@@ -61,7 +61,7 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
     UPDATE mes.serialized_units SET lot_id = '019b21c0-0002-7000-8000-000000000001'
     WHERE serial_no IN ('FG-20261215-000122','FG-20261215-000123');
   `;
-  assert.ok(run(serialLot + q2, parent).includes('3|2|2|2|2'));
+  assert.ok(run(serialLot + q2, parent).includes('3|2|2|2|2|FINISHED_UNIT'));
   assert.equal(run(serialLot + q3 + '\n' + q3, parent).length, 1);
   assert.ok(run(serialLot + q1, { serial_no: 'FG-20261215-000122' }).some(x => x.includes('|PARENT|')));
   assert.deepEqual(run(split + `
@@ -99,12 +99,12 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
       WHERE parent_unit_id='019b21c0-0009-7000-8000-000000000001';\n`;
     const shipment = run(remove + q8);
     assert.equal(shipment.length, 1);
-    assert.ok(shipment[0].endsWith(`|t|${present}|f`), shipment[0]);
+    assert.ok(shipment[0].endsWith(`|t|${present}|f|FINISHED_UNIT|1|EA`), shipment[0]);
     assert.ok(run(remove + q2).some(x => x.startsWith('CUST-A|')));
     const past = run(remove + q1, { serial_no: 'FG-20261215-000121', as_of: '2026-12-16 10:00+09' });
     assert.equal(past.some(x => x.includes('SUP-LOT-99881')), present === 't');
   }
-  assert.ok(run(q8).some(x => x.endsWith('|t|t|t')));
+  assert.ok(run(q8).some(x => x.endsWith('|t|t|t|FINISHED_UNIT|1|EA')));
   assert.deepEqual(run(`UPDATE trace.unit_genealogy SET link_status='UNMOUNTED_REWORK',
       unmounted_at='2026-12-16 09:00+09' WHERE parent_unit_id='019b21c0-0009-7000-8000-000000000003';\n` + q3), []);
   checks.push('full.15_as_shipped_half_open_nested_paths_and_historical_exposure');
@@ -227,6 +227,168 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
   assert.match(run(imported + "UPDATE trace.epcis_events SET declaration = NULL;", {}, true), /permission denied/);
   assert.deepEqual(run(imported + "SET LOCAL app.plant_id='20';" + exportEvents + ";"), ['1|0|0', '[]']);
   checks.push('full.20_epcis_lifecycle_validation_and_scoped_access');
+  verifyRecallFacts({ run, query, checks });
+}
+
+// Expected values below were counted by hand from these fixtures.
+function verifyRecallFacts({ run, query, checks }) {
+  const q2 = query('q02_forward_recall');
+  const cells = (rows, start, ...at) => rows.filter(r => r.startsWith(start)).map(r => at.map(i => r.split('|')[i]).join('|'));
+  // The demo ships unit 121 to CUST-A. Added, all of it made from the same solder
+  // lot: a spare board to CUST-E, 60 G of a mix in two boxes and 100 EA of a bulk
+  // product to CUST-C in one shipment, and 50 EA more of the product to CUST-D.
+  const delivered = `
+    INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,unit_status,work_date,shift_code,shipped_at,shipment_no)
+      SELECT '019b21c0-0009-7000-8000-000000000004',10,item_id,'PCB-SPARE','SHIPPED','2026-12-15','DAY','2026-12-18 10:00Z','SHP-S1'
+      FROM master.items WHERE item_code='SEMI-PCB-01';
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position,consumed_qty)
+      VALUES (10,'019b21c0-0009-7000-8000-000000000004','019b21c0-0002-7000-8000-000000000001','SOLDER_PASTE',0.35);
+    INSERT INTO master.items(item_code,item_name,item_type,tracking_mode,risk_class) VALUES
+      ('SEMI-MIX-01','Mix','SEMI','LOT','STANDARD'),('FG-BULK-01','Bulk product','FG','LOT','STANDARD');
+    INSERT INTO mes.material_lots(lot_id,plant_id,item_id,parent_lot_id,lot_no,received_qty,remaining_qty,uom)
+      SELECT v.id::uuid,10,i.item_id,v.parent::uuid,v.no,v.got,v.remain,v.uom FROM (VALUES
+        ('33333333-3333-4333-8333-000000000001','019b21c0-0002-7000-8000-000000000001','SEMI-MIX-01','M-01',100,20,'G'),
+        ('33333333-3333-4333-8333-000000000002','33333333-3333-4333-8333-000000000001','FG-BULK-01','B-01',200,50,'EA'))
+        v(id,parent,item,no,got,remain,uom) JOIN master.items i ON i.item_code=v.item;
+    INSERT INTO mes.shipments(shipment_id,plant_id,shipment_no,customer_code,customer_name,ship_to_code,shipped_at) VALUES
+      ('44444444-4444-4444-8444-000000000001',10,'SHP-L1','CUST-C','Demo Customer C','C-1','2026-12-19 10:00Z'),
+      ('44444444-4444-4444-8444-000000000002',10,'SHP-L2','CUST-D','Demo Customer D',NULL,'2026-12-20 10:00Z'),
+      ('44444444-4444-4444-8444-000000000003',10,'SHP-S1','CUST-E','Demo Customer E','E-1','2026-12-18 10:00Z');
+    INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id)
+      VALUES ('44444444-4444-4444-8444-000000000003','019b21c0-0009-7000-8000-000000000004',10);
+    INSERT INTO mes.shipment_lots(shipment_id,lot_id,plant_id,shipped_qty,uom,handling_unit_no) VALUES
+      ('44444444-4444-4444-8444-000000000001','33333333-3333-4333-8333-000000000001',10,25,'G','BOX-1'),
+      ('44444444-4444-4444-8444-000000000001','33333333-3333-4333-8333-000000000001',10,35,'G','BOX-2'),
+      ('44444444-4444-4444-8444-000000000001','33333333-3333-4333-8333-000000000002',10,100,'EA',''),
+      ('44444444-4444-4444-8444-000000000002','33333333-3333-4333-8333-000000000002',10,50,'EA','');\n`;
+  const recall = run(delivered + app + q2);
+  assert.deepEqual(cells(recall, 'CUST-', 0, 2, 3, 7, 10, 11), [
+    'CUST-A|1|{SHP-20261216-001}|FINISHED_UNIT|1|EA', 'CUST-C|1|{SHP-L1}|FINISHED_LOT|100.0000|EA',
+    'CUST-C|1|{SHP-L1}|INTERMEDIATE_LOT|60.0000|G', 'CUST-D|1|{SHP-L2}|FINISHED_LOT|50.0000|EA',
+    'CUST-E|1|{SHP-S1}|INTERMEDIATE_UNIT|1|EA']);
+  // 2 units, 3 boards, mix, product and source lot. SHP-L1 counts once.
+  assert.ok(recall.includes('8|4|4|4|3|ALL'), recall.join('\n'));
+  assert.ok(!recall.some(r => r.startsWith('ALERT|')));
+  assert.deepEqual(cells(run(delivered + app + query('q08_shipment_membership')), 'SHP-', 0, 3, 8, 9, 10), [
+    'SHP-20261216-001|FG-20261215-000121|FINISHED_UNIT|1|EA', 'SHP-S1|PCB-SPARE|INTERMEDIATE_UNIT|1|EA',
+    'SHP-L1|B-01|FINISHED_LOT|100.0000|EA', 'SHP-L1|M-01|INTERMEDIATE_LOT|60.0000|G', 'SHP-L2|B-01|FINISHED_LOT|50.0000|EA']);
+  // A gap must be named: no shipment line for unit 121, no use for a part lot.
+  const gaps = run(`DELETE FROM mes.shipment_units WHERE unit_id='019b21c0-0001-7000-8000-000000000121';
+    INSERT INTO mes.material_lots(plant_id,item_id,parent_lot_id,lot_no,received_qty,remaining_qty)
+      SELECT 10,item_id,'019b21c0-0002-7000-8000-000000000001','LOST-1',10,4 FROM master.items WHERE item_code='RAW-SOLDER-01';\n` + app + q2);
+  assert.deepEqual(cells(gaps, 'ALERT|', 1, 2), ['LOT_USE_NOT_RECORDED|1', 'SHIPPED_WITHOUT_SHIPMENT_LINE|1']);
+  assert.deepEqual(run(delivered + "SET LOCAL ROLE qa_recall_ro; SET LOCAL app.plant_id='20'; SELECT count(*) FROM mes.shipment_lots;"), ['0']);
+  checks.push('full.38_recall_names_customers_of_lots_and_intermediates');
+
+  // Relative to today, so that this still holds next year.
+  const health = 'SELECT table_name,default_rows,warning FROM trace.partition_health(60);\n';
+  const late = `INSERT INTO trace.test_measurements(plant_id,exec_id,unit_id,test_step_code,spec_version,overall_pass,measurements,measured_at)
+    SELECT 10,gen_random_uuid(),gen_random_uuid(),'T','1',true,'{}',x::timestamptz
+    FROM unnest(ARRAY['2024-03-05Z','2024-03-31 23:59:59.999999Z','2024-04-01 00:00Z','1970-01-01Z']) x;\n`;
+  assert.deepEqual(run(health + 'SELECT count(*) FROM trace.add_month_partitions(24);' + `
+    SELECT count(*) FROM pg_class WHERE relname = 'operation_executions_p' ||
+      to_char(date_trunc('month', now() AT TIME ZONE 'UTC') + interval '24 months', 'YYYYMMDD');`),
+  ['trace.operation_executions|0|', 'trace.test_measurements|0|', '0', '1']);
+  assert.deepEqual(run(`DO $$ DECLARE p regclass; BEGIN
+      FOR p IN SELECT oid FROM pg_class WHERE relnamespace='trace'::regnamespace AND relname ~ '^operation_executions_p[0-9]{8}$'
+        AND to_date(right(relname, 8), 'YYYYMMDD') > date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month'
+      LOOP EXECUTE 'DROP TABLE ' || p; END LOOP; END $$;\n` + health),
+  ['trace.operation_executions|0|READY_PARTITIONS_END_SOON', 'trace.test_measurements|0|']);
+  // Two rows of March, one of April. The clock that said 1970 stays and is counted.
+  // With the five rows of the demo there are nine.
+  assert.deepEqual(run(late + health + `SELECT partition_name,moved_rows,remaining_rows FROM trace.drain_default_partitions('2023-01-01','2027-01-01')
+      WHERE table_name='trace.test_measurements'; SELECT count(*) FROM trace.test_measurements;`).slice(1),
+  ['trace.test_measurements|4|DEFAULT_PARTITION_HOLDS_ROWS', 'test_measurements_p20240301|2|', 'test_measurements_p20240401|1|',
+    'test_measurements_default|3|1', '9']);
+  for (const zone of ['Asia/Seoul', 'America/New_York']) {
+    assert.deepEqual(run(`SET LOCAL TIME ZONE '${zone}'; SELECT count(*) FROM trace.add_month_partitions(26); SET LOCAL TIME ZONE 'UTC';
+      SELECT count(*) FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid CROSS JOIN LATERAL pg_get_expr(c.relpartbound,c.oid) b
+      WHERE i.inhparent='trace.operation_executions'::regclass AND b <> 'DEFAULT'
+        AND b !~ '^FOR VALUES FROM \\(''[0-9]{4}-[0-9]{2}-01 00:00:00\\+00''\\) TO \\(''[0-9]{4}-[0-9]{2}-01 00:00:00\\+00''\\)$';`), ['4', '0'], zone);
+  }
+  assert.match(run(app + 'SELECT * FROM trace.add_month_partitions(1);', {}, true), /permission denied/);
+  checks.push('full.39_partitions_24_months_warning_drain_and_utc_bounds');
+
+  // Every change of a recall fact leaves one row. Counters that move with each
+  // operation leave none.
+  const mark = 'CREATE TEMP TABLE mark ON COMMIT DROP AS SELECT coalesce(max(audit_id), 0) AS id FROM audit.trace_events;\n';
+  const audited = run(mark + `
+    UPDATE mes.shipments SET customer_code='CUST-Z' WHERE shipment_no='SHP-20261216-001';
+    INSERT INTO mes.shipments(plant_id,shipment_no,customer_code,customer_name,shipped_at) VALUES (10,'N','C','C',now());
+    DELETE FROM mes.shipment_units WHERE unit_id='019b21c0-0001-7000-8000-000000000121';
+    UPDATE mes.serialized_units SET serial_no='OTHER' WHERE serial_no='FG-20261215-000121';
+    UPDATE mes.serialized_units SET last_op_seq=30, updated_at=now();
+    UPDATE mes.material_lots SET supplier_lot_no='OTHER' WHERE lot_no='LOT-SOLDER-001';
+    UPDATE mes.material_lots SET remaining_qty=1;
+    UPDATE trace.unit_genealogy SET child_lot_id='019b21c0-0002-7000-8000-000000000002'
+      WHERE child_lot_id='019b21c0-0002-7000-8000-000000000001' AND parent_unit_id='019b21c0-0009-7000-8000-000000000001';
+    UPDATE trace.test_measurements SET overall_pass=false WHERE meas_id=(SELECT min(meas_id::text)::uuid FROM trace.test_measurements);
+    DELETE FROM trace.operation_executions WHERE idempotency_key='DEMO-PCB0099-10';
+    SELECT table_name || ' ' || action_type || ' ' || count(*) FROM audit.trace_events, mark WHERE audit_id > mark.id GROUP BY table_name, action_type;
+    SELECT 'was ' || (before_data->>'customer_code') FROM audit.trace_events, mark
+      WHERE audit_id > mark.id AND table_name='mes.shipments' AND action_type='U';\n` + query('q06_audit_integrity_verify'));
+  assert.deepEqual(audited.sort(), ['mes.material_lots U 1', 'mes.serialized_units U 1', 'mes.shipment_units D 1', 'mes.shipments I 1',
+    'mes.shipments U 1', 'trace.operation_executions D 1', 'trace.test_measurements U 1', 'trace.unit_genealogy U 1', 'was CUST-A']);
+  // A separator moved from one field into the next kept its hash under the old rule.
+  assert.equal(run(`SET LOCAL app.user_id='qa|lead'; SET LOCAL app.change_reason='ok';
+    UPDATE trace.quality_holds SET reason_detail='checked';
+    SET LOCAL session_replication_role = replica;
+    UPDATE audit.trace_events SET app_user_id='qa', reason_text='lead|ok' WHERE audit_id=(SELECT max(audit_id) FROM audit.trace_events);\n`
+    + query('q06_audit_integrity_verify')).length, 1);
+  assert.match(run(app + query('q06_audit_integrity_verify'), {}, true), /sees only a part/);
+  checks.push('full.40_recall_facts_audited_with_unambiguous_hash');
+
+  const second = `INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,unit_status,work_date,shift_code)
+      SELECT '019b21c0-0009-7000-8000-000000000005',10,item_id,'PCB-SECOND','PASS','2026-12-15','DAY' FROM master.items WHERE item_code='SEMI-PCB-01';
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position)
+      VALUES (10,'019b21c0-0001-7000-8000-000000000001','019b21c0-0009-7000-8000-000000000005','PCB_MAIN');\n` + app;
+  const mounted = `SELECT u.serial_no FROM trace.unit_genealogy g JOIN mes.serialized_units u ON u.unit_id=g.child_unit_id
+    WHERE g.parent_unit_id='019b21c0-0001-7000-8000-000000000001' AND g.bom_position='PCB_MAIN' AND g.link_status='MOUNTED' ORDER BY 1;`;
+  const q4 = query('q04_rework_replace');
+  assert.match(run(second + q4, {}, true), /holds 2 matching parts: serial PCB-20261215-0003, serial PCB-SECOND/);
+  assert.deepEqual(run(second + q4 + mounted, { old_serial_no: 'PCB-20261215-0003' }).slice(1), ['PCB-20261215-0099', 'PCB-SECOND']);
+  assert.match(run(second + q4, { old_serial_no: 'PCB-20261215-0001' }, true), /named part is not mounted/);
+  checks.push('full.41_rework_removes_only_the_named_part');
+
+  // A lot is split in two and mixed again, 20 times: 2^20 ways back to the first
+  // lot, but 5 things per round and the first lot itself.
+  const diamonds = n => `
+    INSERT INTO mes.material_lots(lot_id,plant_id,item_id,lot_no,received_qty,remaining_qty)
+      SELECT md5('d'||k||i)::uuid,10,item_id,'D-'||k||i,1,1 FROM master.items, generate_series(0,${n}) i, unnest(ARRAY['A','B','C']) k
+      WHERE item_code='RAW-SOLDER-01' AND (k='A' OR i>0);
+    INSERT INTO trace.epcis_events(plant_id,event_id,node_id,event_at,body)
+      SELECT 10,'https://example.org/event/'||s||i,md5(s||i)::uuid,'2026-10-01'::timestamptz + make_interval(hours => 2*i + (s='join')::int),'{}'
+      FROM generate_series(1,${n}) i, unnest(ARRAY['split','join']) s;
+    INSERT INTO trace.epcis_materials(plant_id,node_id,side,epc,lot_id,quantity,uom)
+      SELECT 10,md5(v.e||i)::uuid,v.side,v.lot||i,md5('d'||v.lot||(i-v.back))::uuid,1,'G' FROM generate_series(1,${n}) i,
+        (VALUES ('split','input','A',1),('split','output','B',0),('split','output','C',0),
+                ('join','input','B',0),('join','input','C',0),('join','output','A',0)) v(e,side,lot,back);
+    INSERT INTO mes.serialized_units(plant_id,item_id,lot_id,serial_no,work_date,shift_code)
+      SELECT 10,item_id,md5('dA'||${n})::uuid,'DIAMOND','2026-12-15','DAY' FROM master.items WHERE item_code='FG-MOD-01';
+    SET LOCAL statement_timeout = '10s';\n` + app;
+  const q1 = query('q01_backward_genealogy');
+  const compact = run(diamonds(20) + q1, { serial_no: 'DIAMOND' });
+  assert.equal(compact.length, 101);
+  assert.equal(compact.find(r => r.includes('|D-A0|')).split('|')[17], String(2 ** 20));
+  // Every path is still there on request: 7 x (2^10 - 1) + 1 for 10 rounds.
+  assert.equal(run(diamonds(10) + q1, { serial_no: 'DIAMOND', paths: 'all' }).length, 7162);
+  assert.match(run(diamonds(20) + q1, { serial_no: 'DIAMOND', paths: 'all' }, true), /7340026 paths over 101 items/);
+  assert.match(run(app + q1, { serial_no: 'NO-SUCH' }, true), /No unit or lot/);
+  checks.push('full.42_backward_trace_over_20_diamonds');
+
+  const elsewhere = `INSERT INTO master.plants(plant_id,plant_code,plant_name) VALUES (20,'P20','Plant 20');
+    INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,work_date,shift_code)
+      SELECT '019b21c0-0009-7000-8000-000000000020',20,item_id,'PCB-P20','2026-12-15','DAY' FROM master.items WHERE item_code='SEMI-PCB-01';
+    INSERT INTO mes.material_lots(lot_id,plant_id,item_id,lot_no,received_qty,remaining_qty)
+      SELECT '019b21c0-0002-7000-8000-000000000020',20,item_id,'LOT-P20',1,1 FROM master.items WHERE item_code='RAW-SOLDER-01';\n`;
+  for (const link of [
+    "INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position) VALUES (10,'019b21c0-0001-7000-8000-000000000001','019b21c0-0009-7000-8000-000000000020','X');",
+    "INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position) VALUES (10,'019b21c0-0001-7000-8000-000000000001','019b21c0-0002-7000-8000-000000000020','X');",
+    "UPDATE mes.material_lots SET parent_lot_id='019b21c0-0002-7000-8000-000000000020' WHERE lot_no='LOT-SOLDER-001';",
+    "UPDATE mes.serialized_units SET lot_id='019b21c0-0002-7000-8000-000000000020' WHERE serial_no='FG-20261215-000123';",
+    "INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id) SELECT shipment_id,'019b21c0-0009-7000-8000-000000000020',10 FROM mes.shipments LIMIT 1;",
+  ]) assert.match(run(elsewhere + link, {}, true), /violates foreign key constraint/, link);
+  checks.push('full.43_links_between_plants_refused');
 }
 
 function verifyLite({ kitSql, exec, linesOf, checks }) {
@@ -250,12 +412,12 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
   const source = { site_code: 'LINE', part_no: 'INPUT', lot_code: 'N0' };
   for (const depth of [2, 20, 21, 64]) {
     const fg = { site_code: 'LINE', part_no: 'OTHER-FG', serial_code: 'N' + depth };
-    assert.deepEqual(run(chain(depth) + forward, source), [`SERIAL|OTHER-FG|N${depth}||`]);
+    assert.deepEqual(run(chain(depth) + forward, source), [`SERIAL|OTHER-FG|N${depth}||||||`]);
     const result = run(chain(depth) + backward, fg);
     assert.equal(result.length, depth + 1);
     assert.ok(result[depth].startsWith(`${depth}|LOT|INPUT|N0|`));
   }
-  assert.deepEqual(run(chain(2) + forward, { ...source, finished_part_no: 'MID' }), ['SERIAL|MID|N1||']);
+  assert.deepEqual(run(chain(2) + forward, { ...source, finished_part_no: 'MID' }), ['SERIAL|MID|N1||||||']);
   checks.push('lite.07_custom_part_and_bidirectional_depth_2_20_21_64');
 
   const loop = chain(21) + `
@@ -266,7 +428,7 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
       AND a.site_code='LINE' AND b.site_code='LINE'
       AND (a.trace_code,b.trace_code) IN (('N4','N2'),('N1','N3'));
   `;
-  assert.deepEqual(run(loop + forward, source), ['SERIAL|OTHER-FG|N21||']);
+  assert.deepEqual(run(loop + forward, source), ['SERIAL|OTHER-FG|N21||||||']);
   const results = run(loop + backward, { site_code: 'LINE', part_no: 'OTHER-FG', serial_code: 'N21' });
   assert.equal(results.length, 22);
   assert.ok(results.some(x => x.startsWith('20|LOT|INPUT|N0|')));
@@ -283,6 +445,38 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
   assert.equal(compact.length, 49);
   assert.ok(compact.includes('24|LOT|INPUT|N0|'));
   checks.push('lite.08_cycles_converging_paths_and_shortest_depth');
+
+  // Solder lot S goes into finished lot FL and intermediate lot ML. FL leaves in
+  // two shipments, ML in one, and serial F9 made from FL in one. F8 is in stock.
+  const lots = `
+    INSERT INTO trace.trace_object(site_code,object_type,part_no,trace_code) VALUES ('L1','LOT','RAW-S','S'),
+      ('L1','LOT','FG-BULK','FL'),('L1','LOT','SEMI-M','ML'),('L1','SERIAL','FG-SER','F8'),('L1','SERIAL','FG-SER','F9');
+    INSERT INTO trace.trace_event(site_code,source_system,source_event_id,event_type,subject_object_id,occurred_at,location_code,reference_no,attributes)
+      SELECT 'L1','T',v.id,v.kind,o.object_id,v.at::timestamptz,'X',v.ref,v.attr::jsonb FROM (VALUES
+        ('mk-ML','TRANSFORM','ML','2026-12-01 08:00Z',NULL,'{}'), ('mk-FL','TRANSFORM','FL','2026-12-02 08:00Z',NULL,'{}'),
+        ('mk-F8','ASSEMBLE','F8','2026-12-02 10:00Z',NULL,'{}'), ('mk-F9','ASSEMBLE','F9','2026-12-02 11:00Z',NULL,'{}'),
+        ('sh-1','SHIP','FL','2026-12-03 08:00Z','SL-1','{"customer":"CUST-L","quantity":120,"uom":"EA"}'),
+        ('sh-2','SHIP','FL','2026-12-04 08:00Z','SL-2','{"customer":"CUST-N","quantity":30.5,"uom":"EA"}'),
+        ('sh-3','SHIP','ML','2026-12-04 09:00Z','SL-3','{"uom":"KGM"}'),
+        ('sh-4','SHIP','F9','2026-12-04 10:00Z','SL-1','{"customer":"CUST-L"}')) v(id,kind,code,at,ref,attr)
+      JOIN trace.trace_object o ON o.site_code='L1' AND o.trace_code=v.code;
+    INSERT INTO trace.genealogy_edge(site_code,event_id,input_object_id,output_object_id,edge_type,quantity,uom)
+      SELECT 'L1',e.event_id,i.object_id,o.object_id,'TRANSFORM',1,'EA'
+      FROM (VALUES ('mk-ML','S','ML'),('mk-FL','S','FL'),('mk-F8','FL','F8'),('mk-F9','FL','F9')) v(ev,i,o)
+      JOIN trace.trace_event e ON e.site_code='L1' AND e.source_event_id=v.ev
+      JOIN trace.trace_object i ON i.site_code='L1' AND i.trace_code=v.i
+      JOIN trace.trace_object o ON o.site_code='L1' AND o.trace_code=v.o;\n`;
+  const from = { site_code: 'L1', part_no: 'RAW-S', lot_code: 'S' };
+  const shipped = run(lots + forward, from);
+  assert.deepEqual(shipped.slice(0, 5), ['SERIAL|FG-SER|F8||||||', 'SERIAL|FG-SER|F9|SL-1|2026-12-04 10:00:00+00|CUST-L|1|EA|sh-4',
+    'LOT|FG-BULK|FL|SL-1|2026-12-03 08:00:00+00|CUST-L|120|EA|sh-1', 'LOT|FG-BULK|FL|SL-2|2026-12-04 08:00:00+00|CUST-N|30.5|EA|sh-2',
+    'LOT|SEMI-M|ML|SL-3|2026-12-04 09:00:00+00|||KGM|sh-3']);
+  assert.deepEqual(shipped.slice(5).map(r => r.split('|').slice(0, 3).join('|')),
+    ['ALERT|LOT_SHIPMENT_WITHOUT_AMOUNT|1', 'ALERT|SHIPMENT_WITHOUT_CUSTOMER|1']);
+  assert.ok(run(lots + forward, { ...from, lot_code: 'MISTYPED' })[0].startsWith('ALERT|SOURCE_LOT_NOT_FOUND|1|'));
+  assert.deepEqual(run(lots + backward, { site_code: 'L1', part_no: 'FG-BULK', serial_code: 'FL', object_type: 'LOT' }),
+    ['0|LOT|FG-BULK|FL|', '1|LOT|RAW-S|S|']);
+  checks.push('lite.09_lot_and_intermediate_shipments_with_amounts');
 }
 
 module.exports = { verifyFull, verifyLite };
