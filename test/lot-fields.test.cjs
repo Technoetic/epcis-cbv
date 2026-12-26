@@ -116,8 +116,9 @@ test('the recall scope names a serial that may be of an affected lot, and what w
   const known = asked([made(), born({ ilmd: { 'cbvmda:lotNumber': 'L7' } }), used]);
   assert.deepEqual([known.affected.map(x => x.id).sort(), known.reviewRequired], [[next, unit(1)].sort(), false]);
   assert.deepEqual(said([made(), born({ ilmd: { 'cbvmda:lotNumber': 'L8' } }), used]), []);
-  // One that was made from something on record, one that was gone before there was such a lot, and one of another item.
+  // One that was made or put together of something on record, one that was gone before there was such a lot, and one of another item.
   assert.deepEqual(said([made(), step(2, { inputEPCList: [next] }, { outputEPCList: [unit(1)] })]), []);
+  assert.deepEqual(said([made(), event(2, { type: 'AssociationEvent', action: 'ADD', bizStep: 'assembling', parentID: unit(1), childEPCs: [next] }), event(3, { epcList: [unit(1)] })]), []);
   assert.deepEqual([said([born({}, 1), made(2)]), said([born({}, 1), made(2), event(3, { epcList: [unit(1)] })])], [[], doubt()]);
   assert.deepEqual(said([made(), born({ epcList: [next] })]), []);
   assert.deepEqual(said([made(), born({}), used], lot('L7'), { exclude: [ITEM + '/21/'] }), []);
