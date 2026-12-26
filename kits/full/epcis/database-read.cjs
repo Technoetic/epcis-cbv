@@ -126,7 +126,7 @@ async function replacements(db, documents) {
 }
 
 /**
- * Read what a trace of \`root\` needs. \`db\` is the adapter of postgres.cjs.
+ * Read what a trace of root needs. db is the adapter of postgres.cjs.
  * Returns { documents, read, notRead, limited }.
  */
 async function readForTrace(db, { root, around, window = {} }) {
