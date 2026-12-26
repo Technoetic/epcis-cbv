@@ -67,7 +67,11 @@ test('event, declaration and record clocks respect explicit zones and microsecon
   assert.equal(instant('2026-12-16T14:30:00+09:00'), instant('2026-12-16T05:30:00Z'));
   assert.equal(instant('1969-12-31T23:59:59.999999Z'), -1n);
   for (const t of ['2026-02-29T00:00:00Z', '2026-12-16T13:00:00', '2026-12-16T23:59:00+14:01',
-    '2026-12-16T12:00:00.0000001Z', '2026-12-16T25:00:00Z']) assert.throws(() => instant(t));
+    '2026-12-16T12:00:00.Z', '2026-12-16T25:00:00Z']) assert.throws(() => instant(t));
+  // Digits below the microsecond are cut off, not rounded: 23:59:59.9999999 is still that day.
+  for (const [longer, cut] of [['12:00:00.0000001', '12:00:00'], ['19:04:37.5450000', '19:04:37.545'], ['12:00:00.1234569', '12:00:00.123456'], ['23:59:59.' + '9'.repeat(40), '23:59:59.999999']]) {
+    assert.equal(instant('2026-12-16T' + longer + 'Z'), instant('2026-12-16T' + cut + 'Z'), longer);
+  }
   assert.throws(checkEvent({ ...pack, eventTimeZoneOffset: 'Z' }), /offset/i);
   assert.throws(checkEvent({ ...ship, errorDeclaration: { declarationTime: make.eventTime } }), /precedes/);
   assert.throws(checkEvent({ ...ship, recordTime: null }));

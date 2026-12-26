@@ -173,17 +173,17 @@ test('objects and lists in an extension are read, and what is in them counts in 
 });
 
 test('a form that the standard allows and this version does not read is called that', () => {
-  const more = { eventTime: '2026-12-01T00:00:00.1234567Z' };
+  const more = { bizLocation: { id: 'epcis:here' } };
   for (const e of [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more })])))]) {
     assert.equal(e.code, 'Unsupported');
-    assert.ok(e.path.endsWith('eventTime'), e.path);
-    assert.match(e.reason, /standard allows .* this version reads .*If you write the document/);
+    assert.ok(e.path.endsWith('bizLocation.id'), e.path);
+    assert.match(e.reason, /JSON-LD allows it, this tool .*Write the whole address/);
   }
   // Wrong is still wrong, and what can be read is still read.
   for (const more of [{ 'nope:v': 1 }, { eventTime: '2026-02-30T00:00:00Z' }, { eventTime: '2026-12-01T00:00:00.Z' }, { eventTime: '2026-02-30T00:00:00.1234567Z' }]) {
     assert.equal(refusal(() => validateEvent(event('ObjectEvent', 1, { ...plain(), ...more }), EXT)).code, 'InvalidInput', JSON.stringify(more));
   }
-  validateEvent(event('ObjectEvent', 1, { ...plain(), 'ext:v': 'a', eventTime: '2026-12-01T00:00:00.123456Z' }), EXT);
+  validateEvent(event('ObjectEvent', 1, { ...plain(), 'ext:v': 'a', eventTime: '2026-12-01T00:00:00.1234567Z' }), EXT);
 });
 
 test('an invisible character at the edge of a text is named, and ordinary white space is cut off', () => {
@@ -229,15 +229,15 @@ test('the command line shows the same', t => {
   const file = path.join(dir, 'events.json');
   fs.writeFileSync(file, JSON.stringify(doc([
     { ...plain({ action: 'ADD', ilmd: { 'ext:lotNumber': '0100' } }), eventID: signed },
-    event('ObjectEvent', 1, { ...plain(), eventTime: '2026-12-01T01:00:00.1234567Z' }),
+    event('ObjectEvent', 1, { ...plain(), bizLocation: { id: 'epcis:here' } }),
   ])));
   const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' }); return [r.status, r.stdout, r.stderr]; };
   const [status, out] = cli('hash', '--file', file), rows = [].concat(JSON.parse(out)).flatMap(x => x.events || x.rows || x.results || x);
   assert.equal(status, 3);
   assert.deepEqual([rows[0].status, rows[0].respelled], ['match', ['ilmd.ext:lotNumber']]);
-  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.eventTime']);
+  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.bizLocation.id']);
   const [checked, , said] = cli('validate', '--file', file);
   assert.equal(checked, 1);
-  assert.match(said, /eventTime.*this version reads up to 6/);
+  assert.match(said, /bizLocation\.id.*this tool compares full addresses/);
   assert.equal(cli('dl', 'validate', '--value', HOME + '/255/' + GLN + 'ABC')[0], 2);
 });

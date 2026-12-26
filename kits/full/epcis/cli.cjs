@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { check, ProfileError } = require('./profile.cjs');
+const { check, ProfileError, CONTEXT, CANONICAL } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { readJSON, capture, reviewLine } = require('./input.cjs');
 const { compile, queryDocument } = require('./query.cjs');
@@ -101,6 +101,21 @@ function legacyRisks(events) {
   });
 }
 
+// The draft of the context on gs1.github.io gives the short names of measurement
+// types and alerts an old address, and the reference implementation follows it.
+// The same event under a published context gets another ID there.
+function oldAddress(event, ext) {
+  if (!ext[CONTEXT]?.draft) return undefined;
+  const short = v => typeof v === 'string' && !v.includes(':');
+  for (const [i, element] of (event.sensorElementList || []).entries()) {
+    for (const [j, report] of (element.sensorReport || []).entries()) {
+      const key = ['type', 'exception'].find(k => short(report[k]));
+      if (key) return 'sensorElementList[' + i + '].sensorReport[' + j + '].' + key;
+    }
+  }
+  return undefined;
+}
+
 // One row per event, so that one event nobody can hash does not hide the rest.
 function hashRow(event, ext, index) {
   if (event?.errorDeclaration) {
@@ -108,6 +123,10 @@ function hashRow(event, ext, index) {
   }
   try {
     const digest = eventHash(event, ext);
+    const old = digest.matches !== true && oldAddress(event, ext);
+    if (old) {
+      return { index, status: 'unsupported', code: 'Unsupported', path: old, reason: 'the draft context at gs1.github.io gives this name another address than the published one, so the ID is not agreed. Name ' + CANONICAL + ' in @context' };
+    }
     const foreign = digest.matches === null && /^ni:/i.test(event.eventID);
     return { index, status: foreign ? 'unsupported' : digest.matches === null ? 'no-hash-id' : digest.matches ? 'match' : 'mismatch', ...digest,
       ...(foreign && { path: 'eventID', reason: 'only SHA-256 IDs of CBV 2.0 can be compared. Ask for an ID that ends in ?ver=CBV2.0' }) };

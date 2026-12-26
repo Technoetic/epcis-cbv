@@ -48,8 +48,10 @@ function ownName(key, path, at, nested) {
   const full = expand(key, at.ext);
   if (full === key && !/^(?:https?:\/\/[^/]|urn:[a-z0-9-]+:.)/i.test(key)) {
     const what = 'undeclared prefix of ' + shown(key);
-    check(!at.ext[CONTEXT]?.remote.length, path, what + '. It may come from another context address, and this tool fetches none. Declare the prefix in the document itself', 'Unsupported');
-    check(false, path, what + '. Declare it in @context, such as { "ext": "https://example.com/vocab/" }');
+    check(at.ext[CONTEXT]?.remote.length, path, what + '. Declare it in @context, such as { "ext": "https://example.com/vocab/" }');
+    // Such a field cannot change what the standard fields say, so it is read
+    // like one of the partner's own. Nobody here knows its full address.
+    at.tell('alert', 'UNDECLARED_PREFIX', 'a field whose prefix this document does not declare. It may come from the other context address, and this tool fetches none, so the meaning of the field is not known here', path);
   }
   check(!full.startsWith(PREDECLARED.epcis), path, 'a field of the standard in its long form. JSON-LD allows it, this tool reads the short name only', 'Unsupported');
   if (!/^[a-z][a-z0-9+.-]*$/i.test(key.slice(0, colon))) {
