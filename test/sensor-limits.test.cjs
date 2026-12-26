@@ -160,6 +160,7 @@ test('limits hold for every component of a vector, a target for one', () => {
   assert.deepEqual([verdict(alarm()), verdict(alarm({ component: 'y', value: 1, uom: 'MSK' }))], [['incomplete', 8, 1], ['within', 8, 0]]);
   // A magnitude without a component is a series of its own.
   assert.deepEqual([verdict(alarm({ component: 'y' })), verdict(alarm({ value: 1, uom: 'MSK' }))], [['within', 8, 0], ['within', 8, 0]]);
+  assert.deepEqual(verdict(alarm({ type: 'AbsoluteHumidity' })), ['incomplete', 8, 0]); // no measurement was named
   // The message names the options that lead on, and no other.
   const refused = (doc, options, names) => assert.throws(() => run(doc, options), e => e.code === 'InvalidInput' && e.message.endsWith(' are for with ' + names), names);
   refused(shock(1), { ...FOCUS, target: 1 }, '--component');
