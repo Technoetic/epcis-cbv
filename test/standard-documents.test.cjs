@@ -162,10 +162,10 @@ test('validate lists the first problem of each event, up to 20, and says when no
     [['eventList[0].epcList[0]', 'InvalidInput'], ['eventList[1].action', 'InvalidInput']]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-standard-documents-'));
   try {
-    const validate = doc => {
+    const validate = (doc, ...command) => {
       const file = path.join(dir, 'document.json');
       fs.writeFileSync(file, JSON.stringify(doc));
-      const r = spawnSync(process.execPath, [path.join(__dirname, '../scripts/epcis.cjs'), 'validate', '--file', file], { encoding: 'utf8', windowsHide: true });
+      const r = spawnSync(process.execPath, [path.join(__dirname, '../scripts/epcis.cjs'), ...command, 'validate', '--file', file], { encoding: 'utf8', windowsHide: true });
       return { status: r.status, out: JSON.parse(r.stdout), error: r.stderr };
     };
     const bad = validate(document(broken));
@@ -174,6 +174,8 @@ test('validate lists the first problem of each event, up to 20, and says when no
     const empty = validate(document([]));
     assert.deepEqual([empty.status, empty.out.reviewRequired, reasons(empty.out.alerts)], [3, true, ['NO_EVENTS']]);
     assert.match(empty.error, /review required .*NO_EVENTS/);
+    const checked = validate(document([]), 'cbv');
+    assert.deepEqual([checked.status, checked.out.findings.map(f => f.code)], [3, ['NoEvents']]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
