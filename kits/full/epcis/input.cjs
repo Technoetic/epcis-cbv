@@ -68,6 +68,8 @@ function decimalKey(value) {
 }
 
 function readLimited(file, limit) {
+  check(typeof file !== 'string' || path.extname(file).toLowerCase() !== '.xml', 'file',
+    'EPCIS also exists as XML, but this tool reads EPCIS 2.0 as JSON only. Ask for JSON, or convert the file first', 'Unsupported');
   check(typeof file === 'string' && ['.json', '.jsonld'].includes(path.extname(file).toLowerCase()), 'file', 'supply a local .json or .jsonld file');
   const stat = fs.lstatSync(file);
   check(stat.isFile() && stat.size <= limit, 'file', 'expected a regular JSON file of at most ' + limit / 1024 / 1024 + ' MiB');

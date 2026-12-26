@@ -15,7 +15,7 @@ const { foldState } = require('../kits/full/epcis/fold.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
 const { eventHash } = require('../kits/full/epcis/hash.cjs');
 const { compile, queryDocument } = require('../kits/full/epcis/query.cjs');
-const { parseJSON, capture } = require('../kits/full/epcis/input.cjs');
+const { parseJSON, readJSON, capture } = require('../kits/full/epcis/input.cjs');
 const { documentErrors, LIMITS } = require('../kits/full/epcis/validate.cjs');
 
 const GS1 = 'https://ref.gs1.org/standards/epcis/';
@@ -149,6 +149,11 @@ test('the document head is checked like in the GS1 schema', () => {
   }
   refused(head({ schemaVersion: '1.2' }), 'Unsupported', /reads schemaVersion 2\.0, not 1\.2\. Convert/);
   assert.deepEqual(reasons(history([head({ epcisBody: { eventList: [event()], note: 'x' } })]).alerts), ['UNREAD_FIELD']);
+});
+
+test('an XML file is named as not read here, not as a wrong file name', () => {
+  assert.throws(() => readJSON('partner.XML'), e => e.code === 'Unsupported' && /reads EPCIS 2\.0 as JSON only.*convert/.test(e.reason));
+  assert.throws(() => readJSON('partner.txt'), e => e.code === 'InvalidInput' && /\.json or \.jsonld/.test(e.reason));
 });
 
 test('two values under one key are refused, because JSON does not say which one counts', () => {
