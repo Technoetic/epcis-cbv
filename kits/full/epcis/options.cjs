@@ -185,8 +185,9 @@ const commands = {
     sensorTraceAnomaly: { does: 'Readings outside stated limits, and stretches of a sensor series that do not look like the rest.', guide: 'docs/sensor-benchmark.md', options: [
       DOCS, SCOPE, ...WINDOW,
       ['min', 'N', 'lowest value the product may have; with a reading outside the limits the command ends with 2'],
-      ['max', 'N', 'highest value the product may have'],
+      ['max', 'N', 'highest value the product may have; with a report that could not be compared, or an alarm or error of the sensor, it ends with 3'],
       ['measurement', 'type', 'what the limits or the target are for, when there is more than one, for example Temperature'],
+      ['component', 'name', 'which component of a vector they are for, for example x (default: limits are for all of them)'],
       ['uom', 'code', 'which unit they are in, for example CEL'],
       ['method', 'knn|focus-online', 'compare with similar stretches, or watch for a lasting shift (default: knn)'],
       ['threshold', 'N', 'alarm above this score (default: 2.5, for focus-online 10)'],

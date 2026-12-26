@@ -686,7 +686,7 @@ function runContracts(args) {
       root: opts.root, window,
       distance: opts.distance, normalize: opts.normalize,
       ...(opts.method !== undefined ? { method: opts.method } : {}),
-      ...numeric, limits, measurement: opts.measurement, uom: opts.uom,
+      ...numeric, limits, measurement: opts.measurement, component: opts.component, uom: opts.uom,
       ...(reps['baseline-from'] ? { baselineFrom: readFiles(reps['baseline-from']).map(x => x.doc) } : {}),
       ...(opts.classify ? { classify: true } : {}),
       ...(opts['score-axes'] ? { scoreAxes: true } : {}),
@@ -703,7 +703,7 @@ function runContracts(args) {
     reviewLine(result.advisory || result);
     // Stated limits give a verdict; the statistical signals alone do not.
     const { limitCheck } = result.advisory || result;
-    if (limitCheck) process.exitCode = { exceeded: 2, 'not-checked': 3 }[limitCheck.verdict] || 0;
+    if (limitCheck) process.exitCode = { within: 0, exceeded: 2 }[limitCheck.verdict] ?? 3;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

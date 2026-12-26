@@ -55,7 +55,7 @@ test('stated limits judge every sample from the first one, with both methods', (
     assert.deepEqual(beyond(warm).map(a => [a.interval.start, a.interval.end, a.direction, a.readings, a.extreme]),
       [[iso(0), iso(70), 'up', 8, 8.3]]);
     assert.equal(beyond(check(flat(36, () => 4.2)))[0].readings, 36);
-    assert.deepEqual(check(flat(36)).limitCheck, { min: 2, max: 8, readings: 36, intervals: 0, verdict: 'within' });
+    assert.deepEqual(check(flat(36)).limitCheck, { min: 2, max: 8, readings: 36, notCompared: 0, intervals: 0, verdict: 'within' });
     // The limit itself is allowed; one sample is enough; below zero works.
     assert.equal(check([8, 2]).limitCheck.verdict, 'within');
     assert.equal(check([8.01]).limitCheck.verdict, 'exceeded');
