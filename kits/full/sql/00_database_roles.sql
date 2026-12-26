@@ -129,7 +129,7 @@ CREATE SCHEMA IF NOT EXISTS archive AUTHORIZATION trace_owner;
 
 -- Required contrib extensions (included in PostgreSQL 17 server/contrib)
 CREATE EXTENSION IF NOT EXISTS btree_gist;         -- GiST exclusion for calibration windows
-CREATE EXTENSION IF NOT EXISTS pgcrypto;           -- SHA-256 hash chain & RFC 9562 UUIDv7 bytes
+CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA public;  -- RFC 9562 UUIDv7 bytes, see trace.uuidv7()
 
 -- Monitoring only. No table, function or query of the kit needs these, so a
 -- server that refuses them gets a WARNING and the installation goes on.
