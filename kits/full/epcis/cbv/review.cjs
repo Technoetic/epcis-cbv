@@ -5,9 +5,19 @@ const { envelope, validateEvent } = require('../validate.cjs');
 const { history } = require('../history.cjs');
 const { lookup } = require('./catalog.cjs');
 const { walk, classify } = require('./fields.cjs');
+const { describe, flaw } = require('../identity.cjs');
 
 const UUID = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[14][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH = /^ni:\/\/\/sha-256;[0-9a-f]{64}\?ver=CBV2\.0$/;
+// CBV 2.0 section 8.9.2 rule 22 allows every name in the IANA registry of
+// Named Information hash algorithms. The numbers are bits of the digest.
+const DIGESTS = { 'sha-256': 256, 'sha-256-128': 128, 'sha-256-120': 120, 'sha-256-96': 96, 'sha-256-64': 64, 'sha-256-32': 32,
+  'sha-384': 384, 'sha-512': 512, 'sha3-224': 224, 'sha3-256': 256, 'sha3-384': 384, 'sha3-512': 512,
+  'blake2s-256': 256, 'blake2b-256': 256, 'blake2b-512': 512, 'k12-256': 256, 'k12-512': 512 };
+function otherHash(id) {
+  const m = /^ni:\/\/\/([a-z0-9-]+);([0-9a-f]+)\?ver=CBV2\.0(?:\.\d+)?$/.exec(id);
+  return !!m && Object.hasOwn(DIGESTS, m[1]) && m[2].length * 4 === DIGESTS[m[1]];
+}
 const code = value => lookup(value)?.entry.term;
 const { unitDecision, version: unitVersion } = require('./units.cjs');
 
@@ -16,44 +26,31 @@ function modeName(mode) {
   return mode;
 }
 
-// Selected TDS 2.3 identity patterns only. Prefix allocations and issuer
-// authority cannot be inferred from the component lengths.
-function hasValidComponents(id) {
-  const m = /^urn:epc:(id|class):(sgtin|lgtin|sscc|sgln|pgln):(.+)$/i.exec(id);
-  if (!m) return true;
-  const [, kind, scheme, body] = m;
-  if ((kind === 'class') !== (scheme === 'lgtin')) return false;
-  const pieces = /^(\d+)\.(\d*)(?:\.(.+))?$/.exec(body);
-  if (!pieces) return false;
-  const [, prefix, ref, tail] = pieces;
-  const gln = scheme === 'sgln' || scheme === 'pgln';
-  if (prefix.length + ref.length !== (gln ? 12 : scheme === 'sscc' ? 17 : 13)) return false;
-  if (!gln && !ref) return false;
-  if (scheme === 'sscc' || scheme === 'pgln') return tail === undefined;
-  return !!tail && /^(?:[A-Za-z0-9!'()*+,.:;=_-]|%[0-9a-fA-F]{2}){1,20}$/.test(tail);
-}
-
+// Prefix allocations and issuer authority cannot be inferred from an
+// identifier. Lengths, characters and check digits can.
 function identityRole(id) {
   if (/^urn:epc:id:pgln:/i.test(id)) return 'party';
   if (/^urn:epc:id:sgln:/i.test(id) || /^geo:/i.test(id)) return 'place';
   if (/^urn:epc:tag:/i.test(id)) return 'tag';
   if (/^urn:epc:(?:class|idpat):/i.test(id)) return 'class';
   if (/^urn:epc:id:/i.test(id)) return 'object';
-  const url = new URL(id);
-  if (url.hostname !== 'id.gs1.org') return;
-  const ai = url.pathname.split('/')[1];
-  if (ai === '417') return 'party';
-  if (ai === '414') return 'place';
-  if (ai === '01') return /\/(?:21|235)\//.test(url.pathname) ? 'object' : 'class';
-  if (ai === '00' || ai === '8004') return 'object';
+  const { gs1, scheme, level } = describe(id);
+  if (!gs1 || /^gsrn/.test(scheme)) return;
+  if (scheme === 'pgln') return 'party';
+  if (scheme === 'sgln') return 'place';
+  return level === 'instance' ? 'object' : 'class';
 }
 
 function roles(event, at, issue) {
+  function readable(value, path) {
+    const wrong = !/^urn:epc:(?:tag|raw):/i.test(value) && flaw(value);
+    if (!wrong) return true;
+    if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.');
+    else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
+    return !wrong.sure;
+  }
   function expect(value, expected, path) {
-    if (!hasValidComponents(value)) {
-      issue('IdentifierSyntax', path, 'Check the EPC scheme, numeric component lengths and suffix.');
-      return;
-    }
+    if (!readable(value, path)) return;
     const actual = identityRole(value);
     if (actual && actual !== expected) {
       if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(value)) {
@@ -78,10 +75,18 @@ function roles(event, at, issue) {
   for (const k of ['readPoint', 'bizLocation']) if (event[k]) expect(event[k].id, 'place', at(k + '.id'));
   for (const k of ['source', 'destination']) {
     event[k + 'List']?.forEach((row, i) => {
-      const role = code(row.type);
-      if (role) expect(row[k], role === 'location' ? 'place' : 'party', at(k + 'List') + '[' + i + '].' + k);
+      const role = code(row.type), path = at(k + 'List') + '[' + i + '].' + k;
+      if (role) expect(row[k], role === 'location' ? 'place' : 'party', path);
+      else readable(row[k], path);
     });
   }
+  event.bizTransactionList?.forEach((row, i) => readable(row.bizTransaction, at('bizTransactionList') + '[' + i + '].bizTransaction'));
+  if (event.transformationID) readable(event.transformationID, at('transformationID'));
+  event.sensorElementList?.forEach((element, i) => {
+    const base = at('sensorElementList') + '[' + i + '].';
+    [['sensorMetadata', element.sensorMetadata || {}], ...element.sensorReport.map((r, j) => ['sensorReport[' + j + ']', r])]
+      .forEach(([name, part]) => { if (part.deviceID) readable(part.deviceID, base + name + '.deviceID'); });
+  });
 }
 
 function physicalMeaning(event, at, issue, strict, unitChecks) {
@@ -159,11 +164,24 @@ const advice = {
   RemovedTerm: 'transforming is absent from CBV 2.0. Choose the actual business step.',
   WrongVocabulary: 'This term belongs to a different vocabulary.',
   LegacyUrn: 'Use cbv normalize for an explicit conversion to the EPCIS JSON binding.',
-  LegacyVocNamespace: 'Check the vocabulary version. This profile uses https://ref.gs1.org/voc/.',
-  ReservedNamespace: 'Do not mint or change a term in a reserved namespace.',
+  ReservedNamespace: 'GS1 defines no such term. Check the spelling, or put a term of your own under a prefix of your own.',
   UnknownTerm: 'Check spelling, case and field. No automatic substitution was made.',
-  UnboundPrefix: 'Declare a supported extension prefix in the document context.',
-  MeasurementURI: 'Use a web URI or a bound extension prefix for a custom measurement.',
+  UnboundPrefix: 'Declare the prefix in @context.',
+  MeasurementURI: 'Use a web URI or a declared prefix for a measurement of your own.',
+};
+
+// Alerts of the plain check that the rules below do not repeat, with the
+// mode in which one is an error.
+const NOTED = {
+  NAME_WITHOUT_PREFIX: { code: 'NameWithoutPrefix' },
+  SENSOR_TIME_AFTER_EVENT: { code: 'SensorTimeAfterEvent', wrong: 'compliant' },
+  CONTEXT_NOT_READ: { code: 'ContextNotRead' },
+  UNREAD_FIELD: { code: 'UnreadField' },
+};
+const noted = (issue, mode, root = '') => (kind, reason, detail, { path }) => {
+  if (kind !== 'alert' || !Object.hasOwn(NOTED, reason)) return;
+  const { code: id, wrong } = NOTED[reason];
+  issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', mode !== wrong);
 };
 
 function inspect(event, ext, path, mode, issue, seen, unitChecks) {
@@ -176,7 +194,7 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
       const id = error || 'LegacyUrn';
       blocked.add(where);
       issue(id, where, group + '. ' + advice[id]);
-    } else if (expanded && obj[key].startsWith('x_') && group !== 'MeasurementType') {
+    } else if (expanded && !/^[a-z][a-z0-9+.-]*:/i.test(obj[key]) && group !== 'MeasurementType') {
       blocked.add(where);
       issue('CurieRequiresWeb', where, 'Use cbv normalize --to web for this prefix before capture.');
     } else if (!entry) {
@@ -195,14 +213,19 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
     return;
   }
   try {
-    validateEvent(event, ext, path);
+    validateEvent(event, ext, path, noted(issue, mode));
   } catch (e) {
     if (!(e instanceof ProfileError)) throw e;
     if (!blocked.has(e.path)) issue('EPCISProfile', e.path, e.reason);
     return;
   }
   if (!event.bizStep && strict) issue('MissingBizStep', at('bizStep'), 'Supply the business step for each outgoing event.');
-  if (!UUID.test(event.eventID) && !HASH.test(event.eventID)) {
+  if (event.eventID === undefined) {
+    // CBV 2.0 section 8.9: an event is not required to include an identifier.
+    if (strict) issue('NoEventID', at('eventID'), 'eventID is optional in EPCIS, but without one nobody can correct this event later.', true);
+  } else if (otherHash(event.eventID) && !HASH.test(event.eventID)) {
+    issue('EventHashNotRecomputed', at('eventID'), 'The digest name is allowed. Only sha-256 with ver=CBV2.0 can be recomputed here, so nobody has checked this ID.', true);
+  } else if (!UUID.test(event.eventID) && !HASH.test(event.eventID)) {
     issue('EventIDShape', at('eventID'), 'Use a UUID v1 or v4 URN or a CBV 2.0 Event Hash ID.', !strict);
   }
   roles(event, at, issue);
@@ -230,18 +253,20 @@ function review(documents, mode = 'compliant') {
   }
   function count(entry, form) {
     if (!usage.has(entry.term)) usage.set(entry.term, { group: entry.group, term: entry.term, compact: 0, web: 0 });
-    usage.get(entry.term)[form]++;
+    const row = usage.get(entry.term);
+    row[form] = (row[form] || 0) + 1;
   }
   documents.forEach((doc, i) => {
     const root = 'documents[' + i + '].';
     let data;
     try {
-      data = envelope(doc, true);
+      data = envelope(doc, true, noted(report, mode, root));
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
       report('EPCISProfile', root + e.path, e.reason);
       return;
     }
+    if (!data.events.length) report('NoEvents', root + 'eventList', 'There is no event here, so nothing was checked.', true);
     events += data.events.length;
     data.events.forEach((event, j) => inspect(event, data.ext, root + 'eventList[' + j + ']', mode, report, count, unitChecks));
   });

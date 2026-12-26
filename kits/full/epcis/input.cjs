@@ -33,7 +33,8 @@ function parseJSON(bytes, limit = MAX_BYTES) {
         let k;
         try { k = JSON.parse(text.slice(begin, i + 1)); }
         catch { throw new ProfileError('JSON', 'invalid key'); }
-        check(!stack.at(-1).has(k), 'JSON', 'duplicate key');
+        check(!stack.at(-1).has(k), 'JSON', 'duplicate key' + (/^[\w.:@-]{1,60}$/.test(k) ? ' "' + k + '"' : '') +
+          '. JSON leaves open which of the two values counts, so this tool reads neither. Remove one of them', 'Unsupported');
         stack.at(-1).add(k);
       }
     }
@@ -67,6 +68,8 @@ function decimalKey(value) {
 }
 
 function readLimited(file, limit, advice) {
+  check(typeof file !== 'string' || path.extname(file).toLowerCase() !== '.xml', 'file',
+    'EPCIS also exists as XML, but this tool reads EPCIS 2.0 as JSON only. Ask for JSON, or convert the file first', 'Unsupported');
   check(typeof file === 'string' && ['.json', '.jsonld'].includes(path.extname(file).toLowerCase()), 'file', 'supply a local .json or .jsonld file');
   const stat = fs.lstatSync(file);
   check(stat.isFile(), 'file', 'expected a regular JSON file');
@@ -125,6 +128,8 @@ async function capture(store, doc, policy = 'rollback', cbv) {
       if (cbv) enforce(event, ext, path, cbv);
       else validateEvent(event, ext, path);
       oneLinePerClass(event, path);
+      check('eventID' in event, path + '.eventID', 'missing. eventID is optional in EPCIS, but the database keeps every event under its ID. ' +
+        'Add a UUID such as urn:uuid:…, or the Event Hash ID that epcis hash prints', 'Unsupported');
       indices.push(index);
       accepted.push(event);
     } catch (e) {

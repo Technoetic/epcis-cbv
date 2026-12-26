@@ -37,15 +37,20 @@ const document = (...eventList) => ({ '@context': [CONTEXT], type: 'EPCISDocumen
   creationDate: '2026-12-16T17:30:00+09:00', epcisBody: { eventList } });
 const answer = (...eventList) => ({ ...document(), type: 'EPCISQueryDocument',
   epcisBody: { queryResults: { queryName: 'q', resultsBody: { eventList } } } });
-const codes = (e, mode) => review([document(e)], mode).findings.map(f => f.code);
+const found = (doc, mode) => review([doc], mode).findings.map(f => f.code);
+const codes = (e, mode) => found(document(e), mode);
 
 test('an identifier outside its field role is named by the role it does have', () => {
   for (const [changes, expected] of [
     [{ epcList: [SSCC] }, []], [{ epcList: [ASSET] }, []],
     [{ readPoint: { id: PLACE } }, []],
     [{ readPoint: { id: SSCC } }, ['IdentifierRole']], [{ readPoint: { id: ASSET } }, ['IdentifierRole']],
-    // GS1 keys this profile does not classify are left alone.
-    [{ readPoint: { id: 'https://id.gs1.org/253/9520123000019DOC' } }, []],
+    // Every GS1 key is read the same in both spellings, with its check digit.
+    [{ readPoint: { id: 'https://id.gs1.org/253/9520123000011DOC' } }, ['IdentifierRole']],
+    [{ readPoint: { id: 'urn:epc:id:gdti:9520123.00001.DOC' } }, ['IdentifierRole']],
+    [{ readPoint: { id: 'https://id.gs1.org/253/9520123000019DOC' } }, ['IdentifierSyntax']],
+    // A service relation number can stand for a person or a place.
+    [{ readPoint: { id: 'https://id.gs1.org/8018/952012300000000015' } }, []],
     // Only a party written as an SGLN is a legacy spelling. A place where an
     // object belongs, or an object where a party belongs, is an error.
     [{ epcList: ['urn:epc:id:sgln:0614141.00001.0'] }, ['IdentifierRole']],
@@ -133,25 +138,34 @@ test('the envelope requires its type, version and event limit', () => {
   assert.equal(envelope(answer(...many(10000)), true).events.length, 10000);
   assert.throws(() => envelope(answer(...many(10001)), true), e => e.code === 'TooLarge');
   assert.equal(envelope(answer(), true).events.length, 0);
-  assert.throws(() => envelope(document()), /non-empty/);
+  // The schema allows an empty list. The commands say that nothing was checked.
+  assert.equal(envelope(document()).events.length, 0);
+  assert.deepEqual(found(document()), ['NoEvents']);
+  assert.deepEqual(history([document()]).alerts.map(a => a.reason), ['NO_EVENTS']);
 });
 
 test('sensor values keep their JSON types and consistent statistics', () => {
   const ok = { type: 'Temperature', value: 4, uom: 'CEL' };
   for (const good of [ok, { ...ok, minValue: 4, maxValue: 4 }, { ...ok, minValue: 3, maxValue: 5 }, { ...ok, meanValue: 4, sDev: 0 },
-    { ...ok, booleanValue: false }, { ...ok, stringValue: '' }, { ...ok, hexBinaryValue: '' }, { ...ok, hexBinaryValue: '0aFF' },
+    { ...ok, booleanValue: false }, { ...ok, stringValue: '' }, { ...ok, hexBinaryValue: '0aFF' },
     { ...ok, time: WHEN }]) validateEvent(measured(good));
   for (const bad of [{ type: '' }, { type: 7 }, { ...ok, uom: 'cel' }, { ...ok, uom: 7 }, { ...ok, value: '4' }, { ...ok, percRank: null },
     { ...ok, minValue: 5, maxValue: 4 }, { ...ok, meanValue: 4, sDev: -1 }, { ...ok, booleanValue: 'true' }, { ...ok, stringValue: 4 },
-    { ...ok, hexBinaryValue: 10 }, { ...ok, hexBinaryValue: '0a1' }, { ...ok, time: '2026-12-16T13:00:01+09:00' }]) {
+    { ...ok, hexBinaryValue: 10 }, { ...ok, hexBinaryValue: '0a1' }, { ...ok, hexBinaryValue: '' }]) {
     assert.throws(() => validateEvent(measured(bad)), e => e.code === 'InvalidInput', JSON.stringify(bad));
   }
+  // Examples of GS1 have such times, so this is an alert and not a refusal.
+  const alerts = time => history([document(measured({ ...ok, time }))]).alerts.map(a => a.reason);
+  assert.deepEqual(alerts(WHEN), []);
+  assert.deepEqual(alerts('2026-12-16T13:00:00.000001+09:00'), ['SENSOR_TIME_AFTER_EVENT']);
 });
 
 test('event fields that carry no usable assertion are refused', () => {
   const ext = { ext: 'https://example.org/' };
   validateEvent(event({ 'ext:note': 'x' }), ext);
-  assert.throws(() => validateEvent(event({ 'ext:note': { nested: true } }), ext), /scalar extensions/);
+  validateEvent(event({ 'ext:note': { 'ext:nested': [true, 1, null] } }), ext);
+  assert.throws(() => validateEvent(event({ 'other:note': 'x' }), ext), /undeclared prefix/);
+  assert.throws(() => validateEvent(event({ note: 'x' }), ext), /unknown field/);
   assert.throws(() => validateEvent(event({ persistentDisposition: {} })), /set or unset/);
   const ilmd = { 'ext:batch': 'B1' };
   validateEvent(event({ action: 'ADD', ilmd }), ext);

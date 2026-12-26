@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { validationReceipt, rulesetCommitment, runConformance, digestOf } = require('../kits/full/epcis/assurance.cjs');
-const { withdrawalImpact, readLedgers, RULES, DEPENDENTS } = require('../kits/full/epcis/withdrawal.cjs');
+const { withdrawalImpact, readLedgers, RULES, RETIRED, DEPENDENTS } = require('../kits/full/epcis/withdrawal.cjs');
 const shipped = require('../kits/full/epcis/cbv/withdrawals.json');
 
 const engine = path.join(__dirname, '../kits/full/epcis');
@@ -156,12 +156,14 @@ test('a malformed ledger is refused before any receipt is judged', () => {
 
 test('the rule register names every code in the review source', () => {
   const found = new Set(['Conflict']);
-  for (const rel of ['cbv/review.cjs', 'cbv/fields.cjs']) {
+  for (const rel of ['cbv/review.cjs', 'cbv/fields.cjs', 'profile.cjs']) {
     const source = fs.readFileSync(path.join(engine, rel), 'utf8');
-    for (const m of source.matchAll(/(?:\b(?:issue|report)\('|\berror: '|\bid = error \|\| ')([A-Z][A-Za-z]+)'/g)) found.add(m[1]);
+    for (const m of source.matchAll(/(?:\b(?:issue|report)\('|\b(?:error|code): '|\bid = error \|\| ')([A-Z][A-Za-z]+)'/g)) found.add(m[1]);
     for (const m of source.matchAll(/\bissue\(\w+ \? '(\w+)' : '(\w+)'/g)) found.add(m[1]).add(m[2]);
   }
-  assert.deepEqual([...RULES], [...found].sort());
+  // A code stays in the register after its rule is gone.
+  assert.ok(RETIRED.length && RETIRED.every(id => !found.has(id)));
+  assert.deepEqual([...RULES], [...found, ...RETIRED].sort());
 });
 
 test('a broken table or source file changes no finding outside its declared dependents', () => {

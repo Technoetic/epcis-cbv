@@ -37,11 +37,13 @@ function output(value, ok = true) {
 function validate(docs, mode, options = {}) {
   if (!options.receipt) {
     const result = review(docs, mode);
+    if (!result.events) process.exitCode = 3; // nothing was checked
     return output(result, result.valid);
   }
   const result = validationReceipt(docs, mode, { ...(options.mask ? { mask: true, maskOptions: options.maskOptions } : {}) });
   const text = receiptText(result);
   if (!result.valid) process.exitCode = 2;
+  else if (!result.receipt.verdict.events) process.exitCode = 3;
   console.log(text);
   if (result.receipt.masked) reviewLine(result.receipt.masked);
 }

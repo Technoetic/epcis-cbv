@@ -17,12 +17,16 @@ const SCHEMA = 'epcis/withdrawals/1.0';
 
 // Every code the review can report. Keep a code here after its rule is gone:
 // receipts issued with it can still need a withdrawal.
-const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ' +
-  'CurieRequiresWeb DeprecatedTerm DidNotOccurWithCorrection EPCISProfile EventIDShape ExclusiveSensorSubjects ' +
-  'IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN LegacyUrn LegacyVocNamespace ' +
-  'MeanRequired MeasurementURI MissingBizStep PercentilePair PrivateTerm ReceivingInTransit RemovedTerm ' +
-  'ReservedNamespace SubstanceIdentifier TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked ' +
-  'UnitWithoutQuantity UnknownTerm UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
+const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ContextNotRead ' +
+  'CurieRequiresWeb DeprecatedTerm DidNotOccurWithCorrection DigitalLinkNotRead EPCISProfile EventHashNotRecomputed ' +
+  'EventIDShape ExclusiveSensorSubjects IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN ' +
+  'LegacyUrn LegacyVocNamespace MeanRequired MeasurementURI MissingBizStep NameWithoutPrefix NoEventID NoEvents ' +
+  'PercentilePair PrivateTerm ReceivingInTransit RemovedTerm ReservedNamespace SensorTimeAfterEvent SubstanceIdentifier ' +
+  'TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownTerm UnreadField ' +
+  'UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
+// Codes of rules that are gone. v0.16.0 reads https://gs1.org/voc/, which CBV
+// 2.0 itself uses, as the measurement types of the standard.
+const RETIRED = ['LegacyVocNamespace'];
 
 // What falls with a table or a source file. Only these three reach a known
 // few rules. A fault in any other source can change every finding.
@@ -168,4 +172,4 @@ function withdrawalImpact(receipts, options = {}) {
   };
 }
 
-module.exports = { withdrawalImpact, readLedgers, RULES, DEPENDENTS, EFFECTS };
+module.exports = { withdrawalImpact, readLedgers, RULES, RETIRED, DEPENDENTS, EFFECTS };
