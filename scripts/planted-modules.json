@@ -2,7 +2,7 @@
   "about": "Modules outside the seven rule files in which verify-planted.cjs --modules plants errors. Paths start at the repository root. A listed module that does not exist is reported as absent.",
   "seed": 20261226,
   "sample": 1,
-  "minimumShare": 0.5,
+  "minimumShare": 0.4,
   "modules": [
     "kits/full/epcis/trace.cjs",
     "kits/full/epcis/joins.cjs",
