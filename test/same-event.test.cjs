@@ -12,8 +12,8 @@ const path = require('node:path');
 
 const kit = name => require(path.join(__dirname, '..', 'kits', 'full', 'epcis', name));
 const { history } = kit('history.cjs'), { foldState } = kit('fold.cjs'), { trace, lineageLeadTime } = kit('trace.cjs');
-const { statusBasis } = kit('basis.cjs'), { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge } = kit('lineage.cjs');
-const { identifierRetirementChain } = kit('contracts.cjs'), { queryDocument } = kit('query.cjs'), { eventHash } = kit('hash.cjs'), { queryInFull } = kit('eventid.cjs');
+const { statusBasis } = kit('basis.cjs'), { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge, checkJudgment } = kit('lineage.cjs');
+const { identifierRetirementChain, sensorTraceAnomaly } = kit('contracts.cjs'), { queryDocument } = kit('query.cjs'), { eventHash } = kit('hash.cjs'), { queryInFull } = kit('eventid.cjs');
 
 const CONTEXT = 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', NS = 'https://example.com/vocab/', EXT = { ext: NS };
 const LOT = 'https://id.gs1.org/01/09521000000001/10/L1', PART = 'https://id.gs1.org/01/09521000000025/10/F1';
@@ -136,6 +136,73 @@ test('the spelling of own names does not matter either, also in an event that ca
   assert.deepEqual(read(doc([lot]), doc([lot], { cbvmda: 'urn:epcglobal:cbv:mda:' }), doc([{ ...lot, ilmd: { 'urn:epcglobal:cbv:mda:lotNumber': 'L1' } }])), SPELLED);
 });
 
+// The Event Hash names a unit by its serial number alone and reads lot 01 as lot 1.
+const ITEM = 'https://id.gs1.org/01/09521234543213', inLot = (lot, serial) => `${ITEM}/10/${lot}/21/${serial}`;
+const birth = (serial, more) => event(8, { eventID: id(serial === 'A' ? 1 : 2), action: 'ADD', bizStep: 'commissioning', epcList: [ITEM + '/21/' + serial], ...more });
+const FULL = birth('A', { epcList: [inLot('L1', 'A')] }), NUMBER = lot => birth('A', { ilmd: { 'cbvmda:lotNumber': lot } }), unnamed = ({ eventID, ...e }) => e;
+const both = event(9, { eventID: id(3), bizStep: 'shipping', epcList: [UNIT, ITEM + '/21/B'] });
+
+test('a unit keeps the lot that only one copy of an event names', () => {
+  const neighbour = birth('B', { epcList: [inLot('L1', 'B')] }), LONG = birth('A', { ilmd: { 'urn:epcglobal:cbv:mda:lotNumber': 'L1' } });
+  const answers = documents => [...[history, foldState].map(f => trace(f(documents), ITEM + '/10/L1')), statusBasis(documents, { root: ITEM + '/10/L1' })].map(r => [r.shipped || r.root, r.alerts])
+    .concat([blastRadius, weightedBlastRadius].map(f => f(documents, { root: ITEM + '/10/L1' })).map(r => [r.affected.map(x => x.id), r.alerts]));
+  const alone = answers([doc([FULL, neighbour, both])]);
+  assert.deepEqual(alone[0], [[UNIT, ITEM + '/21/B'], []]);
+  for (const [one, other] of [[birth('A'), FULL], [FULL, birth('A')], [LONG, NUMBER('L1')]]) {
+    assert.deepEqual(answers([doc([one, neighbour, both]), doc([other])]), alone);
+    assert.deepEqual(answers([doc([one, neighbour, both]), doc([unnamed(other)])]), alone);
+    assert.deepEqual(answers([doc([unnamed(one), neighbour, both]), doc([unnamed(other)])]), alone);
+  }
+  // The event goes out with the lot as well, so the next reader finds it.
+  assert.deepEqual(queryDocument([CONTEXT], history([doc([birth('A')]), doc([FULL])]).raw).epcisBody.queryResults.resultsBody.eventList, [FULL]);
+  assert.deepEqual(history([doc([birth('B')]), doc([birth('B')])]).raw, [birth('B')]);
+});
+
+test('two copies of one event that name different lots are a conflict', () => {
+  const refused = (...documents) => { const [code, where, reason] = conflict(...documents); return [code, where, /one copy names lot (\S+) and the other lot (\S+)\. If/.exec(reason).slice(1).map(x => x.replace(ITEM + '/10/', ''))]; };
+  for (const [one, other, lots] of [[FULL, birth('A', { epcList: [inLot('L2', 'A')] }), ['L1', 'L2']], [NUMBER('01'), NUMBER('1'), ['01', '1']], [NUMBER('1'), NUMBER('01'), ['1', '01']]]) {
+    assert.deepEqual(refused(doc([one]), doc([other])), ['Conflict', 'eventID', lots]);
+    assert.deepEqual(refused(doc([one]), doc([birth('A')].filter(() => one === FULL)), doc([other])), ['Conflict', 'eventID', lots]);
+    assert.deepEqual(refused(doc([unnamed(one), unnamed(other)])), ['Conflict', 'eventID', lots]);
+  }
+  // The same lot twice, another unit, and a lot in more than one field are fine.
+  assert.deepEqual(read(doc([FULL]), doc([FULL])), [[], []]);
+  assert.deepEqual(read(doc([FULL]), doc([birth('B', { epcList: [inLot('L2', 'B')] })])), [[], []]);
+  const twice = name => birth('A', { ilmd: { [name]: '1', 'ext:lotNumber': '2' } });
+  for (const names of [['cbvmda:lotNumber', 'urn:epcglobal:cbv:mda:lotNumber'], ['urn:epcglobal:cbv:mda:lotNumber', 'cbvmda:lotNumber']]) {
+    assert.deepEqual(read(...names.map(name => doc([twice(name)], EXT))), SPELLED);
+  }
+});
+
+test('an ID in capitals is the same ID, for a UUID and for a hash', () => {
+  const uuid = 'urn:uuid:0abcdef0-0000-4000-8000-00000000abcd', hash = 'ni:///sha-256;' + 'ab'.repeat(32) + '?ver=CBV2.0', high = x => x.replace(/ab[^?]*/, y => y.toUpperCase());
+  const shipped = (...documents) => { const t = trace(history(documents), LOT); return [t.lots[0].shipped.map(x => x.quantity), t.alerts, t.notices.map(x => x.reason).filter(x => x !== 'NOT_SEEN_LEAVING')]; };
+  const all = { ...made, eventID: id(9) }, less = { ...ship, quantityList: [some(LOT, 40)] };
+  for (const name of [uuid, hash]) {
+    const one = { ...ship, eventID: name }, gone = { ...one, eventID: high(name), errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'incorrect_data', correctiveEventIDs: ['urn:uuid:0ABCDEF0-0000-4000-8000-00000000ABCE'] } };
+    assert.deepEqual(shipped(doc([all, one]), doc([{ ...one, eventID: high(name) }])), [[100], [], ['EVENT_IN_TWO_SPELLINGS']]);
+    assert.deepEqual(shipped(doc([all, one]), doc([gone, { ...less, eventID: 'urn:uuid:0abcdef0-0000-4000-8000-00000000abce' }])), [[40], [], []]);
+    assert.deepEqual(conflict(doc([one]), doc([{ ...less, eventID: high(name) }])).slice(0, 2), ['Conflict', 'eventID']);
+  }
+  // Nobody knows that of another address.
+  assert.deepEqual(shipped(doc([all, { ...ship, eventID: NS + 'a' }]), doc([{ ...ship, eventID: NS + 'A' }])), [[200], [], []]);
+});
+
+test('an event without an ID matches its copy when only the digits after the millisecond differ', () => {
+  const at = (eventTime, more) => ({ ...ship, eventTime, ...more }), FROM = 'EVENT_ID_FROM_SAME_CONTENT';
+  for (const fine of ['2026-12-01T10:00:00.123456Z', '2026-12-01T10:00:00.1225Z']) {
+    assert.deepEqual(read(doc([at(fine, { eventID: id(1) })]), doc([at('2026-12-01T10:00:00.123Z')])), [[], [FROM, ...ONCE[1]]], fine);
+  }
+  assert.deepEqual(read(doc([at('2026-12-01T10:00:00.1235Z', { eventID: id(1) })]), doc([at('2026-12-01T10:00:00.123Z')])), [[], []]);
+});
+
+test('a question about two copies comes up when the second one was recorded', () => {
+  const [early, late] = ['01', '03'].map(day => `2026-12-${day}T12:00:00Z`), asked = times => foldState([doc([made, ...times.map(recordTime => ({ ...ship, ...(recordTime && { recordTime }) }))])],
+    { recordTime: '2026-12-02T12:00:00Z' }).alerts.map(x => [x.reason, x.count]);
+  for (const times of [[early, late], [late, early], [late, late], [early]]) assert.deepEqual(asked(times), [], times.join());
+  for (const times of [[early, early], [early, late, early], [late, early, early], [early, undefined], [undefined, early]]) assert.deepEqual(asked(times), [[EQUAL[0][0], 1]], times.join());
+});
+
 test('a declaration is the same when its time, its reason and its replacements are', () => {
   const wrong = more => ({ ...seen, errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'incorrect_data', correctiveEventIDs: [id(2), id(3)], ...more } });
   const others = [2, 3].map(n => ({ ...seen, eventID: id(n) })), both = more => [doc([seen, ...others, wrong()]), doc([wrong(more)])];
@@ -180,6 +247,52 @@ test('an identifier with a prefix is its full address in every report', () => {
   // A prefix to leave out, in either spelling.
   for (const exclude of ['ext:pu', NS + 'pu']) assert.deepEqual(blastRadius(SPELLINGS.short, { root: 'ext:steel', exclude: [exclude] }).affected, []);
   assert.throws(() => blastRadius(SPELLINGS.short, { root: NS + 'steel', exclude: ['ext:st'] }), /excluded from the census/);
+});
+
+test('a judgment about a root with a prefix can be made and checked again', () => {
+  const judgment = judge(SPELLINGS.short, { root: 'ext:steel' }), checks = documents => new Set(Object.values(checkJudgment(judgment, { documents }).checks));
+  assert.deepEqual([judgment.lineage.counts.affected, judge(SPELLINGS.full, { root: 'ext:steel' }).lineage.counts], [1, judgment.lineage.counts]);
+  assert.deepEqual([[...checks(SPELLINGS.short)], checks([doc(plant('ext:').slice(0, 1), EXT)]).has('changed')], [['match'], true]);
+});
+
+test('a prefix that only another document declares is read, and somebody is asked', () => {
+  const [run, out] = plant('ext:'), FROM = 'IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT', desk = event(10, { eventID: id(8), epcList: ['ext:desk'] });
+  const answers = documents => [trace(history(documents), 'ext:steel'), trace(foldState(documents), 'ext:steel'), statusBasis(documents, { root: 'ext:steel' }), blastRadius(documents, { root: 'ext:steel' })];
+  for (const documents of [[doc([run], EXT), doc([out])], [doc([out]), doc([run], EXT)], [doc([desk], EXT), doc([run, out])]]) {
+    const [t, f, ...more] = answers(documents);
+    assert.deepEqual([t.shipped, f.shipped, more[1].affected.map(x => x.id)], [[NS + 'pump'], [NS + 'pump'], [NS + 'pump']]);
+    for (const r of [t, f, ...more]) assert.deepEqual([r.alerts.map(x => x.reason), r.reviewRequired], [[FROM], true]);
+  }
+  const { alerts: [{ count, examples }] } = history([doc([run], EXT), doc([out])]);
+  assert.deepEqual([count, examples], [2, ['epcList', 'readPoint'].map(field => ({ document: 1, eventID: id(2), path: 'eventList[0].' + field }))]);
+  // Goods that have nothing to do with it, declared prefixes, and one text in all documents are no question.
+  assert.deepEqual(answers([doc([run, out], EXT), doc([desk])]).flatMap(r => r.alerts), []);
+  assert.deepEqual(answers([doc([run], EXT), doc([out], EXT)]).flatMap(r => r.alerts), []);
+  assert.deepEqual([trace(history([doc([run]), doc([out])]), 'ext:steel').shipped, read(doc([run]), doc([out]))], [['ext:pump'], [[], []]]);
+  // Events that name an ID, and readings of a device, are asked about in the reports that go by them.
+  const wrong = { ...out, eventID: 'ext:e1', errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', correctiveEventIDs: [id(8)] } };
+  assert.deepEqual(identifierRetirementChain({ eventID: 'ext:e1' }, { documents: [doc([desk], EXT), doc([wrong])] }).alerts.map(x => x.reason).filter(x => x === FROM), [FROM]);
+  const warm = event(11, { eventID: id(7), bizStep: 'storing', epcList: [UNIT], sensorElementList: [{ sensorMetadata: { deviceID: 'ext:probe' }, sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL' }] }] });
+  const asked = documents => sensorTraceAnomaly(documents, {}).alerts.some(x => x.reason === FROM);
+  assert.deepEqual([asked([doc([desk], EXT), doc([warm])]), asked([doc([desk], EXT), doc([warm], EXT)])], [true, false]);
+  assert.deepEqual(trace(history([doc([desk], EXT), doc([warm])]), UNIT).alerts, []);
+});
+
+test('what is wrong inside an event is told when its ID has a prefix, too', () => {
+  const slip = eventID => trace(history([doc([made, event(9, { eventID, bizStep: 'shipping', epcList: [LOT] })], EXT)]), LOT).alerts.map(x => x.reason);
+  for (const eventID of ['ext:e1', NS + 'e1', id(1)]) assert.deepEqual(slip(eventID), ['LOT_IN_LIST_OF_UNITS'], eventID);
+  const { notices: [{ examples }] } = history([doc([{ ...seen, eventID: 'ext:e1' }], EXT)]);
+  assert.deepEqual(examples, [{ eventID: NS + 'e1', path: 'eventList[0].eventID' }]);
+});
+
+test('the digest of a state is made of the events as they go out', () => {
+  const { createHash } = require('node:crypto'), events = [{ ...plant('ext:')[0], eventID: 'ext:e1' }, plant('ext:')[1]];
+  const { effective, bitemporal } = foldState([doc(events, EXT)]);
+  assert.deepEqual([bitemporal.effectiveEventIDs, bitemporal.stateDigest], [['ext:e1', id(2)], 'sha256:' + createHash('sha256').update('ext:e1\n' + id(2)).digest('hex')]);
+  assert.equal(effective[0].eventID, NS + 'e1');
+  // Fixed since 0.15.0, for a text with a prefix and for one without.
+  const digest = names => foldState([doc(plant(names), EXT)], { contentKeyOrder: true }).bitemporal.stateDigest.slice(0, 15);
+  assert.deepEqual([digest('ext:'), digest(NS)], ['sha256:7776f474', 'sha256:9dd88f3f']);
 });
 
 test('an event goes out as its author wrote it', () => {

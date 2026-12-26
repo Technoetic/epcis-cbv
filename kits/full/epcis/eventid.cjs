@@ -17,7 +17,8 @@ const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant,
 const { validateDocument } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
 const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { keyOf, namesMany } = require('./identity.cjs');
+const { describe, keyOf, namesMany } = require('./identity.cjs');
+const { lotNumbers } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
 const DERIVED = 'urn:epcis-cbv:';
@@ -116,38 +117,70 @@ function sameOrConflict(map, entries, reason) {
   }
 }
 
+// RFC 9562 and RFC 6920: a UUID and the digits of a hash are the same in capitals.
+const sameCase = id => (/^(?:urn:uuid:|ni:\/\/\/sha-256;[0-9a-f]{64}(?:\?|$))/i.test(id) ? id.toLowerCase() : id);
+
 // A quantity list, or a lot among single units: two such events may be two
 // parts of one amount, while a single unit does one thing at a time.
 const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'].some(k => ev[k]?.length) ||
   ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList'].some(k => ev[k]?.some(namesMany));
 
 /**
- * rows     [{ event, ext, document, path, tell, derived }], events with an ID
- *          of their author first. derived is true when the ID was made here.
+ * rows     [{ event, ext, document, path, tell, derived, otherCase }], events with
+ *          an ID of their author first. derived is true when the ID was made here,
+ *          otherCase when another spelling of the ID came first and stands for it.
  * context  one context that covers all documents
  */
 function assertions(documents, note) {
   const prefixes = new Map(), types = new Map(), rows = [];
   documents.forEach((doc, i) => {
-    const unnamed = []; // findings inside events that get their ID below
-    const tell = (kind, reason, detail, example, event) => {
+    const inside = []; // the findings of each event, which get the ID that the event ends up with
+    const tell = (kind, reason, detail, example, ...more) => {
       const found = documents.length === 1 ? { ...example } : { document: i, ...example };
-      note(kind, reason, detail, found, event);
-      const at = found.eventID === undefined && /^eventList\[(\d+)\]/.exec(found.path);
-      if (at) (unnamed[at[1]] ||= []).push(found);
+      note(kind, reason, detail, found, ...more);
+      const at = /^eventList\[(\d+)\]/.exec(found.path);
+      if (at) (inside[at[1]] ||= []).push(found);
     };
     const events = validateDocument(doc, true, tell);
     const ext = context(doc['@context']);
     sameOrConflict(prefixes, ext, 'conflicting extension prefix. Two documents give one prefix different addresses, so rename it in one of them');
     sameOrConflict(types, ext[CONTEXT].types, 'conflicting value type for one extension field in two documents');
-    events.forEach((event, j) => rows.push({ event: inFull(event, ext), ext, document: i, tell, path: 'eventList[' + j + ']', found: unnamed[j] || [], derived: false }));
+    events.forEach((event, j) => rows.push({ event: inFull(event, ext), ext, document: i, tell, path: 'eventList[' + j + ']', found: inside[j] ||= [], derived: false }));
   });
   if (!rows.length) note('alert', 'NO_EVENTS', 'there is no event in the input, so nothing was checked');
 
+  // A document can forget a prefix that another one declares. Its names are read
+  // as they were surely meant, and somebody has to look.
+  for (const x of rows) {
+    const others = Object.fromEntries([...prefixes].filter(([k]) => !Object.hasOwn(x.ext, k)));
+    const full = inFull(x.event, others);
+    if (full === x.event) continue;
+    for (const [k, v] of Object.entries(x.event)) {
+      const field = { [k]: v };
+      if (inFull(field, others) === field) continue;
+      x.tell('alert', 'IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT', 'an identifier has a prefix that its document does not declare and another document does. ' +
+        'It is read with the address from there. Declare the prefix in each document', { eventID: full.eventID, path: x.path + '.' + k });
+    }
+    x.event = full;
+  }
+
+  // One spelling for each ID, the first one.
+  const first = new Map(), one = id => { const key = sameCase(id); if (!first.has(key)) first.set(key, id); return first.get(key); };
+  for (const { event } of rows) if (Object.hasOwn(event, 'eventID')) one(event.eventID);
+  for (const x of rows) {
+    const { eventID, errorDeclaration } = x.event, refs = errorDeclaration?.correctiveEventIDs;
+    x.otherCase = eventID !== undefined && one(eventID) !== eventID;
+    if (!x.otherCase && !refs?.some(id => one(id) !== id)) continue;
+    const event = { ...x.event, ...(x.otherCase && { eventID: one(eventID) }), ...(refs && { errorDeclaration: { ...errorDeclaration, correctiveEventIDs: refs.map(one) } }) };
+    written.set(event, asWritten(x.event));
+    x.event = event;
+  }
+
   const without = rows.filter(x => !Object.hasOwn(x.event, 'eventID'));
   if (without.length) {
-    // The same event may also be here with its ID, from another source.
-    const moment = x => x.event.type + ' ' + instant(x.event.eventTime);
+    // The same event may also be here with its ID, from another source. The
+    // Event Hash rounds the time to milliseconds.
+    const moment = x => x.event.type + ' ' + (instant(x.event.eventTime) + 500n) / 1000n;
     const moments = new Set(without.map(moment)), known = new Map(), made = new Map();
     for (const x of rows) {
       if (!Object.hasOwn(x.event, 'eventID') || !moments.has(moment(x))) continue;
@@ -159,7 +192,6 @@ function assertions(documents, note) {
       const event = { eventID: name, ...x.event };
       written.set(event, asWritten(x.event));
       Object.assign(x, { event, derived: true });
-      for (const found of x.found) found.eventID = name;
       if (id) x.tell('notice', 'EVENT_ID_FROM_SAME_CONTENT', 'an event without eventID has the same content as one with an ID and is counted as that event', { eventID: id, path: x.path });
       else {
         for (const key of keys) made.set(key, name);
@@ -170,6 +202,7 @@ function assertions(documents, note) {
       }
     }
   }
+  for (const { found, event: { eventID } } of rows) for (const x of found) x.eventID = eventID;
   const extra = { ...Object.fromEntries(prefixes), ...Object.fromEntries(types) };
   return { rows: [...rows.filter(x => !x.derived), ...rows.filter(x => x.derived)], context: Object.keys(extra).length ? [PINNED, extra] : [PINNED] };
 }
@@ -179,6 +212,35 @@ function firstDifference(a, b) {
   const [x, y] = [a, b].map(({ event, ext }) => new Map(Object.entries(content(event)).map(([k, v]) => [fullName(k, ext), [k, canonicalJson(usual({ [k]: v }, ext))]])));
   const at = [...x.keys(), ...y.keys()].find(k => x.get(k)?.[1] !== y.get(k)?.[1]);
   return at && (x.get(at) || y.get(at))[0];
+}
+
+// A trace goes by the lot, and the Event Hash does not see all of it: it names a
+// unit by its serial number alone, and reads lot 01 as lot 1.
+function lotsOf(event) {
+  const units = new Map(), numbers = lotNumbers(event);
+  rewrite(event, { address: x => { const { key, lot, level } = describe(x); if (lot && level === 'instance') units.set(key, x); return x; } });
+  return { units, numbers, ilmd: numbers.length ? event.ilmd : undefined };
+}
+// What the copies of one event say about lots together. They may not say two things.
+function addLots(known, more, eventID) {
+  const agree = (ok, a, b) => check(ok, 'eventID', 'different content for the same ID ' + eventID + ': one copy names lot ' + a + ' and the other lot ' + b +
+    '. If these are two events, give each an eventID of its own', 'Conflict');
+  for (const [key, id] of more.units) {
+    const had = known.units.get(key), [a, b] = [had ?? id, id].map(x => describe(x).lot);
+    agree(a === b, a, b);
+    if (!had) known.units.set(key, id);
+  }
+  const [less, all] = known.numbers.length > more.numbers.length ? [more, known] : [known, more];
+  agree(less.numbers.every(x => all.numbers.includes(x)), known.numbers.join(', '), more.numbers.join(', '));
+  if (all === more) Object.assign(known, { numbers: more.numbers, ilmd: more.ilmd });
+}
+// The event with the lots that its other copies name.
+function withLots(event, { units, ilmd }) {
+  const named = lotsOf(event);
+  if (named.numbers.length === lotNumbers({ ilmd }).length && named.units.size === units.size) return event;
+  const add = e => ({ ...rewrite(e, { address: x => units.get(keyOf(x)) ?? x }), ...(ilmd && { ilmd }) }), full = add(event);
+  written.set(full, add(asWritten(event)));
+  return full;
 }
 
 const declaration = ({ event, ext }) => canonicalJson(usual({ errorDeclaration: event.errorDeclaration }, ext));
@@ -194,6 +256,7 @@ function records(documents, note = ignore) {
   for (const x of all) {
     const { eventID, errorDeclaration, recordTime, ...data } = x.event;
     const slot = errorDeclaration ? 'declaration' : 'original', at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
+    x.at = at ?? -Infinity;
     let row = rows.get(eventID);
     if (!row) rows.set(eventID, row = { data, first: x, seen: { original: [], declaration: [] } });
     const [before] = row.seen[slot];
@@ -213,6 +276,8 @@ function records(documents, note = ignore) {
         ' differ in time, reason or replacements', 'Conflict');
       respelled ||= 'errorDeclaration';
     }
+    if (x !== row.first) addLots(row.lots ||= lotsOf(row.first.event), lotsOf(x.event), eventID);
+    if (x.otherCase) respelled ||= 'eventID';
     if (respelled) {
       x.tell('notice', 'EVENT_IN_TWO_SPELLINGS', 'one eventID is here in two spellings and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
         'which leaves out certificationInfo and comments and reads 01 as 1', { eventID, path: x.path, field: respelled });
@@ -220,9 +285,12 @@ function records(documents, note = ignore) {
 
     if (before) {
       replayed++;
-      if (x.derived && slot === 'original' && hasAmount(x.event) && row.seen.original.some(y => y.document === x.document)) {
+      const beside = row.seen[slot].filter(y => y.document === x.document);
+      if (x.derived && slot === 'original' && hasAmount(x.event) && beside.length) {
+        // The question came up with the second copy that was recorded.
+        const least = beside.map(y => y.at).reduce((a, b) => (a < b ? a : b)), since = x.at > least ? x.at : least;
         x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount, and are counted once. ' +
-          'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event);
+          'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event, since);
       } else if (x.derived) {
         note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
           'which leaves out certificationInfo and comments and reads 01 as 1', { eventID });
@@ -232,6 +300,7 @@ function records(documents, note = ignore) {
       row[slot] = x.event;
       row[slot + 'RecordTime'] = at;
     }
+    if (row.lots && row.original) row.original = withLots(row.original, row.lots);
     row.seen[slot].push(x);
   }
   return { rows, replayed, context: covering };

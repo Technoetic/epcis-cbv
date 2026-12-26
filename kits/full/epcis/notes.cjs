@@ -29,12 +29,13 @@ const findings = new WeakMap();
 function notes() {
   const found = [];
   // event goes along where the finding still counts after the event was
-  // withdrawn. It stays in memory and is not shown.
-  const note = (kind, reason, detail, example, event) => { found.push({ kind, reason, detail, example, event }); };
+  // withdrawn. It stays in memory and is not shown. since is the record time
+  // from which there was something to find.
+  const note = (kind, reason, detail, example, event, since) => { found.push({ kind, reason, detail, example, event, since }); };
   // Gives a history or a fold its alerts and notices. What is wrong with an
   // event that a cutoff hides cannot make the state before it wrong.
   note.addTo = (state, visible = () => true) => {
-    const kept = found.filter(({ kind, example }) => kind === 'notice' || example?.eventID === undefined || visible(example.eventID));
+    const kept = found.filter(({ kind, example, since }) => kind === 'notice' || example?.eventID === undefined || visible(example.eventID, since));
     findings.set(state, kept);
     return Object.assign(state, merged(kept));
   };
@@ -57,6 +58,8 @@ const GOODS = {
   IDENTIFIER_PREFIX_NOT_READ: (near, path) => near !== undefined && !/\.(?:sensorElementList|certificationInfo)\b/.test(path) && 'alert',
   LOT_IN_LIST_OF_UNITS: near => near && 'alert',
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
+  // A guess joined this event to others.
+  IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, path) => near && !/\.(?:sensorElementList|certificationInfo)$/.test(path) && 'alert',
   // An amount that is counted once and may have been there twice.
   EQUAL_EVENTS_WITHOUT_ID: near => near && 'alert',
 };
