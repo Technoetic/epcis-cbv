@@ -2,12 +2,12 @@
 -- Effective history is a separate application projection used for recalls.
 SET ROLE trace_owner;
 
-CREATE FUNCTION trace.epcis_utc(t timestamptz)
+CREATE OR REPLACE FUNCTION trace.epcis_utc(t timestamptz)
 RETURNS text LANGUAGE sql STABLE STRICT PARALLEL SAFE AS $$
     SELECT to_char(t AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
 $$;
 
-CREATE VIEW trace.epcis_history WITH (security_invoker=true) AS
+CREATE OR REPLACE VIEW trace.epcis_history WITH (security_invoker=true) AS
 SELECT plant_id,event_id,event_at,recorded_at, false AS is_declaration, declaration IS NULL AS effective,
        migrated,prefixes,body || jsonb_build_object('recordTime',trace.epcis_utc(recorded_at)) AS event
 FROM trace.epcis_events
@@ -16,14 +16,24 @@ SELECT plant_id,event_id,event_at,declared_at,true,false,migrated,prefixes,
        body || jsonb_build_object('recordTime',trace.epcis_utc(declared_at),'errorDeclaration',declaration)
 FROM trace.epcis_events WHERE declaration IS NOT NULL;
 
-CREATE VIEW trace.epcis_effective WITH (security_invoker=true) AS
+CREATE OR REPLACE VIEW trace.epcis_effective WITH (security_invoker=true) AS
 SELECT * FROM trace.epcis_history WHERE effective;
 
 GRANT SELECT ON trace.epcis_history, trace.epcis_effective TO mes_app_rw, qa_recall_ro;
 
+-- An event can say prefix:name where another one has the full address. A full
+-- address in a query finds both, so add what the prefixes of the event allow.
+CREATE OR REPLACE FUNCTION trace.epcis_spellings(wanted jsonb, ext jsonb)
+RETURNS jsonb LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+    SELECT wanted || coalesce(jsonb_agg(p.key || ':' || substr(w.value,length(p.value #>> '{}')+1)),'[]')
+    FROM jsonb_array_elements_text(wanted) w, jsonb_each(ext) p
+    WHERE jsonb_typeof(p.value) = 'string' AND starts_with(w.value,p.value #>> '{}')
+$$;
+
 -- Exact URI matches only. MATCH_epc deliberately omits parent and
 -- input/output IDs, as does MATCH_epcClass for transformation quantities.
-CREATE FUNCTION trace.epcis_matches(ev jsonb, k text, wanted jsonb)
+CREATE OR REPLACE FUNCTION trace.epcis_matches(ev jsonb, k text, wanted jsonb)
 RETURNS boolean LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -38,7 +48,7 @@ BEGIN
         IF actual IS NULL THEN RETURN false; END IF;
         field := CASE k WHEN 'EQ_bizStep' THEN 'BizStep' WHEN 'EQ_disposition' THEN 'Disp' ELSE 'ER' END;
         RETURN EXISTS (SELECT FROM jsonb_array_elements(wanted) t
-            WHERE trace.epcis_term(field, t.value) = trace.epcis_term(field,actual));
+            WHERE trace.epcis_term(field, t.value) = trace.epcis_term_name(field,actual #>> '{}'));
     END IF;
     IF k IN ('MATCH_anyEPCClass','MATCH_epcClass','MATCH_inputEPCClass','MATCH_outputEPCClass') THEN
         allowed := CASE k
@@ -71,7 +81,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION trace.query_epcis(p_plant int, p_query jsonb DEFAULT '{}', p_effective boolean DEFAULT false)
+CREATE OR REPLACE FUNCTION trace.query_epcis(p_plant int, p_query jsonb DEFAULT '{}', p_effective boolean DEFAULT false)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -82,6 +92,7 @@ DECLARE
     max_event timestamptz := 'infinity';
     min_record timestamptz := '-infinity';
     max_record timestamptz := 'infinity';
+    base text;
     rows_json jsonb;
     ctx jsonb := jsonb_build_array('https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld');
     ext jsonb;
@@ -122,6 +133,13 @@ BEGIN
                 PERFORM trace.epcis_term(CASE cond.key WHEN 'EQ_bizStep' THEN 'BizStep' WHEN 'EQ_disposition' THEN 'Disp' ELSE 'ER' END,item);
             ELSIF NOT trace.epcis_identifier(item) OR (cond.key LIKE 'MATCH%' AND item #>> '{}' ~* '^urn:epc:(idpat|pat):') THEN
                 RAISE EXCEPTION 'Expected exact query identifier' USING ERRCODE = '22023';
+            ELSIF item #>> '{}' !~* '^(https?|urn|ni):' THEN
+                -- prefix:name asks for the full address too. A prefix has one address in a plant.
+                SELECT e.prefixes->>split_part(item #>> '{}',':',1) INTO base FROM trace.epcis_events e
+                WHERE e.plant_id=p_plant AND jsonb_typeof(e.prefixes->split_part(item #>> '{}',':',1)) = 'string' LIMIT 1;
+                IF base IS NOT NULL THEN
+                    criteria := jsonb_set(criteria,ARRAY[cond.key],criteria->cond.key || to_jsonb(base || substr(item #>> '{}',strpos(item #>> '{}',':')+1)));
+                END IF;
             END IF;
         END LOOP;
     END LOOP;
@@ -133,11 +151,15 @@ BEGIN
           AND event_at >= min_event AND event_at < max_event
           AND recorded_at >= min_record AND recorded_at < max_record
           AND NOT EXISTS (SELECT FROM jsonb_each(criteria) q
-                          WHERE NOT trace.epcis_matches(h.event,q.key,q.value))
+                          WHERE NOT trace.epcis_matches(h.event,q.key,
+                              CASE WHEN h.prefixes <> '{}' AND q.key ~ '^MATCH_|ID$|^EQ_(readPoint|bizLocation)$'
+                                   THEN trace.epcis_spellings(q.value,h.prefixes) ELSE q.value END))
         LIMIT 10001
     )
     SELECT (SELECT coalesce(jsonb_agg(event ORDER BY event_at,event_id,is_declaration),'[]') FROM matches),
-           (SELECT jsonb_object_agg(x.key,x.value) FROM matches m, jsonb_each(m.prefixes) x)
+           -- One address for each prefix. The last one counts, for cbvmda the
+           -- shorter of its two, which is the one in the examples of GS1.
+           (SELECT jsonb_object_agg(x.key,x.value ORDER BY x.value DESC) FROM matches m, jsonb_each(m.prefixes) x)
     INTO rows_json,ext;
     IF jsonb_array_length(rows_json) > 10000 THEN
         RAISE EXCEPTION 'Narrow the EPCIS query below 10001 results' USING ERRCODE = '54000';
@@ -150,7 +172,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION trace.export_epcis(p_plant int, p_effective boolean DEFAULT false)
+CREATE OR REPLACE FUNCTION trace.export_epcis(p_plant int, p_effective boolean DEFAULT false)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp AS $$
     SELECT doc || jsonb_build_object('type','EPCISDocument',

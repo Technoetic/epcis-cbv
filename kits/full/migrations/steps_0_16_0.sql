@@ -25,6 +25,13 @@ END $check$;
 \ir ../sql/04_audit_ledger.sql
 \ir ../sql/05_rls_and_grants.sql
 
+-- ---- EPCIS documents --------------------------------------------------------
+-- Capture what the reader takes, find a term in every spelling, and refuse with
+-- a reason. The functions and views change, no stored event does.
+\ir ../sql/03_epcis.sql
+\ir ../sql/03_epcis_capture.sql
+\ir ../sql/03_epcis_query.sql
+
 DO $partitions$
 DECLARE
     r record;
