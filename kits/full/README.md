@@ -17,7 +17,7 @@
 
 ## 설치 순서
 
-먼저 시험용 PostgreSQL 17에서 해 봅니다. 확장 `btree_gist`, `pgcrypto`, `pg_stat_statements`, `pgstattuple`이 필요합니다.
+먼저 시험용 PostgreSQL 17에서 해 봅니다. 확장 `btree_gist`와 `pgcrypto`가 필요합니다. 모니터링에 쓰는 `pg_stat_statements`와 `pgstattuple`은 만들 수 없으면 `WARNING`으로 알리고 넘어갑니다.
 
 ```sh
 createdb mes_traceability
@@ -43,9 +43,9 @@ psql -X -v ON_ERROR_STOP=1 -d mes_traceability -f sql/07_demo_seed.sql
 | `10.10.20.` | `ops/` 전체 | 현장 서버 주소 |
 | `mes_traceability` | `ops/` 전체 | 데이터베이스 이름을 바꿨다면 그 이름 |
 
-역할(`mes_app_rw`, `edge_ingest_rw`, `qa_recall_ro` 등)은 비밀번호 없이 만들어집니다. `psql`에서 `\password mes_app_rw`처럼 정합니다. 수집기의 접속 정보는 환경 변수 `EDGE_PG_DSN`으로 줍니다.
+역할(`mes_app_rw`, `edge_ingest_rw`, `qa_recall_ro` 등)은 비밀번호 없이 만들어집니다. `psql`에서 `\password mes_app_rw`처럼 정합니다. 수집기의 접속 정보는 환경 변수 `EDGE_PG_DSN`으로 줍니다. 다른 컴퓨터의 서버라면 `sslmode=verify-full`이나 `sslmode=verify-ca`를 넣어야 합니다. 없으면 수집기가 시작하지 않습니다.
 
-남은 자리 표시를 찾습니다.
+남은 자리 표시를 찾습니다. Windows PowerShell에서는 `Select-String -Path ops\* -Pattern REPLACE_WITH_`를 씁니다.
 
 ```sh
 grep -rn "REPLACE_WITH_" ops
@@ -59,14 +59,25 @@ EPCIS & CBV 플러그인 폴더에서 정적 점검을 실행합니다. `<이 �
 node scripts/epcis.cjs check --project "<이 폴더>" --profile full --fail-on-finding
 ```
 
-종료 코드는 0이 통과, 2가 지적 있음, 3이 다 확인하지 못함입니다. 이 점검은 파일만 읽습니다. 설치된 데이터베이스는 다음 조회로 확인합니다. 두 결과 모두 0행이어야 합니다.
+종료 코드는 0이 통과, 2가 지적 있음, 3이 다 확인하지 못함입니다. 이 점검은 파일만 읽습니다. 설치된 데이터베이스의 감사 원장은 다음 조회로 확인합니다. 설치한 관리자 계정이나 `trace_owner`로 실행합니다. 두 결과 모두 0행이어야 하고, 검사한 행 수가 `NOTICE`로 나옵니다.
 
 ```sh
 psql -X -d mes_traceability -f sql/queries/q06_audit_integrity_verify.sql
 ```
 
+회수 조회 `q02_forward_recall.sql`은 결과가 다섯 개입니다. **마지막 결과를 먼저 보세요.** `ALERT` 행이 있으면 고객 목록이 완전하지 않을 수 있습니다.
+
 ## 새 버전으로 올리기
 
 1. 새 버전을 같은 프로젝트의 다른 폴더에 만듭니다(`--out traceability-new`). `--force`는 고친 설정까지 덮어씁니다.
 2. 두 폴더를 비교해 현장에서 바꾼 값을 옮깁니다. 처음 받은 파일의 SHA-256은 프로젝트 폴더의 `.pg-traceability/manifest-<만든 시각>.json`에 있습니다. 지금 파일의 SHA-256이 그 값과 다르면 현장에서 고친 파일입니다. `manifest.json`은 방금 만든 폴더의 목록입니다.
-3. 데이터베이스는 파일을 바꿔도 그대로입니다. 맞는 `migrations/` 스크립트를 백업에서 복구한 사본에 먼저 실행합니다.
+3. 데이터베이스는 파일을 바꿔도 그대로입니다. 아래 표에서 처음 설치한 버전에 맞는 스크립트 하나를 고릅니다. 백업에서 복구한 사본에 먼저 실행한 뒤 운영 데이터베이스에 실행합니다.
+4. 스크립트가 끝난 뒤 `sql/queries/`와 `edge/`의 파일을 새 것으로 바꿉니다. 새 조회 파일은 옮기지 않은 데이터베이스에서 오류로 멈춥니다.
+
+| 처음 설치한 버전 | 스크립트 |
+|---|---|
+| 0.1.0 | `migrations/from_0_1_0.sql` |
+| 0.2.0 | `migrations/from_0_2_0.sql` |
+| 0.3.0부터 0.15.x까지 | `migrations/from_0_3_0.sql` |
+
+버전을 확인하는 질의, 필요한 권한, 잠금 시간, 확인과 되돌리는 방법은 EPCIS & CBV 플러그인 폴더의 `docs/upgrade-0.2.md`에 있습니다.
