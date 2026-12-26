@@ -105,7 +105,7 @@ function network() {
     const lots = new Set([...seen].map(describe).filter(d => d.item && d.level === 'lot').map(d => d.item));
     return { ids: found, rows, keys: seen, mayBelong: (ev, ext) => units(inFull(ev, ext)).some(d => lots.has(d.item) && !withLot.has(d.key)) };
   }
-  return { add, reach };
+  return { add, reach, has: eventID => events.has(eventID) };
 }
 
 async function linked(db, window, seeds, most) {
@@ -224,10 +224,12 @@ const storedRefused = (refused, detail = ALERT) => ({ reason: 'STORED_EVENT_REFU
 // The documents of a database have one object of prefixes, or none.
 const prefixesOf = doc => doc['@context'][1] || {};
 
+const goodsOf = ev => [ev.parentID, ...['epc', 'child', 'input', 'output'].flatMap(role => things(ev, role).map(x => x.id))].filter(x => x !== undefined);
+
 // Whether all names in a refused event can be compared with others. A field
 // that nobody knows, or a text that is no identifier, may stand for anything.
 function legible({ event, ext }) {
-  const ids = ev => [ev.parentID, ev.transformationID, ...['epc', 'child', 'input', 'output'].flatMap(role => things(ev, role).map(x => x.id)),
+  const ids = ev => [...goodsOf(ev), ev.transformationID,
     ...(ev.type === 'TransactionEvent' ? (ev.bizTransactionList || []).map(t => t.bizTransaction) : [])].filter(x => x !== undefined);
   const readable = id => {
     try { return !!uri(id) && !flaw(id)?.sure; }
@@ -249,10 +251,6 @@ function legible({ event, ext }) {
 function historyOf(read, load) {
   let refused;
   const attempt = () => load([...read.documents, ...read.others], { refused });
-  const keep = others => {
-    read.notChecked += count(read.others) - count(others);
-    read.others = others;
-  };
   try { return attempt(); }
   catch (e) {
     if (!(e instanceof ProfileError)) throw e;
@@ -260,20 +258,25 @@ function historyOf(read, load) {
     const near = leaveOutRefused(before), far = leaveOutRefused(read.others);
     // The answer is about the root. What was read may be more: the whole plant,
     // or what hangs together with another identifier of --around.
-    const net = read.links?.net || network(), out = new Set(near.refused.map(x => x.eventID));
-    if (!read.links) for (const doc of before) for (const ev of eventsOf(doc)) net.add(ev, prefixesOf(doc));
+    const net = read.links?.net || network();
+    // The links know what is in the window, and a replacement can be outside it.
+    const events = [...before, ...read.others].flatMap(doc => eventsOf(doc).map(event => ({ event, ext: prefixesOf(doc) })));
+    for (const { event, ext } of events.filter(x => !net.has(x.event.eventID))) net.add(event, ext);
     const { ids: connected, mayBelong } = net.reach([read.root]);
-    read.notChecked += before.flatMap(eventsOf).filter(ev => out.has(ev.eventID) && !connected.has(ev.eventID)).length;
     const all = [...near.refused, ...far.refused], asks = x => connected.has(x.eventID) || !legible(x) || mayBelong(x.event, x.ext);
     read.refused = { near: all.filter(asks), elsewhere: all.filter(x => !asks(x)) };
+    // The goods can be in something that such an event names, but not in another single unit.
+    const apart = new Set(read.refused.elsewhere.map(x => x.eventID));
+    read.notChecked += events.filter(({ event, ext }) => apart.has(event.eventID) && goodsOf(inFull(event, ext)).some(id => describe(id).holds !== 'no')).length;
     refused = new Set(all.map(({ eventID, ext }) => expand(eventID, ext)));
     read.documents = near.documents;
-    keep(far.documents);
+    read.others = far.documents;
   }
   try { return attempt(); }
   catch (e) {
     if (!(e instanceof ProfileError) || !read.others.length) throw e;
-    keep([]);
+    read.notChecked += count(read.others);
+    read.others = [];
   }
   return attempt();
 }

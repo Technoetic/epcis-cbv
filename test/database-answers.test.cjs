@@ -174,10 +174,14 @@ test('a refused sensor value does not hide the shipment that it came with', asyn
 
 test('a refused event elsewhere is a question while goods are here and a fact once they left', async t => {
   for (const [events, kind] of [[goods(), 'alerts'], [goods(unit('B')), 'notices']]) {
-    stored = [...events, refusedStep([other(1)]), scan('shipping', [other(2)])];
-    const { answer } = await cli(t, 'trace', ...DB, '--root', LOT, '--around', LOT);
-    assert.deepEqual(answer[kind].filter(x => x.reason === 'OTHER_EVENTS_NOT_CHECKED').map(x => x.count), [1]);
-    assert.equal(answer.reviewRequired, kind === 'alerts');
+    // The goods can be on another pallet. Another single unit holds nothing.
+    for (const [id, count] of [[box(2), [1]], [other(1), []]]) {
+      stored = [...events, refusedStep([id]), scan('shipping', [other(2)])];
+      const { answer } = await cli(t, 'trace', ...DB, '--root', LOT, '--around', LOT);
+      assert.deepEqual(answer[kind].filter(x => x.reason === 'OTHER_EVENTS_NOT_CHECKED').map(x => x.count), count);
+      assert.deepEqual(answer.notices.filter(x => x.reason === 'STORED_EVENT_REFUSED').map(x => x.count), [1]);
+      assert.equal(answer.reviewRequired, kind === 'alerts' && count.length > 0);
+    }
   }
 });
 

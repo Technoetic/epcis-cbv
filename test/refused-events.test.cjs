@@ -106,6 +106,30 @@ test('a correction holds when its replacement is stored and refused', async () =
   await assert.rejects(ask([...GOODS, ...wrong([other(1)], id(21)), refused({ epcList: [other(1)] })]), /missing corrective events/);
 });
 
+test('a refused replacement outside the window asks like one inside it', async () => {
+  const late = more => ({ ...refused(more), eventTime: '2026-12-05T00:00:00Z' });
+  for (const [first, then, alert] of [[unit('A'), other(1), true], [other(1), unit('A'), true], [other(1), other(1), false]]) {
+    for (const [way, options] of Object.entries(WAYS)) {
+      const { alerts, notices } = await ask([...GOODS, ...wrong([first], id(20)), late({ epcList: [then] })], options);
+      assert.deepEqual([alerts, notices].map(list => list.some(x => x.reason === REFUSED)), [alert, !alert], [first, then, way].join(' '));
+    }
+  }
+});
+
+test('a refused event about another unit is no question while the goods are here', async () => {
+  const here = GOODS.slice(0, 3), others = async more => Promise.all(Object.values(WAYS).map(async options => {
+    const { alerts, notices } = await ask([...here, refused(more)], options);
+    return [alerts, notices].map(list => list.map(x => x.reason).filter(x => [REFUSED, 'OTHER_EVENTS_NOT_CHECKED'].includes(x)));
+  }));
+  const every = said => Object.keys(WAYS).map(() => said);
+  for (const more of [{ epcList: [other(1)] }, { quantityList: [{ epcClass: 'https://id.gs1.org/01/09521000000025/10/F1', quantity: 5 }] }]) assert.deepEqual(await others(more), every([[], [REFUSED]]), JSON.stringify(more));
+  // They can be on a pallet, or in a crate with a name of its own.
+  for (const epcList of [['https://id.gs1.org/00/095212345678901235'], [RUN + 'crate']]) assert.deepEqual(await others({ epcList }), every([['OTHER_EVENTS_NOT_CHECKED'], [REFUSED]]), epcList[0]);
+  assert.deepEqual(await others({ type: 'AggregationEvent', parentID: 'https://id.gs1.org/00/095212345678901235', childEPCs: [other(1)] }), every([['OTHER_EVENTS_NOT_CHECKED'], [REFUSED]]));
+  // Named with the goods it asks once.
+  assert.deepEqual(await others({ epcList: [unit('A'), RUN + 'crate'] }), every([[REFUSED], []]));
+});
+
 test('stored identifiers with a prefix are read, whole and with --around', async () => {
   const NS = 'https://example.com/vocab/', prefixes = { ext: NS };
   const named = x => [event(1, { type: 'TransformationEvent', inputEPCList: [x + 'steel'], outputEPCList: [x + 'pump'], transformationID: x + 'run' }),
