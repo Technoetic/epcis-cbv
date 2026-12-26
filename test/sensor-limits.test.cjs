@@ -158,6 +158,8 @@ test('limits hold for every component of a vector, a target for one', () => {
   // An alarm often names no component. It may be about this one.
   const alarm = more => run(eight(i => [{ type: 'Acceleration', component: 'x', value: 1, uom: 'MSK' }, ...(i === 4 ? [{ type: 'Acceleration', exception: 'ALARM_CONDITION', ...more }] : [])]), { ...max, component: 'x' });
   assert.deepEqual([verdict(alarm()), verdict(alarm({ component: 'y', value: 1, uom: 'MSK' }))], [['incomplete', 8, 1], ['within', 8, 0]]);
+  // A magnitude without a component is a series of its own.
+  assert.deepEqual([verdict(alarm({ component: 'y' })), verdict(alarm({ value: 1, uom: 'MSK' }))], [['within', 8, 0], ['within', 8, 0]]);
   // The message names the options that lead on, and no other.
   const refused = (doc, options, names) => assert.throws(() => run(doc, options), e => e.code === 'InvalidInput' && e.message.endsWith(' are for with ' + names), names);
   refused(shock(1), { ...FOCUS, target: 1 }, '--component');
@@ -194,6 +196,8 @@ test('a pause among the first samples is reported', () => {
   const points = [0, 10, 610, 620, 630, 640, 650, 660, 1260, 1270].map((t, i) => ({ t, value: good(i) }));
   assert.deepEqual([6, 7, 8, 9, 10].map(n => focusOnlineDetect(points.slice(0, n)).causalTimeGaps.map(x => [x.index, x.ratio])),
     [[[2, 60]], [[2, 60]], [[2, 60]], [[2, 60], [8, 60]], [[2, 60], [8, 60]]]);
+  // Samples of one moment say nothing about the usual pause.
+  assert.deepEqual(focusOnlineDetect([0, 0, 0, 0, 10, 20].map((t, i) => ({ t, value: good(i) }))).causalTimeGaps, []);
   // Found before the first block was complete, a pause may turn out to be usual. No promise then that it stays.
   const promise = (n, after, warmup) => run(series(n, after), { ...FOCUS, warmup, baselineFrom: [reference] }).prefixMonotonic;
   assert.deepEqual([promise(5, 2, 6), promise(5, undefined, 6), promise(6, 2, 6), promise(4, 2, 3)], [false, true, true, true]);
