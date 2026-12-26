@@ -9,6 +9,27 @@ const { modeName, enforce } = require('./cbv/review.cjs');
 
 const MAX_BYTES = 4 * 1024 * 1024;
 
+// A number is a double here. The standard defines the values of a sensor report
+// as doubles too, so there a number may be as large as a double, or have more
+// digits than it needs: many programs write 21.3 as 21.300000000000001.
+// Anywhere else it has to come out again digit for digit, and stay below 2^53.
+// The search for changes squares the values of a series: past 1e154 that is no
+// number any more, and it would find nothing. No measurement is that large.
+const DOUBLE = /(?:^|\.)sensorElementList\[\d+\]\.sensorReport\[\d+\]\.(?:value|minValue|maxValue|meanValue|sDev|percRank|percValue)$/;
+const LARGEST = 1e150;
+function kept(source, stack) {
+  const value = Number(source), written = decimalKey(source);
+  if (!Number.isFinite(value)) return false;
+  if (written === decimalKey(String(value)) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) return true;
+  if (!DOUBLE.test(placeOf(stack)) || Math.abs(value) > LARGEST) return false;
+  const digits = written.replace(/^-|e.*$/g, '').length;
+  return written === decimalKey(String(value)) || (digits <= 100 && written === decimalKey(value.toPrecision(digits)));
+}
+
+// The place of a value, as the other messages write it.
+const placeOf = stack => stack.map(({ key, index }) => (index !== undefined ? '[' + index + ']' : '.' + (/^[\w.:@-]{1,60}$/.test(key) ? key : '?'))).join('')
+  .replace(/^\.(?:epcisBody\.(?:queryResults\.resultsBody\.)?)?/, '') || 'JSON';
+
 // Native JSON.parse and PostgreSQL jsonb both keep the last duplicate key.
 // Reject ambiguity before parsing, including escaped spellings of a key.
 function parseJSON(bytes, limit = MAX_BYTES) {
@@ -16,36 +37,42 @@ function parseJSON(bytes, limit = MAX_BYTES) {
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { throw new ProfileError('JSON', 'invalid UTF-8'); }
-  const stack = [];
+  const stack = [], number = /-?\d[\d.eE+-]*/y;
+  let lost;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '[' || ch === '{') {
       check(stack.length < 48, 'JSON', 'too deeply nested');
-      stack.push(new Set());
+      stack.push(ch === '[' ? { index: 0 } : { keys: new Set() });
     } else if (ch === ']' || ch === '}') {
       stack.pop();
+    } else if (ch === ',') {
+      if (stack.at(-1)?.index !== undefined) stack.at(-1).index++;
+    } else if (lost === undefined && /[-\d]/.test(ch)) {
+      number.lastIndex = i;
+      const source = number.exec(text)?.[0];
+      if (source === undefined) continue;
+      if (!kept(source, stack)) lost = placeOf(stack);
+      i += source.length - 1;
     } else if (ch === '"') {
       const begin = i;
       while (++i < text.length && text[i] !== '"') if (text[i] === '\\') i++;
       let j = i + 1;
       while (j < text.length && /\s/.test(text[j])) j++;
-      if (text[j] === ':' && stack.length) {
+      if (text[j] === ':' && stack.at(-1)?.keys) {
         let k;
         try { k = JSON.parse(text.slice(begin, i + 1)); }
         catch { throw new ProfileError('JSON', 'invalid key'); }
-        check(!stack.at(-1).has(k), 'JSON', 'duplicate key' + (/^[\w.:@-]{1,60}$/.test(k) ? ' "' + k + '"' : '') +
+        check(!stack.at(-1).keys.has(k), 'JSON', 'duplicate key' + (/^[\w.:@-]{1,60}$/.test(k) ? ' "' + k + '"' : '') +
           '. JSON leaves open which of the two values counts, so this tool reads neither. Remove one of them', 'Unsupported');
-        stack.at(-1).add(k);
+        stack.at(-1).keys.add(k);
+        stack.at(-1).key = k;
       }
     }
   }
+  let content;
   try {
-    return JSON.parse(text, (key, value, ctx) => {
-      if (typeof value === 'number') {
-        check(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER, 'JSON', 'unsafe number');
-        // Reject decimal rounding before parsing can change an assertion.
-        if (ctx?.source) check(decimalKey(ctx.source) === decimalKey(String(value)), 'JSON', 'numeric precision loss');
-      }
+    content = JSON.parse(text, (key, value) => {
       for (const s of typeof value === 'string' ? [key, value] : [key]) {
         check(!s.includes('\0') && s.isWellFormed(), 'JSON', 'invalid Unicode or NUL');
       }
@@ -55,6 +82,9 @@ function parseJSON(bytes, limit = MAX_BYTES) {
     if (e instanceof ProfileError) throw e;
     throw new ProfileError('JSON', 'malformed input');
   }
+  // Rounding must not change what the author wrote.
+  check(lost === undefined, lost, 'a number with more digits than this tool can keep, or one above 9007199254740991 (1e150 for a sensor value). JSON allows it, but many programs round it. Write at most 15 digits, or write it as text in quotes where the field may be text', 'Unsupported');
+  return content;
 }
 
 function decimalKey(value) {
