@@ -106,13 +106,13 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7-review.json --ro
 | 기본 Full v0.3.0부터 v0.15.x까지 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_3_0.sql` |
 | Lite | DB 변경이 없습니다. 파일 검사·조회·추적과 실습은 플러그인에서 실행합니다. |
 
-**기존 DB는 이전 스크립트를 실행해야 이 버전의 조회를 쓸 수 있습니다.** 플러그인만 새로 설치하면 DB의 함수와 테이블은 옛 버전 그대로입니다. `mes.shipment_lots`와 `trace.cross_plant_links`가 없어 q01, q02, q09 같은 질의가 오류로 멈춥니다. 세 스크립트는 모두 v0.16.0 스키마로 직접 이전합니다. Superuser로 실행하세요. [무엇이 바뀌고 다른 역할로도 되는지](upgrade-0.2.md#schema-016) 먼저 읽으세요. 플러그인의 옛 이름을 쓰던 분은 [전환 안내](rename.md)도 확인합니다.
+**기존 DB는 이전 스크립트를 실행해야 이 버전의 조회를 쓸 수 있습니다.** 플러그인만 새로 설치하면 DB의 함수와 테이블은 옛 버전 그대로입니다. `mes.shipment_lots`와 `trace.cross_plant_links`가 없어 q01, q02, q09 같은 질의가 오류로 멈춥니다. 세 스크립트는 모두 v0.16.0 스키마로 직접 이전합니다. Superuser로 실행하세요. v0.1.0이 아니면 다른 역할로도 됩니다. [그 역할에 필요한 권한과 바뀌는 것](upgrade-0.2.md#schema-016)을 먼저 읽으세요. 플러그인의 옛 이름을 쓰던 분은 [전환 안내](rename.md)도 확인합니다.
 
 대상 서버가 수정된 스키마라면 역할·소유자·제약·정책을 먼저 비교합니다. 백업을 복구한 사본에서 기존 행, 매핑과 감사 이력을 확인하고 쓰기를 중단한 뒤 실행합니다. 실패 시 트랜잭션은 롤백됩니다. 커밋 후 원상 복구는 검증한 백업과 이전 애플리케이션으로 합니다. 스캐폴딩으로 기존 DB를 이전할 수는 없습니다.
 
 - 기존 `event_id`와 `node_id`, 원 사건 JSON, 정정과 매핑을 보존합니다. 과거 수신 시각을 알 수 없는 행의 `recorded_at`은 이전 작업에서 처음 노출된 시각이고 `migrated=true`입니다. 사전에 저장한 발생 시각은 바뀌지 않습니다.
 - [합성 시드](../kits/full/sql/07_demo_seed.sql)는 새로 만든 빈 실습 DB에만 따로 적용합니다. 기존 DB와 운영 데이터에 혼합하지 않습니다. 아래 예시의 공장은 10입니다.
-- Full과 Lite의 기존 설치 명령과 `check`, `scaffold`, `capacity`의 명령은 그대로입니다. v0.15.0부터 `check`는 다 확인하지 못하면 종료 코드 3으로 끝나고, `capacity`의 기본 행 크기가 바뀌었습니다. 기존 매핑용 `trace.capture_transformations`도 두 컨텍스트 URL을 받습니다.
+- Full과 Lite의 기존 설치 명령과 `check`, `scaffold`, `capacity`의 명령은 그대로입니다. v0.15.0부터 `check`는 다 확인하지 못하면 종료 코드 3으로 끝나고, `capacity`의 기본 행 크기가 바뀌었습니다. 기존 매핑용 `trace.capture_transformations`도 같은 GS1 컨텍스트 주소를 받습니다. 접두사를 직접 선언한 문서는 `trace.capture_epcis`로 저장하세요.
 
 <a id="postgres"></a>
 
@@ -187,7 +187,7 @@ COMMIT;
 
 | 인터페이스 | 쓰임 |
 |---|---|
-| `trace.capture_epcis(plant, doc, policy)` | 기본 `rollback`은 오류 시 문서 전체를 취소합니다. `proceed`는 독립 사건별로 처리하고 오류의 0부터 시작하는 위치를 돌려줍니다. 정정이 있는 문서는 `rollback`만 허용합니다. |
+| `trace.capture_epcis(plant, doc, policy)` | 기본 `rollback`은 오류 시 문서 전체를 취소합니다. `proceed`는 독립 사건별로 처리하고 오류마다 0부터 시작하는 위치(`index`)와 이유(`message`)를 돌려줍니다. `rollback`의 오류에는 `DETAIL`에 위치가 있습니다. 정정이 있는 문서는 `rollback`만 허용합니다. |
 | `trace.query_epcis(plant, filter, effective)` | 기본 `false`로 원본과 오류 선언을 각각 반환합니다. 결과는 `EPCISQueryDocument`의 `epcisBody.queryResults.resultsBody.eventList`에 있습니다. |
 | `trace.export_epcis(plant, effective)` | 새 `EPCISDocument`에 `epcisBody.eventList`를 담습니다. 기본은 전체 이력입니다. 다른 저장소로 옮길 때는 1,000건 이하로 분할하고 선언·대체 관계를 유지합니다. |
 | `trace.epcis_history` · `trace.epcis_effective` | 공장별 전체 이력과 현재 유효한 주장입니다. 수신 시각은 DB가 부여합니다. |
@@ -252,7 +252,7 @@ console.log(job.counts, count);
 |---|---|
 | `OPTIONS /capture`, `OPTIONS /events` | 지원 버전, 수집 크기와 정책을 확인합니다. |
 | `POST /events` | 최상위 `@context`와 ID가 있는 단일 사건을 받아 성공 시 201과 `Location`을 반환합니다. |
-| `POST /capture` → `GET /capture/{captureID}` | 문서 접수는 202입니다. `running=false`가 될 때까지 확인하고 `success`, `counts`, `errors`를 읽습니다. 헤더 `GS1-Capture-Error-Behaviour`로 `rollback` 또는 `proceed`를 지정합니다. |
+| `POST /capture` → `GET /capture/{captureID}` | 문서 접수는 202입니다. `running=false`가 될 때까지 확인하고 `success`, `counts`, `errors`를 읽습니다. 이유와 할 일은 `errors[].detail`에 있습니다. 헤더 `GS1-Capture-Error-Behaviour`로 `rollback` 또는 `proceed`를 지정합니다. |
 | `GET /events`, `GET /events/{eventID}` | 전체 이력에서 조회합니다. URI를 경로에 넣을 때는 `encodeURIComponent`로 한 번 인코딩합니다. |
 | `POST /queries` | `{"name":"R7-transform","query":{...}}` 형태입니다. `query`에 [실습 조건](../kits/full/examples/epcis/r7-query.json)을 넣습니다. |
 | `GET /queries`, `GET /queries/{name}`, `GET /queries/{name}/events`, `DELETE /queries/{name}` | 등록 목록·조건 확인, 실행과 삭제입니다. 삭제해도 사건은 보존됩니다. |
@@ -275,14 +275,14 @@ console.log(job.counts, count);
 | `TransactionEvent` | 비어 있지 않은 거래 목록이 필요합니다. 지정한 부모도 거래 대상에 포함합니다. 대상 목록을 모두 비우고 부모도 생략한 `DELETE`는 전체 연결을 해제합니다. |
 | `TransformationEvent` | `action`을 쓰지 않습니다. 입력과 출력이 있어야 합니다. 같은 `transformationID`로 나눠 기록할 때는 한쪽만 있는 사건도 처리합니다. 산출·출하 뒤에 투입이 기록되면 가능한 기여 관계를 표시하고 검토를 요청합니다. 이곳에 있던 제품이나 돌아온 제품이 대상 원료와 함께 다시 공정에 들어가 그대로 나오면(수리·재작업) 그 공정부터 대상으로 봅니다. 그 전의 출하와 그 전에 만든 제품은 넣지 않고 `EARLIER_THAN_REWORK`로 알립니다. 제품이 이미 나갔거나 다 쓰였는데 돌아온 기록이 없으면 공정을 늦게 적은 것으로 보고 처음부터 대상으로 셉니다(`LATE_TRANSFORMATION_INPUT`). 거래처가 자기 장소에서 받은 기록은 돌아온 기록이 아닙니다. |
 
-- `eventTime`은 명시적 시차와 최대 마이크로초 단위(소수점 아래 6자리)로 받습니다. 표준은 더 긴 자리도 허용하지만 이 버전은 읽지 못하므로, 문서가 틀렸다고 하지 않고 `Unsupported`와 필드 이름을 알립니다. `eventTimeZoneOffset`은 현장의 숫자 시차입니다. 센서 시각이 사건 시각보다 늦으면 `SENSOR_TIME_AFTER_EVENT`로 검토를 요청하고, 발신 검사(`--cbv compliant`)에서는 오류입니다. 센서 구간의 시작은 끝보다 앞서야 합니다. 오류 선언의 시각은 사건 시각보다 이를 수 있습니다. 틀린 시각을 바로잡는 선언이 그렇습니다. 이때는 `DECLARATION_BEFORE_EVENT_TIME`으로 알립니다. (NACH)
+- `eventTime`에는 시차를 적습니다. 소수점 아래 자릿수는 제한이 없습니다. 비교와 계산은 마이크로초(6자리)까지 하고 그 아래는 버리므로, 마이크로초까지 같은 두 시각은 같은 시각으로 봅니다. `eventTimeZoneOffset`은 현장의 숫자 시차입니다. 센서 시각이 사건 시각보다 늦으면 `SENSOR_TIME_AFTER_EVENT`로 검토를 요청하고, 발신 검사(`--cbv compliant`)에서는 오류입니다. 센서 구간의 시작은 끝보다 앞서야 합니다. 오류 선언의 시각은 사건 시각보다 이를 수 있습니다. 틀린 시각을 바로잡는 선언이 그렇습니다. 이때는 `DECLARATION_BEFORE_EVENT_TIME`으로 알립니다. (NACH)
 - 확장 필드는 접두사를 선언하고 씁니다. 객체와 목록도 담을 수 있고, 깊이 20단계와 사건마다 값 20,000개까지 읽습니다. `cbvmda:lotNumber`와 `gs1:hasBatchLotNumber`처럼 GS1 접두사가 붙은 필드는 선언 없이 읽습니다.
-- 수량만 있으면 양의 정수 개수, 단위가 있으면 양의 수입니다. 수량과 단위가 모두 빠지면 미상입니다. `childQuantityList`를 개별 시리얼로 환산하지 않습니다. 로트 수량은 단위별로 더해 `lots`에 보여 줍니다. 한 목록에 같은 로트가 두 줄이면 단위가 같은 줄끼리 더합니다. 데이터베이스는 로트마다 한 줄만 저장하므로 `epcis capture`와 `POST /capture`는 이런 사건을 `Unsupported`로 거절합니다. 수량을 한 줄로 더해 보내세요. 클래스 수량에 대한 잔량 원장이 필요하면 별도의 단위·감모 규칙을 확정합니다.
+- 수량만 있으면 양의 정수 개수, 단위가 있으면 양의 수입니다. 수량과 단위가 모두 빠지면 미상입니다. `childQuantityList`를 개별 시리얼로 환산하지 않습니다. 로트 수량은 단위별로 더해 `lots`에 보여 줍니다. 한 목록에 같은 로트가 두 줄이면 단위가 같은 줄끼리 더합니다. 데이터베이스에는 두 줄 그대로 저장합니다. 클래스 수량에 대한 잔량 원장이 필요하면 별도의 단위·감모 규칙을 확정합니다.
 - `persistentDisposition`의 `set`과 `unset`은 품질 상태를 갱신합니다. 이동 사실만으로 부적합을 해제하지 않습니다. 포장 관계는 추가 시각 포함·삭제 시각 제외로 계산합니다. 같은 시각에는 포장, 해체, 스캔 순서로 평가합니다. 이는 실습의 운영 규칙입니다. 분 단위 시계를 위한 예외가 셋 있습니다. 자식 목록 없는 `DELETE`는 그 시각 전부터 있던 것만 비우고, 같은 시각에 넣은 것은 남깁니다. 도착 스캔은 그 시각까지 들어 있던 것을 셉니다. 이미 채워진 용기를 같은 시각에 쓰고 다시 채웠다면 먼저 쓴 것으로 봅니다. 순서에 따라 답이 달라지면 `ORDER_AT_SAME_TIME_UNKNOWN`으로 검토를 요청합니다.
 - `void_shipping`(출하 취소)은 원료로 조회 범위를 좁히기 전의 **전체 출하 이력**을 확인합니다. 앞선 출하 한 건에서 스캔한 물건의 전부 또는 일부를 취소하면 그만큼만 뺍니다. 취소 근거는 `voided`에 남습니다. 어느 출하를 취소하는지 확실하지 않으면 출하를 그대로 두고 `REVIEW_VOID_SHIPPING`을 표시합니다. 한 출하를 두 번 적고(`shipping`과 `departing`, 수량과 그 수량이 든 용기, 출하 명세와 도크 스캔) 하나만 취소했을 때도 표시합니다. 이때는 취소한 기록만 빼고 나머지는 남겨 둡니다.
 - `@context`에는 GS1이 공개한 EPCIS 2.0 컨텍스트 주소를 씁니다. 판본을 고정한 주소([2.0.1](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld), 2.0.0), [표준 주소](https://ref.gs1.org/standards/epcis/epcis-context.jsonld), GS1의 GitHub 주소를 모두 받습니다. 그 뒤에 자기 접두사를 선언합니다. 이름은 자유롭고 주소는 `http`, `https`, `urn` 가운데 하나입니다. [센서 예제](../kits/full/examples/epcis/cold-chain.json)를 참고하세요.
-- 다른 컨텍스트 주소가 있으면 내려받지 않고 `CONTEXT_NOT_READ`로 알립니다. 그 주소가 뜻을 정한 이름은 이 도구가 모르므로, 필요한 접두사는 문서에 직접 선언하세요. `@vocab`이나 표준 이름의 뜻을 바꾸는 선언은 `Unsupported`로 거절합니다.
-- 데이터베이스 수집(`epcis capture`, `POST /capture`)도 같은 컨텍스트, 접두사, 확장 필드를 받습니다. (NACH) 컨텍스트와 접두사 선언만 하나로 정리해 보내고, 사건은 작성자가 쓴 그대로 저장합니다. (NACH) 한 공장에서 같은 접두사를 두 주소로 쓸 수는 없습니다. `eventID`가 없는 사건은 `Unsupported`로 거절하고 무엇을 적어야 하는지 알립니다.
+- 다른 컨텍스트 주소가 있으면 내려받지 않고 `CONTEXT_NOT_READ`로 알립니다. 문서에 선언하지 않은 접두사의 필드가 있으면 그 주소가 정한 것일 수 있으므로 읽습니다. `validate`는 이런 접두사를 `UNDECLARED_PREFIX`로 알립니다. 뜻은 모르므로 필요한 접두사는 문서에 직접 선언하세요. 다른 주소가 없는데 접두사를 선언하지 않았으면 오류입니다. `@vocab`이나 표준 이름의 뜻을 바꾸는 선언은 `Unsupported`로 거절합니다.
+- 데이터베이스 수집(`epcis capture`, `POST /capture`)도 같은 GS1 컨텍스트, 접두사, 확장 필드를 받습니다. 컨텍스트와 접두사 선언만 하나로 정리해 보내고, 사건은 작성자가 쓴 그대로 저장합니다. 한 공장에서 같은 접두사를 두 주소로 쓸 수는 없습니다. 다른 컨텍스트 주소가 있는 문서와 `eventID`가 없는 사건은 `Unsupported`로 거절하고 무엇을 고쳐야 하는지 알립니다.
 - 파일·HTTP 입력은 한 건에 4 MiB, 수집 문서는 최대 1,000사건입니다. 파일은 16개까지 함께 읽습니다. CLI는 중복 JSON 키, 읽으면 자릿수를 잃는 숫자, 잘못된 UTF-8을 거부합니다. 센서의 측정값은 `21.300000000000001`처럼 길게 적힌 것도 읽습니다. (NACH) SQL에 JSONB를 직접 넘기면 이미 변환된 값을 받으므로 원본에서 먼저 검사합니다.
 - GS1 번호는 종류마다 길이, 글자, 검증 숫자를 확인합니다. AI 00·01·414·417이 틀리면 `validate`가 오류로 거절합니다. 그 밖의 종류가 틀리면 글자 그대로 비교하고 `UNREADABLE_IDENTIFIER`로 검토를 요청하며, `cbv validate`에서는 오류(`IdentifierSyntax`)입니다. 발급 주체나 소유권은 검증하지 않습니다. 선언한 접두사로 줄여 쓴 식별자(`ext:dock1`)는 전체 주소로 읽습니다. (NACH) 리콜 계산은 [16개 스킴](#dl)의 URN과 회사 도메인 주소를 `https://id.gs1.org` 주소로 연결하고 `aliases`에 표시합니다. 회사 주소에 GS1 번호처럼 보이는 숫자가 여럿이면 끝에서부터 찾아 처음으로 형식이 맞는 식별자를 씁니다. `https://example.com/room/401/A1`처럼 회사 코드가 없는 주소는 GS1 식별자로 읽지 않고 그대로 둡니다. 옛 짧은 이름(`/gtin/…/lot/…/ser/…`)은 번호(`/01/…/10/…/21/…`)와 같게 읽습니다.
 - GS1 번호 뒤에 다른 숫자 쌍이 붙은 주소는 그 쌍이 무엇인지에 따라 다르게 읽습니다. 날짜(`/17/271231`), 중량·치수(`/3103/000195`), 제품 변형(`/22/2A`)은 빼고 읽습니다. 그 밖의 GS1 번호(AI)는 일련번호가 함께 있을 때만 빼고 읽습니다. `/01/<GTIN>/2026/1`처럼 GS1 번호가 아닌 숫자가 붙으면 주소 전체를 그 물건의 이름으로 씁니다. 그래서 `/2026/1`과 `/2026/2`는 서로 다른 물건입니다. 해시는 이런 주소를 이유와 함께 거절합니다.
@@ -297,7 +297,7 @@ console.log(job.counts, count);
 |---|---|
 | `eventType`, `EQ_action`, `EQ_eventID`, `EQ_bizStep`, `EQ_disposition` | 기준 이력에서 `EQ_bizStep=["shipping"]`은 6번 사건 하나입니다. |
 | `GE_eventTime`, `LT_eventTime`, `GE_recordTime`, `LT_recordTime` | 시작 포함·끝 제외입니다. 파일에는 `recordTime`이 없을 수 있습니다. |
-| `MATCH_epc`, `MATCH_parentID`, `MATCH_inputEPC`, `MATCH_outputEPC`, `MATCH_anyEPC` | P를 `MATCH_epc`로 찾으면 2·6·7번입니다. `MATCH_anyEPC`에는 3·4·8번의 부모도 포함됩니다. URI는 원문과 정확히 비교합니다. |
+| `MATCH_epc`, `MATCH_parentID`, `MATCH_inputEPC`, `MATCH_outputEPC`, `MATCH_anyEPC` | P를 `MATCH_epc`로 찾으면 2·6·7번입니다. `MATCH_anyEPC`에는 3·4·8번의 부모도 포함됩니다. 식별자는 전체 주소로 정확히 비교합니다. 업무 단계, 상태와 오류 이유는 `shipping`, `cbv:BizStep-shipping`, 웹 주소 가운데 어느 표기로도 찾습니다. |
 | `MATCH_epcClass`, `MATCH_inputEPCClass`, `MATCH_outputEPCClass`, `MATCH_anyEPCClass` | R7은 변환 입력에 있으므로 `MATCH_epcClass`에는 없고 `MATCH_anyEPCClass`에 한 번 나타납니다. |
 | `EQ_readPoint`, `EQ_bizLocation`, `EQ_transformationID`, `EXISTS_sensorElementList` | 판독 지점과 업무 위치를 구분합니다. `EXISTS`는 정수 플래그의 존재로 동작합니다. |
 | `EXISTS_errorDeclaration`, `EQ_errorReason`, `EQ_correctiveEventID` | 선언이 있는 사건에 적용합니다. 원본과 대체 사건 전체를 보려면 필터를 넓힙니다. |
@@ -317,7 +317,7 @@ ni:///sha-256;a33fa24f9f5ede15322e6434ede5f851689c1c7522dfc536f6d84656bbdfe009?v
 
 **`match`는 글자까지 같다는 뜻이 아닙니다.** 표준은 숫자로 읽히는 글을 숫자로 바꿔 계산합니다. 그래서 로트 번호 `0100`, `+100`, `100.0`, `100`은 해시가 모두 같고, 누가 `0100`을 `100`으로 고쳐도 `match`입니다. 이렇게 바뀐 글이 있으면 그 위치를 `respelled`에 적습니다. 원래 `100`이라고 적힌 값에는 표시가 없습니다. 로트 번호를 구분해야 하면 `L0100`처럼 글자를 넣거나 서명된 봉투로 원본을 확인하세요. `hexBinaryValue`도 같아서 `0012`와 `12`의 해시가 같습니다.
 
-오류 선언에는 원 사건 ID를 사용합니다. [공개 참조 구현](https://github.com/RalphTro/epcis-event-hash-generator)의 예제와 만들어 낸 사건으로 [비교](../test/vectors/README.md)했습니다. 계산 방법이 정해지지 않은 필드가 있으면 추측하지 않고 어느 필드인지, 대신 어떻게 적으면 되는지 알리며 멈춥니다. 글의 처음이나 끝에 보이지 않는 문자(U+FEFF, U+0085, U+001C~U+001F)가 있을 때, 주소가 빗금으로 끝날 때, `hexBinaryValue`가 `12e4`처럼 지수로 읽힐 때도 멈춥니다. XML 문서는 [참조 해시 계산기](https://github.com/RalphTro/epcis-event-hash-generator)를 쓰세요.
+오류 선언에는 원 사건 ID를 사용합니다. [공개 참조 구현](https://github.com/RalphTro/epcis-event-hash-generator)의 예제와 만들어 낸 사건으로 [비교](../test/vectors/README.md)했습니다. 계산 방법이 정해지지 않은 필드가 있으면 추측하지 않고 어느 필드인지, 대신 어떻게 적으면 되는지 알리며 멈춥니다. 선언하지 않은 접두사의 필드가 그렇습니다. `@context`가 GS1의 GitHub 주소(`https://gs1.github.io/…`)뿐인 문서에 접두사 없이 적은 측정 종류나 경보 이름도 그렇습니다. 그 초안은 이 이름에 다른 주소를 주기 때문입니다. `https://ref.gs1.org/standards/epcis/epcis-context.jsonld`를 적으면 계산합니다. 사건 ID가 정식 컨텍스트로 계산한 해시와 같으면 초안 주소여도 `match`입니다. 글의 처음이나 끝에 보이지 않는 문자(U+FEFF, U+0085, U+001C~U+001F)가 있을 때, 주소가 빗금으로 끝날 때, `hexBinaryValue`가 `12e4`처럼 지수로 읽힐 때도 멈춥니다. XML 문서는 [참조 해시 계산기](https://github.com/RalphTro/epcis-event-hash-generator)를 쓰세요.
 
 <a id="v060"></a>
 ### 식별자 변환, 시점 재구성, 봉투, 선택 기능
