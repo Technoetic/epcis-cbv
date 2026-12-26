@@ -342,7 +342,7 @@ test('goods that arrived can go on from that place, unless a later scan shows wh
   assert.deepEqual([onward(60, at(2)), onward(60, at(1)), onward(100, at(2))], [['NO_KNOWN_CONTENTS'], [], []]);
 });
 
-test('a lot on two lines of one list is one amount, and the database asks for one line', async () => {
+test('a lot on two lines of one list is one amount, and the database gets both lines', async () => {
   const bags = make('1', [amount(RAW, 25.1, 'KGM'), amount(RAW, 30.2, 'KGM')], [amount(LOT, 40), amount(LOT, 60)]);
   const events = [bags, pack('2', CRATE, [amount(LOT, 10), amount(LOT, 20)]), scan('3', 'shipping', [CRATE]), scan('4', 'shipping', [amount(LOT, 30), amount(LOT, 40)])];
   const out = run(events), row = out.lots.find(l => l.id === LOT);
@@ -359,8 +359,6 @@ test('a lot on two lines of one list is one amount, and the database asks for on
   assert.throws(() => run([make('1', [some(RAW)], [unit(1), unit(1)])]), /duplicate list member/);
 
   const sent = [], store = { async capture(d) { sent.push(...d.epcisBody.eventList); return { inserted: 1, replayed: 0, declared: 0, rejected: 0, errors: [] }; } };
-  await assert.rejects(capture(store, doc([bags])), e => e.code === 'Unsupported' && e.path === 'eventList[0].inputQuantityList' && /Add the amounts up/.test(e.message));
-  assert.deepEqual(sent, []);
-  const plain = make('2', [some(RAW)], [unit(1)]), stats = await capture(store, doc([bags, plain]), 'proceed');
-  assert.deepEqual([sent.map(e => e.eventID), stats.errors.map(e => [e.index, e.code])], [[plain.eventID], [[0, 'Unsupported']]]);
+  await capture(store, doc([bags]));
+  assert.deepEqual(sent, [bags]);
 });

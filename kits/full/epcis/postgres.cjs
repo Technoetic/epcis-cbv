@@ -4,13 +4,32 @@
 // credentials or payload on argv. The plant is fixed for the entire adapter.
 const { execFile } = require('node:child_process');
 const path = require('node:path');
-const { PINNED, check, instant, ProfileError } = require('./profile.cjs');
+const { PINNED, TERMS, check, instant, term, ProfileError } = require('./profile.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { parseJSON } = require('./input.cjs');
 const { findProgram } = require('./program-path.cjs');
 
 const EVENT_LIMIT = 10000; // trace.query_epcis refuses more
 const MAX_OUTPUT = 16 * 1024 * 1024;
+// Every refusal of the functions in sql/03_epcis.sql and sql/03_epcis_capture.sql
+// and what to do about it, word for word. Any other message of the database can
+// repeat data of a document and is not passed on.
+const REFUSALS = {
+  'Capture original before declaration or in the same document': 'The event that this declaration withdraws is not stored. Capture it first, without errorDeclaration, or put it into this document',
+  'Missing corrective event': 'An event in correctiveEventIDs is not stored. Capture the replacement first, or put it into this document',
+  'EPCIS eventID reused with different body or namespace': 'The stored event with this eventID has other content or another spelling. Send it exactly as it was captured, or give a new event its own eventID. To correct a stored event, withdraw it with an errorDeclaration',
+  'Cannot replace an error declaration': 'This event is already withdrawn by another declaration, and that one stays. If the replacement was wrong too, withdraw the replacement with a declaration of its own',
+  'Cyclic corrective events': 'The replacement was itself replaced by this event. Name a new event as the replacement',
+  'Extension namespace collision': 'A prefix of this document has another address in this plant, or a field another type. Compare @context with the one in the answer of a query, and use another prefix in this document',
+  'EPCIS envelope names a context address that is not read': 'Declare the prefixes in the document itself, such as { "ext": "https://example.com/vocab/" }, and leave the other address out',
+  'EPCIS envelope without the GS1 context of EPCIS 2.0': 'Add https://ref.gs1.org/standards/epcis/epcis-context.jsonld to @context',
+  'Unsupported namespace dictionary': 'Give each prefix one http, https or urn address, and do not redefine names of the EPCIS context',
+  'Unsupported event field or undeclared extension': 'Name own fields prefix:name and declare the prefix in @context, such as { "ext": "https://example.com/vocab/" }',
+  'Expected a supported EPCIS 2.0 envelope, policy and 1..1000 events': 'Send an EPCISDocument with schemaVersion 2.0 and 1 to 1000 events in epcisBody.eventList',
+  'Correction sets require rollback policy': 'Capture error declarations and their replacements as a whole',
+};
+const OUTDATED = 'The capture functions of this database are older than this version and refuse documents that it reads. ' +
+  'Run kits/full/migrations/from_0_3_0.sql as installation administrator, then capture the document again';
 const NARROW = 'Choose a shorter event time window (--ge-event-time and --lt-event-time, or GE_eventTime and LT_eventTime in a query)';
 
 function parseDatabase(value) {
@@ -18,6 +37,19 @@ function parseDatabase(value) {
     /^postgres(?:ql)?:\/\/([a-zA-Z_][a-zA-Z_0-9-]{0,62})@(127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})\/([a-zA-Z_][a-zA-Z_0-9-]{0,62})$/.exec(value);
   check(m && Number(m[3]) < 65536, 'db', 'use postgresql://user@127.0.0.1:port/database without credentials or parameters');
   return { user: m[1], host: m[2] === '[::1]' ? '::1' : m[2], port: m[3], db: m[4] };
+}
+
+// The state 22... without a known message is a check that the reader does not have.
+const UNKNOWN = 'A check of the database refuses what this tool reads. The log of the PostgreSQL server has the reason';
+const reasonOf = (state, message) => (Object.hasOwn(REFUSALS, message ?? '') ? message + '. ' + REFUSALS[message] : /^22/.test(state) ? UNKNOWN : '');
+
+// The first line of what psql prints is "ERROR:  23505: message", in the language
+// of the server. The state is always there, the message only if it is ours.
+function refusal(text) {
+  const [, state, message] = /(?:^|: )[^\s:]+:[ \t]+(?!0[01])([0-9A-Z]{5})(?:: ([^\r\n]*))?\r?$/m.exec(text) || [];
+  if (!/^(?:22...|23503|23505|42501|54000|57014)$/.test(state)) return {};
+  const at = /^[^:\n]+:[ \t]+(eventList\[\d{1,4}\])\r?$/m.exec(text)?.[1], said = reasonOf(state, message);
+  return { state, said: (at && said ? at + ': ' : '') + said };
 }
 
 function jsonValue(value) {
@@ -32,7 +64,7 @@ function within({ ge, lt } = {}) {
 }
 
 // `transport` replaces the psql process in tests: it takes the script and
-// returns its output, or throws an error with the sqlstate as its message.
+// returns its output, or throws an error with what psql prints as its message.
 function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transport = null }) {
   const conn = parseDatabase(db);
   const plantID = Number(plant);
@@ -44,7 +76,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
   const psql = process.platform === 'win32' ? 'psql.exe' : 'psql';
   // Found when it is needed, so that a wrong plant or role is reported first.
   const program = () => (pgBin ? path.resolve(pgBin, psql) : findProgram('psql', { option: 'pg-bin' }));
-  const args = ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate',
+  const args = ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose',
     '-h', conn.host, '-p', conn.port, '-U', conn.user, '-d', conn.db];
 
   function execute(sql, write = false) {
@@ -68,12 +100,19 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
       if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
         throw new ProfileError('postgres', 'the answer is larger than ' + MAX_OUTPUT / 1024 / 1024 + ' MiB. ' + NARROW, 'TooLarge');
       }
-      const state = /\b(22[A-Z0-9]{3}|23503|23505|42501|54000|57014)\b/.exec(err.message)?.[1];
+      const { state, said } = refusal(err.message);
       const code = state === '23505' ? 'Conflict' : state === '54000' ? 'TooLarge' :
         !state || state === '42501' || state === '57014' ? 'Unavailable' : 'InvalidInput';
-      throw new ProfileError('postgres', state === '57014' ? 'statement stopped after its time limit (57014)' :
-        state ? 'statement rejected (' + state + ')' : 'database unavailable', code);
+      throw Object.assign(new ProfileError('postgres', state === '57014' ? 'statement stopped after its time limit (57014)' :
+        state ? 'statement rejected (' + state + ')' + (said ? '. ' + said : '') : 'database unavailable', code), { state, said });
     });
+  }
+
+  // Functions of an older kit know fewer spellings than the reader, which has
+  // checked the document before.
+  async function outdated(error) {
+    const old = /^22/.test(error.state) && !error.said.includes('Cyclic') && await execute("SELECT to_jsonb(to_regprocedure('trace.epcis_prefixes(jsonb)') IS NULL)", true).catch(() => false);
+    return old ? new ProfileError('postgres', 'statement rejected (' + error.state + '). ' + OUTDATED, 'Unavailable') : error;
   }
 
   function psqlOutput(script) {
@@ -129,14 +168,24 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
     },
     async capture(doc, policy = 'rollback') {
       check(['rollback', 'proceed'].includes(policy), 'policy', 'expected rollback or proceed');
-      return execute("SELECT row_to_json(r) FROM trace.capture_epcis(" + plantID + ',' + jsonValue(doc) + ",'" + policy + "') r", true);
+      const stats = await execute("SELECT row_to_json(r) FROM trace.capture_epcis(" + plantID + ',' + jsonValue(doc) + ",'" + policy + "') r", true)
+        .catch(async e => { throw await outdated(e); });
+      return { ...stats, errors: stats.errors.map(({ message, ...e }) => {
+        // Only the functions of an older kit send no message.
+        const reason = message === undefined && /^22/.test(e.sqlstate) ? OUTDATED : reasonOf(e.sqlstate, message);
+        return reason ? { ...e, reason } : e;
+      }) };
     },
     async query(filter, effective = false) {
-      const select = compile(filter);
+      compile(filter); // refuses what the same query over a file refuses
       // Let PostgreSQL narrow large histories first. Remaining predicates
       // and ordering use the same implementation as local file queries.
-      const core = Object.fromEntries(Object.entries(filter).filter(([k]) =>
-        !/^(order|eventCountLimit|maxEventCount|EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k)));
+      const here = ([k]) => /^(order|eventCountLimit|maxEventCount|EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k);
+      const parts = Object.entries(filter), core = Object.fromEntries(parts.filter(x => !here(x)));
+      // Kits before 0.16 compare a term with cbv: as plain text, so ask for both.
+      for (const [k, kind] of Object.entries({ EQ_bizStep: 'BizStep', EQ_disposition: 'Disp', EQ_errorReason: 'ER' })) {
+        if (Object.hasOwn(core, k)) core[k] = core[k].flatMap(v => { const t = term(kind, v); return TERMS[kind].includes(t) ? [t, 'cbv:' + kind + '-' + t] : [v]; });
+      }
       const doc = await execute('SELECT trace.query_epcis(' + plantID + ',' + jsonValue(core) + ',' + (effective ? 'true' : 'false') + ')')
         .catch(async e => {
           if (e.code !== 'TooLarge' || !e.reason.includes('54000')) throw e;
@@ -148,7 +197,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
             ' events and one read returns at most ' + EVENT_LIMIT + '. ' + NARROW, 'TooLarge');
         });
       const body = doc.epcisBody.queryResults.resultsBody;
-      body.eventList = select(body.eventList);
+      body.eventList = compile(Object.fromEntries(parts.filter(here)), doc['@context'][1])(body.eventList);
       return doc;
     },
   };
@@ -163,4 +212,4 @@ function eventWindow(ge, lt) {
   return window;
 }
 
-module.exports = { database, parseDatabase, eventWindow, EVENT_LIMIT };
+module.exports = { database, parseDatabase, eventWindow, EVENT_LIMIT, REFUSALS };

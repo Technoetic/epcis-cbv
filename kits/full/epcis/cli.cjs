@@ -231,14 +231,14 @@ async function run(argv) {
         !/^(order|eventCountLimit|maxEventCount)/.test(k)));
       const rawDoc = await db.query(base, opts.effective);
       const matched = rawDoc.epcisBody.queryResults.resultsBody.eventList;
-      const resultEvents = compile(where)(matched);
+      const resultEvents = compile(Object.fromEntries(Object.entries(where).filter(([k]) => !(k in base))))(matched);
       const doc = { ...rawDoc, epcisBody: { queryResults: { queryName: rawDoc.epcisBody.queryResults.queryName,
         resultsBody: { eventList: resultEvents } } } };
       const alerts = await answerAlerts(db, doc);
       const ignoredBySql = Object.keys(base).filter(k =>
         /^(EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k));
       doc.disclosure = disclosureForLocalQuery(where, matched, resultEvents, {
-        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql, warnings: asWarnings(alerts),
+        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql, matched: matched.length, warnings: asWarnings(alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       });
