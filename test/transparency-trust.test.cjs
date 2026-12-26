@@ -136,3 +136,13 @@ test('a proof holds at most 64 hashes', () => {
   const proof = { ...transparencyConsistencyProof(plain, 2), consistencyPath: long };
   assert.equal(verifyTransparencyConsistency(2, proof.oldRoot, 3, proof.newRoot, proof).errors[0].code, 'INVALID_CONSISTENCY_PATH');
 });
+
+test('a log that could not be read again is not made', () => {
+  const nested = levels => { let x = { v: 1 }; while (--levels) x = { n: x }; return x; };
+  const { parseJSON } = require('../kits/full/epcis/input.cjs');
+  const deep = createTransparencyLog([nested(45)], { timestamp: TIME });
+  assert.deepEqual(parseJSON(Buffer.from(JSON.stringify(deep, null, 2))), JSON.parse(JSON.stringify(deep)));
+  assert.throws(() => createTransparencyLog([nested(46)], { timestamp: TIME }), { code: 'InvalidInput', message: /nested more than 45 levels/ });
+  // Many entries on one level are no depth.
+  assert.equal(createTransparencyLog([{ list: Array(200000).fill(0) }], { timestamp: TIME }).entries.length, 1);
+});

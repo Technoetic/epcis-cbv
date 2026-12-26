@@ -8,7 +8,7 @@
 // which serials belong to a lot. Each used to decide this alone, and they
 // disagreed. They read it here instead.
 const { instant, term } = require('./profile.cjs');
-const { describe, flaw, keyOf } = require('./identity.cjs');
+const { describe, flaw, keyOf, namesMany } = require('./identity.cjs');
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -42,15 +42,17 @@ const FIELDS = { epc: ['epcList', 'quantityList'], child: ['childEPCs', 'childQu
 
 function things(ev, role) {
   const [serials, quantities] = FIELDS[role];
-  const seen = new Set(), out = [];
+  const seen = new Set(), out = [], many = [], amounts = ev[quantities] || [];
   for (const id of ev[serials] || []) {
     const key = keyOf(id);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ key, id, serial: true, quantity: 1, uom: null });
+    // A lot among single units is a slip of the writer. How much was meant is not known.
+    if (!namesMany(id)) out.push({ key, id, serial: true, quantity: 1, uom: null });
+    else if (!amounts.some(q => keyOf(q.epcClass) === key)) many.push({ epcClass: id });
   }
   const lines = new Map();
-  for (const q of ev[quantities] || []) {
+  for (const q of [...many, ...amounts]) {
     const x = { key: keyOf(q.epcClass), id: q.epcClass, serial: false,
       quantity: typeof q.quantity === 'number' ? q.quantity : null, uom: q.uom ?? null };
     const line = x.key + ' ' + x.uom + (x.quantity === null ? ' unknown' : ''), same = lines.get(line);

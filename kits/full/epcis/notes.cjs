@@ -53,6 +53,7 @@ const GOODS = {
   // own where they occur, so the address alone is a normal fact.
   CONTEXT_NOT_READ: () => 'notice',
   IDENTIFIER_PREFIX_NOT_READ: (near, path) => near !== undefined && !/\.(?:sensorElementList|certificationInfo)\b/.test(path) && 'alert',
+  LOT_IN_LIST_OF_UNITS: near => near && 'alert',
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named,
 };
 
