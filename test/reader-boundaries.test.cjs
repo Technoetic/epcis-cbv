@@ -104,6 +104,8 @@ judged('a master data name of the CBV is one of its list, and one of a place doe
   ['one that is not there', ...lost, own({ ilmd: { 'cbvmda:lotNo': 'R7' } })],
   ['another letter case', ...lost, own({ ilmd: { 'cbvmda:LotNumber': 'R7' } })],
   ...['', ':', '#'].flatMap(sign => [['a full name with "' + sign + '"', ...fine, own({ ilmd: { [MDA + sign + 'lotNumber']: 'R7' } })], ['a wrong one', ...lost, own({ ilmd: { [MDA + sign + 'lotNo']: 'R7' } })]]),
+  ...['urn:epcglobal:cbv:lotNumber', 'urn:epcglobal:cbv:mdx:lotNumber', 'urn:epc:lotNumber', 'urn:epc:mda:lotNumber', 'urn:epcglobal:cbv:city', 'URN:EPCGLOBAL:CBV:lotNumber'].map(x => ['no name of the CBV: ' + x, ...lost, own({ ilmd: { [x]: 'R7' } })]),
+  ...['urn:example:epcglobal:cbv:lotNumber', 'urn:epcx:lotNumber'].map(x => ['a name that only looks like one: ' + x, ...fine, own({ ilmd: { [x]: 'R7' } })]),
   ['a prefix for the names with #', ...fine, own({ ilmd: { 'mda:lotNumber': 'R7' } }, HASH)],
   ['the same with a wrong name', ...lost, own({ ilmd: { 'mda:lotNo': 'R7' } }, HASH)],
   ['a part of a name of the list', ...fine, own({ ilmd: { 'cbvmda:grossWeight': { 'cbvmda:measurement': 4, 'cbvmda:measurementUnitCode': 'KGM' } } })],

@@ -81,9 +81,10 @@ const PLACE_ATTRIBUTES = new Set(('site sst ssa ssd name streetAddressOne street
   'countryCode latitude longitude geoLocation geoFence additionalPartyIdentification').split(' '));
 
 // A name in an address space of GS1. Partners look for the exact name, so a
-// misspelled one is lost on the way without an error.
+// misspelled one is lost on the way without an error. CBV 2.0 section 6.2 allows
+// no other name below urn:epcglobal:cbv: and urn:epc: than its own.
 function gs1Name(full, path, at, inILMD) {
-  const name = /^urn:epcglobal:cbv:mda[:#]?(.*)$/i.exec(full)?.[1];
+  const name = /^urn:epcglobal:cbv:mda[:#]?(.*)$/i.exec(full)?.[1] ?? (/^urn:(?:epcglobal:cbv|epc):/i.test(full) ? '' : undefined);
   if (name === undefined) {
     if (/^https?:\/\/(?:(?:ref|www)\.)?gs1\.org\/(?:voc|cbv)\//i.test(full)) at.tell('notice', 'GS1_NAME_NOT_COMPARED', 'a name of the GS1 Web Vocabulary is kept as it is. This tool has no list of those names, so check the spelling', path);
   } else if (PLACE_ATTRIBUTES.has(name)) {
