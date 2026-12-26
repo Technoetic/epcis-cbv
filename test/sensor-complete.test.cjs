@@ -182,6 +182,9 @@ test('readings taken in the time window are named when their event lies outside 
   answer('humidity, nothing named', outside(wet(60)), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
   answer('an alarm', outside({ ...T, exception: 'ALARM_CONDITION' }), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
   answer('a text', outside({ ...T, stringValue: '12' }), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  const damp = report => and(upload(200, element(at(45), report)), each(v => [wet(v)]));
+  answer('a text, the unit of the other named', damp({ ...T, stringValue: '12' }), { ...W, uom: 'P1' }, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  answer('another measurement in the named unit', damp({ type: 'ext:Load', value: 5, uom: 'P1' }), { ...W, uom: 'P1' }, 'incomplete 8 1 | NOT_COMPARED 1 |');
   answer('no alarm', outside({ ...T, exception: 'ALARM_CONDITION', booleanValue: false }), W, 'within 8 0 | |');
   answer('a door', outside({ type: 'ext:Door', stringValue: 'closed' }), W, 'within 8 0 | |');
   const root = 'https://id.gs1.org/00/095212345678901235';

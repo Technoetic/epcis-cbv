@@ -1132,7 +1132,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     }
   }
   // The window goes by the time of the event. A logger that hands over its readings on arrival took them earlier.
-  for (const ev of window && !options.events ? h.effective : []) {
+  for (const ev of options.events || h.effective) {
     if (inWindow(ev, window) || (scope && !scope.covers(ev))) continue;
     for (const { sensorMetadata: meta = {}, sensorReport } of ev.sensorElementList || []) for (const report of sensorReport) {
       const point = report.time || meta.time, own = kind(report), example = { eventID: ev.eventID, type: own.type };
