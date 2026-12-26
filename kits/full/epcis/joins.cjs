@@ -71,11 +71,35 @@ function things(ev, role) {
 // recorded in the last. Without an ID each event is its own process.
 const processID = ev => (ev.transformationID ? 'process:' + keyOf(ev.transformationID) : 'event:' + ev.eventID);
 
-// Lot numbers written as master data on the event that created the serials.
-function lotNumbers(ev) {
-  return Object.entries(ev.ilmd || {})
-    .filter(([k, v]) => /^[^:]+:(?:lotNumber|hasBatchLotNumber)$/.test(k) && typeof v === 'string' && v.trim())
-    .map(([, v]) => v.trim());
+// Lot numbers written as master data on the event that created the serials:
+// with a prefix of GS1 or of one's own, or under the full address. JSON-LD
+// also writes a value as { "@value": ... } or as a list.
+const LOT_FIELD = /(?:[:/#]|^urn:epcglobal:cbv:mda)(?:lotNumber|hasBatchLotNumber)$/;
+function lotTexts(value) {
+  if (Array.isArray(value)) return value.flatMap(lotTexts);
+  if (value !== null && typeof value === 'object') return Object.hasOwn(value, '@value') ? lotTexts(value['@value']) : [];
+  return typeof value === 'string' ? [value.trim()].filter(Boolean) : Number.isSafeInteger(value) && value >= 0 ? [String(value)] : [];
+}
+const lotNumbers = ev => Object.entries(ev.ilmd || {}).filter(([k]) => LOT_FIELD.test(k)).flatMap(([, v]) => lotTexts(v));
+
+// The first field of such an event that may hold a lot number and was not read:
+// one without a readable value, one in another place, or one whose name is close.
+const NOT_A_NUMBER = /^(?:size|qty|quantity|amount|count|date|time|start|end|status|type|weight|unit|uom)$/;
+function lotLike(key) {
+  const words = key.replace(/^.*[:/#]/s, '').replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  return words.some(x => /^(?:lot|batch)(?:lot)?(?:s|es|no|nr|num|number|id|code)?$|로트|배치/.test(x)) && !words.some(x => NOT_A_NUMBER.test(x));
+}
+function unreadLot(ev) {
+  const find = (value, path) => {
+    for (const [k, v] of Object.entries(value !== null && typeof value === 'object' ? value : {})) {
+      const at = Array.isArray(value) ? path : path + (/^[\p{L}\p{N}_.:/#@-]{1,120}$/u.test(k) ? k : '?');
+      if (/[:/#]/.test(k) && lotLike(k) && !(path === 'ilmd.' && LOT_FIELD.test(k) && lotTexts(v).length)) return at;
+      const deeper = find(v, Array.isArray(value) ? path : at + '.');
+      if (deeper) return deeper;
+    }
+    return null;
+  };
+  return find(ev.ilmd, 'ilmd.') || find(Object.fromEntries(Object.entries(ev).filter(([k]) => k.includes(':'))), '');
 }
 
 // Work in equal decimal units without binary rounding: 0.1 and 0.2 make 0.3.
@@ -296,6 +320,9 @@ function read(events, options = {}) {
     }
   }
 
+  // Serials whose event has a field that looks like a lot number and is none
+  // that this tool reads.
+  const lotFields = new Map();
   function lot(key, serial, eventID) {
     if (!lots.has(key)) lots.set(key, new Map());
     if (!lots.get(key).has(serial)) lots.get(key).set(serial, eventID);
@@ -311,13 +338,15 @@ function read(events, options = {}) {
     note(ev.parentID);
     for (const role of Object.keys(FIELDS)) for (const x of things(ev, role)) note(x.id);
     const made = ev.type === 'TransformationEvent' ? 'output' : ev.type === 'ObjectEvent' && ev.action === 'ADD' ? 'epc' : null;
+    const numbers = made ? lotNumbers(ev) : [], field = made && !numbers.length ? unreadLot(ev) : null;
     for (const role of ['epc', 'child', 'input', 'output']) {
       for (const x of things(ev, role)) {
         if (!x.serial) continue;
         const d = describe(x.id);
         if (d.lot) lot(d.lot, x.key, ev.eventID);
         if (role === made && d.item) {
-          for (const number of lotNumbers(ev)) lot(keyOf(d.item + '/10/' + encodeURIComponent(number)), x.key, ev.eventID);
+          for (const number of numbers) lot(keyOf(d.item + '/10/' + encodeURIComponent(number)), x.key, ev.eventID);
+          if (field) lotFields.set(x.key, { eventID: ev.eventID, name: field });
         }
       }
     }
@@ -379,7 +408,7 @@ function read(events, options = {}) {
     else if (near && !near.sure) problems.push({ id, reason: near.reason, own: near.own });
     else if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
-  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, seen, aliases, problems, siteOf, lostSite };
+  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite };
 }
 
 // Could this thing, or this much of a lot, have been at hand when it went into

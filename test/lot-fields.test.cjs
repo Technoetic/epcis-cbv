@@ -1,0 +1,69 @@
+'use strict';
+
+// The lot number that master data gives to the serials of an event: every name
+// and form that JSON-LD allows, and what is said about one that was not read.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { read } = require('../kits/full/epcis/joins.cjs');
+const { history } = require('../kits/full/epcis/history.cjs');
+const { trace } = require('../kits/full/epcis/trace.cjs');
+
+const ITEM = 'https://id.gs1.org/01/09521234543213', unit = n => ITEM + '/21/' + n, lot = n => ITEM + '/10/' + n;
+const RAW = 'https://id.gs1.org/01/09521000000001/10/RAW1';
+const event = (n, more) => ({ type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-' + String(n).padStart(12, '0'),
+  eventTime: '2026-12-01T0' + n + ':00:00Z', eventTimeZoneOffset: '+00:00', action: 'OBSERVE', ...more });
+const born = (more, n = 2) => event(n, { action: 'ADD', bizStep: 'commissioning', epcList: [unit(1)], ...more });
+const context = ['https://ref.gs1.org/standards/epcis/epcis-context.jsonld',
+  { ext: 'https://example.com/ext/', voc: 'https://gs1.org/voc/', mda: 'urn:epcglobal:cbv:mda#' }];
+const doc = events => ({ '@context': context, type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-10T00:00:00Z', epcisBody: { eventList: events } });
+const lots = ilmd => [...read([born({ ilmd })]).lots.keys()];
+
+// 100 pieces of L7 by amount, one serial, and the serial leaves.
+function traced(more) {
+  const made = event(1, { type: 'TransformationEvent', action: undefined, bizStep: 'commissioning', inputQuantityList: [{ epcClass: RAW, quantity: 5, uom: 'KGM' }],
+    outputQuantityList: [{ epcClass: lot('L7'), quantity: 100 }] });
+  delete made.action;
+  return trace(history([doc([made, born(more), event(3, { bizStep: 'shipping', epcList: [unit(1)] })])]), lot('L7'));
+}
+// The name of the field in the alert, null for an alert without one, and nothing without an alert.
+const missing = more => traced(more).alerts.filter(a => a.reason === 'SERIAL_WITHOUT_LOT').map(a => a.lotField?.name ?? null);
+
+test('a lot number is read under every name of the two lot fields', () => {
+  for (const name of ['ext:lotNumber', 'cbvmda:lotNumber', 'mda:lotNumber', 'urn:epcglobal:cbv:mda:lotNumber', 'urn:epcglobal:cbv:mda#lotNumber', 'urn:epcglobal:cbv:mdalotNumber',
+    'gs1:hasBatchLotNumber', 'voc:hasBatchLotNumber', 'https://gs1.org/voc/hasBatchLotNumber', 'https://ref.gs1.org/voc/hasBatchLotNumber', 'https://example.com/ext/lotNumber']) {
+    assert.deepEqual(lots({ [name]: 'L7' }), [lot('L7')], name);
+    assert.deepEqual([traced({ ilmd: { [name]: 'L7' } }).shipped, missing({ ilmd: { [name]: 'L7' } })], [[unit(1)], []], name);
+  }
+});
+
+test('a lot number may be a typed value, a list or a whole number', () => {
+  for (const [value, numbers] of [['L7', ['L7']], [' L7 ', ['L7']], [{ '@value': 'L7' }, ['L7']], [{ '@value': 'L7', '@type': 'xsd:string' }, ['L7']], [['L6', 'L7'], ['L6', 'L7']],
+    [[{ '@value': 'L7' }], ['L7']], [4711, ['4711']], [0, ['0']], [{ '@value': 4711 }, ['4711']], ['0100', ['0100']]]) {
+    assert.deepEqual(lots({ 'ext:lotNumber': value }), numbers.map(lot), JSON.stringify(value));
+  }
+  for (const value of ['', ' ', 7.5, -7, true, null, [], {}, { 'ext:is': 'L7' }, { '@id': 'https://example.com/L7' }]) {
+    assert.deepEqual(lots({ 'ext:lotNumber': value }), [], JSON.stringify(value));
+    assert.deepEqual(missing({ ilmd: { 'ext:lotNumber': value } }), ['ilmd.ext:lotNumber'], JSON.stringify(value));
+  }
+});
+
+test('the alert names a field that looks like a lot number', () => {
+  for (const name of ['cbvmda:lotNo', 'ext:lot', 'ext:Lot', 'ext:batchNo', 'ext:batch', 'ext:batchLot', 'ext:LOT_NO', 'ext:lotID', 'ext:productLotNumber', 'ext:\uB85C\uD2B8\uBC88\uD638', 'https://example.com/ext/lot']) {
+    assert.deepEqual(missing({ ilmd: { [name]: 'L7' } }), ['ilmd.' + name], name);
+  }
+  for (const name of ['ext:slot', 'ext:pilotNo', 'ext:lotSize', 'ext:batchQuantity', 'ext:batchDate', 'ext:colour', 'ext:allotment']) assert.deepEqual(missing({ ilmd: { [name]: 'L7' } }), [null], name);
+  assert.deepEqual(missing({}), [null]);
+  // In a field of your own, or beside ilmd, the lot was not meant for this reader.
+  assert.deepEqual(missing({ ilmd: { 'ext:product': { 'ext:lotNumber': 'L7' } } }), ['ilmd.ext:product.ext:lotNumber']);
+  assert.deepEqual(missing({ ilmd: { 'ext:product': [{ 'ext:lotNumber': 'L7' }] } }), ['ilmd.ext:product.ext:lotNumber']);
+  assert.deepEqual(missing({ 'ext:lotNumber': 'L7' }), ['ext:lotNumber']);
+  // One lot number that can be read is enough.
+  assert.deepEqual(missing({ ilmd: { 'ext:lotNo': 'A', 'ext:lotNumber': 'L7' } }), []);
+});
+
+test('the alert says which event has the field, and a scan of a serial gives it no lot', () => {
+  const out = traced({ ilmd: { 'cbvmda:lotNo': 'L7' } });
+  assert.deepEqual([out.reviewRequired, out.alerts.find(a => a.reason === 'SERIAL_WITHOUT_LOT').lotField], [true, { eventID: born({}).eventID, name: 'ilmd.cbvmda:lotNo' }]);
+  const scan = read([event(1, { epcList: [unit(1)], 'ext:lotNumber': 'L7' })]);
+  assert.deepEqual([scan.lots.size, scan.lotFields.size], [0, 0]);
+});

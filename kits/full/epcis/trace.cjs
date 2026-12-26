@@ -1348,7 +1348,7 @@ function trace(h, root, at, options = {}) {
   function doubtSerial(eventID, id, word, time) {
     opened(eventID, id, word, time);
     const open = x => openAt(x, word, time, eventID);
-    if (noLot(id, open)) alerts.push({ eventID, id, reason: 'SERIAL_WITHOUT_LOT' });
+    if (noLot(id, open)) alerts.push({ eventID, id, reason: 'SERIAL_WITHOUT_LOT', ...(reading.lotFields.has(id) && { lotField: reading.lotFields.get(id) }) });
     if (onlyItem(id, open)) alerts.push({ eventID, id: describe(id).item, reason: 'CLASS_WITHOUT_LOT', other: id });
   }
   for (const p of processes.values()) {
