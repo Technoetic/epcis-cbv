@@ -88,7 +88,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`·`maxValue`도 봅니다. 백분위 값 `percValue`가 범위를 벗어나도 벗어난 것으로 셉니다. (NACH) | 첫 표본부터 `LIMIT_EXCEEDED` |
 | `--baseline-from 정상기록.json` | 정상으로 확인한 다른 출하의 기록(같은 측정·단위 12점 이상)을 기준으로 삼습니다. | 첫 표본부터 경보 |
 | `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
-| 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `BASELINE_FROM_FIRST_SAMPLES` 안내가 붙고, 뒤의 하락 경보에는 `possible recovery from an abnormal start`가 붙습니다. |
+| 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `notices`에 `BASELINE_FROM_FIRST_SAMPLES`가 나옵니다. 뒤에 값이 내려가 경보가 나면 `alerts`에 `POSSIBLE_RECOVERY`도 나옵니다. 처음이 높았다가 정상으로 돌아온 것일 수 있다는 뜻입니다. |
 
 측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. (NACH) 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다. (NACH)
 
@@ -114,7 +114,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | `--target 4` | 95 | 100 | 100 | 0 |
 | `--baseline-from` | 100 | 100 | 100 | 0 |
 
-`--target`이 놓친 5건은 처음 6표본 가운데 약 절반만 높은 경우입니다. 이때는 잡음이 크다고 읽습니다. 기준 없음에서 처음부터 높은 100건 가운데 81건은 하락 경보만 나오고, 그 81건에 모두 위 표시가 붙었습니다. 나머지 19건은 안내만 나옵니다.
+`--target`이 놓친 5건은 처음 6표본 가운데 약 절반만 높은 경우입니다. 이때는 잡음이 크다고 읽습니다. 기준 없음에서 처음부터 높은 100건 가운데 81건은 하락 경보만 나오고, 그 81건에 모두 `POSSIBLE_RECOVERY`가 나왔습니다. 나머지 19건은 `BASELINE_FROM_FIRST_SAMPLES`만 나옵니다.
 
 늦게 온 표본은 `recordTime`이 있을 때만 알아냅니다. 이전 경보를 바꾸면 `LATE_SAMPLES` 경고와 함께 `prefixMonotonic`이 `false`가 됩니다. 채점한 시계열이 없으면 `null`입니다.
 

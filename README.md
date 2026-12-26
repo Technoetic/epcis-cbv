@@ -95,15 +95,18 @@ node scripts/install.cjs --host claude --project ../my-mes-db --scaffold --profi
 
 내장된 예제입니다. 원료 로트 R7로 제품 두 개(1001, 1002)를 만들어 팔레트에 함께 실었다가 1002를 꺼내고, 출하 도크에서는 팔레트만 스캔했습니다. **나간 제품은 무엇일까요?**
 
+[맨 위의 명령](#epcis--cbv)으로 만든 `r7.html`이 이 예제의 실습 파일입니다. 파일을 두 번 누르거나 `start r7.html`(Windows), `open r7.html`(macOS), `xdg-open r7.html`(Linux)로 엽니다. 이미 있는 파일은 덮어쓰지 않으므로 같은 명령을 다시 실행하면 `EEXIST`로 멈춥니다.
+
+이번에는 같은 답을 명령으로 확인합니다.
+
 ```sh
-node scripts/epcis.cjs demo --out r7.html
 node scripts/epcis.cjs validate --file kits/full/examples/epcis/r7.json
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7
 ```
 
 명령은 Windows PowerShell, macOS, Linux에서 같습니다. 저장소 폴더에서 실행하세요.
 
-첫 줄은 브라우저로 여는 실습 파일을 만듭니다. 파일을 두 번 누르거나 `start r7.html`(Windows), `open r7.html`(macOS), `xdg-open r7.html`(Linux)로 엽니다. 둘째 줄은 파일을 읽을 수 있는지 확인하고, 셋째 줄은 R7에서 출발해 출하까지 따라갑니다. 셋째 줄의 결과에서 중요한 부분만 옮기면 이렇습니다.
+첫 줄은 파일을 읽을 수 있는지 확인하고, 둘째 줄은 R7에서 출발해 출하까지 따라갑니다. 둘째 줄의 결과에서 중요한 부분만 옮기면 이렇습니다.
 
 ```text
 "observed": true,                 ← R7이 문서에 나옵니다
