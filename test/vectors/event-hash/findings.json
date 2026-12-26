@@ -450,5 +450,170 @@
   },
   "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.124ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899",
   "hash": "ni:///sha-256;a79edc1c56ef9153c2edb2bfff3e11c16b31cbe1026bf87eb613b63f2aaf58e2?ver=CBV2.0"
+ },
+ {
+  "name": "type below https://gs1.org/voc/",
+  "event": {
+   "type": "ObjectEvent",
+   "eventID": "urn:uuid:3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "eventTime": "2026-12-01T10:00:00.000+09:00",
+   "eventTimeZoneOffset": "+09:00",
+   "action": "OBSERVE",
+   "epcList": [
+    "https://id.gs1.org/01/09521234567899/21/1001"
+   ],
+   "bizStep": "shipping",
+   "readPoint": {
+    "id": "https://id.gs1.org/414/9521234567899"
+   },
+   "sensorElementList": [
+    {
+     "sensorReport": [
+      {
+       "type": "https://gs1.org/voc/Temperature",
+       "value": 4.2,
+       "uom": "CEL"
+      }
+     ]
+    }
+   ]
+  },
+  "ext": {
+   "ext": "https://ns.example.com/epcis/"
+  },
+  "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.000ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899sensorElementsensorReporttype=https://gs1.org/voc/Temperaturevalue=4.2uom=CEL",
+  "hash": "ni:///sha-256;6aa92518e0ab1e6ac02d0d968859b761664496de079c5a9af5370c2760676c9a?ver=CBV2.0"
+ },
+ {
+  "name": "type below https://www.gs1.org/voc/",
+  "event": {
+   "type": "ObjectEvent",
+   "eventID": "urn:uuid:3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "eventTime": "2026-12-01T10:00:00.000+09:00",
+   "eventTimeZoneOffset": "+09:00",
+   "action": "OBSERVE",
+   "epcList": [
+    "https://id.gs1.org/01/09521234567899/21/1001"
+   ],
+   "bizStep": "shipping",
+   "readPoint": {
+    "id": "https://id.gs1.org/414/9521234567899"
+   },
+   "sensorElementList": [
+    {
+     "sensorReport": [
+      {
+       "type": "https://www.gs1.org/voc/Temperature",
+       "value": 4.2,
+       "uom": "CEL"
+      }
+     ]
+    }
+   ]
+  },
+  "ext": {
+   "ext": "https://ns.example.com/epcis/"
+  },
+  "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.000ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899sensorElementsensorReporttype=https://www.gs1.org/voc/Temperaturevalue=4.2uom=CEL",
+  "hash": "ni:///sha-256;45a6c60f7661224046b99be1738d049883d65f9bf274f9ebd051ff3d5315a7d9?ver=CBV2.0"
+ },
+ {
+  "name": "type below https://ref.gs1.org/voc/",
+  "event": {
+   "type": "ObjectEvent",
+   "eventID": "urn:uuid:3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "eventTime": "2026-12-01T10:00:00.000+09:00",
+   "eventTimeZoneOffset": "+09:00",
+   "action": "OBSERVE",
+   "epcList": [
+    "https://id.gs1.org/01/09521234567899/21/1001"
+   ],
+   "bizStep": "shipping",
+   "readPoint": {
+    "id": "https://id.gs1.org/414/9521234567899"
+   },
+   "sensorElementList": [
+    {
+     "sensorReport": [
+      {
+       "type": "https://ref.gs1.org/voc/Temperature",
+       "value": 4.2,
+       "uom": "CEL"
+      }
+     ]
+    }
+   ]
+  },
+  "ext": {
+   "ext": "https://ns.example.com/epcis/"
+  },
+  "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.000ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899sensorElementsensorReporttype=https://ref.gs1.org/voc/Temperaturevalue=4.2uom=CEL",
+  "hash": "ni:///sha-256;1c74b983b356035ebf93671489a55ea581de16c9eaddff26686c680d54fb3626?ver=CBV2.0"
+ },
+ {
+  "name": "exception below https://gs1.org/voc/",
+  "event": {
+   "type": "ObjectEvent",
+   "eventID": "urn:uuid:3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "eventTime": "2026-12-01T10:00:00.000+09:00",
+   "eventTimeZoneOffset": "+09:00",
+   "action": "OBSERVE",
+   "epcList": [
+    "https://id.gs1.org/01/09521234567899/21/1001"
+   ],
+   "bizStep": "shipping",
+   "readPoint": {
+    "id": "https://id.gs1.org/414/9521234567899"
+   },
+   "sensorElementList": [
+    {
+     "sensorReport": [
+      {
+       "type": "Temperature",
+       "exception": "https://gs1.org/voc/ALARM_CONDITION",
+       "booleanValue": true
+      }
+     ]
+    }
+   ]
+  },
+  "ext": {
+   "ext": "https://ns.example.com/epcis/"
+  },
+  "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.000ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899sensorElementsensorReporttype=https://ref.gs1.org/voc/Temperatureexception=https://gs1.org/voc/ALARM_CONDITIONbooleanValue=true",
+  "hash": "ni:///sha-256;cad05894be8a51d08b91f574c4e670249f2319d1f599590f469a61a514fa7a86?ver=CBV2.0"
+ },
+ {
+  "name": "exception below https://www.gs1.org/voc/",
+  "event": {
+   "type": "ObjectEvent",
+   "eventID": "urn:uuid:3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "eventTime": "2026-12-01T10:00:00.000+09:00",
+   "eventTimeZoneOffset": "+09:00",
+   "action": "OBSERVE",
+   "epcList": [
+    "https://id.gs1.org/01/09521234567899/21/1001"
+   ],
+   "bizStep": "shipping",
+   "readPoint": {
+    "id": "https://id.gs1.org/414/9521234567899"
+   },
+   "sensorElementList": [
+    {
+     "sensorReport": [
+      {
+       "type": "Temperature",
+       "exception": "https://www.gs1.org/voc/ALARM_CONDITION",
+       "booleanValue": true
+      }
+     ]
+    }
+   ]
+  },
+  "ext": {
+   "ext": "https://ns.example.com/epcis/"
+  },
+  "preHash": "eventType=ObjectEventeventTime=2026-12-01T01:00:00.000ZeventTimeZoneOffset=+09:00epcListepc=https://id.gs1.org/01/09521234567899/21/1001action=OBSERVEbizStep=https://ref.gs1.org/cbv/BizStep-shippingreadPointid=https://id.gs1.org/414/9521234567899sensorElementsensorReporttype=https://ref.gs1.org/voc/Temperatureexception=https://www.gs1.org/voc/ALARM_CONDITIONbooleanValue=true",
+  "hash": "ni:///sha-256;be2e16985498f017c6d1890229e694dc0be382d13accb117fb8b757633590123?ver=CBV2.0"
  }
 ]

@@ -167,7 +167,9 @@ function vocabulary(group, value, path, ns) {
   const hit = lookup(text);
   if (hit) {
     settle(hit.entry.group === group, path, 'this is a term of another CBV vocabulary. Use one that belongs in this field');
-    return hit.entry.web;
+    // Rule 15 completes a short name. An address that is already in full stays
+    // as it is, also below gs1.org instead of ref.gs1.org.
+    return /^https:/.test(text) ? text : hit.entry.web;
   }
   settle(/^[a-z][a-z0-9+.-]*:./i.test(text), path, 'unknown CBV term. Check the spelling with cbv list, or write a term of your own as a full URI');
   settle(!ns.has(text.split(':', 1)[0]), path, 'write a private term as its full URI, the standard does not say how a prefix is hashed');
