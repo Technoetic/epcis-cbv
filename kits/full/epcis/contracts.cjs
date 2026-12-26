@@ -1014,6 +1014,10 @@ function lateArrivals(points) {
 }
 
 const NOT_A_NUMBER = 'reports without a numeric value or mean are not part of any series';
+const NUMBERS = ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'];
+// With a substance the truth value says whether it is there at all.
+const isPresence = report => 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
+const isQuantity = (report, type) => !isPresence(report) && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType';
 
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
@@ -1127,6 +1131,19 @@ function sensorTraceAnomaly(documents, options = {}) {
       tell(notices, 'READINGS_OF_A_PLACE', 'readings of a place that name no goods are not part of an answer about one root', { eventID: ev.eventID, place: (ev.readPoint || ev.bizLocation)?.id });
     }
   }
+  // The window goes by the time of the event. A logger that hands over its readings on arrival took them earlier.
+  for (const ev of window && !options.events ? h.effective : []) {
+    if (inWindow(ev, window) || (scope && !scope.covers(ev))) continue;
+    for (const { sensorMetadata: meta = {}, sensorReport } of ev.sensorElementList || []) for (const report of sensorReport) {
+      const point = report.time || meta.time, own = kind(report), example = { eventID: ev.eventID, type: own.type };
+      const [from, to] = [point || meta.startTime || ev.eventTime, point || meta.endTime || ev.eventTime].map(x => instant(x, 'sensor time')).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+      if ((window.lt !== null && from >= window.lt) || (window.ge !== null && (to < window.ge || (to === window.ge && from < to)))) continue;
+      const hasNumber = NUMBERS.some(k => k in report);
+      if (!hasNumber && !reportedBy(report, name) && !isQuantity(report, own.type)) continue;
+      if (!limits) tell(notices, 'READINGS_OUTSIDE_WINDOW', 'readings taken in the time window are not used, because their event is outside it', example);
+      else leftOut.push({ ...own, hasNumber, example, open: options.uom === undefined || !hasNumber || report.uom === options.uom, why: 'taken in the time window, but its event is outside' });
+    }
+  }
   for (const ev of events) {
     for (let ei = 0; ei < (ev.sensorElementList || []).length; ei++) {
       const element = ev.sensorElementList[ei];
@@ -1145,7 +1162,7 @@ function sensorTraceAnomaly(documents, options = {}) {
         const { type, component, uom, deviceID } = key, example = { eventID: ev.eventID, type };
         const value = used.value ?? used.meanValue ?? null;
         // A percentile or a mean beyond a limit means that readings were beyond it.
-        const numbers = [used.value, used.meanValue, used.minValue, used.maxValue, used.percValue].filter(Number.isFinite);
+        const numbers = NUMBERS.map(k => used[k]).filter(Number.isFinite);
         if (numbers.length && (limits || value !== null)) numeric.set(id, key);
         const low = Math.min(...numbers), high = Math.max(...numbers), outside = low < limits?.min || high > limits?.max;
         // A minimum alone says nothing about an upper limit, unless it is above it.
@@ -1164,17 +1181,15 @@ function sensorTraceAnomaly(documents, options = {}) {
           reported.push({ type, component, hasNumber: numbers.length > 0 });
           tell(alerts, ...REPORTED[exception] || OTHER_REPORTED, REPORTED[exception] ? example : { ...example, exception });
         }
-        // With a substance the truth value says whether it is there at all.
-        const present = 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
-        if (numbers.length && report.exception === undefined && (['stringValue', 'hexBinaryValue', 'uriValue'].some(k => k in report) || ('booleanValue' in report && !present))) {
+        if (numbers.length && report.exception === undefined && (['stringValue', 'hexBinaryValue', 'uriValue'].some(k => k in report) || ('booleanValue' in report && !isPresence(report)))) {
           tell(notices, 'VALUE_NOT_READ', 'these reports state a number and beside it a text, a truth value, bytes or an address; only the number was used', example);
         }
-        const marked = used !== report && ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'].some(k => k in report);
+        const marked = used !== report && NUMBERS.some(k => k in report);
         // "No alarm" and "no error" are complete reports, there is nothing to compare.
         const nothing = !numbers.length && report.exception !== undefined && !exception;
         if (nothing || (!limits && !numbers.length && !marked)) tell(notices, 'NOT_A_NUMBER', NOT_A_NUMBER, example);
         else if (limits && !checked) {
-          leftOut.push({ type, component, hasNumber: numbers.length > 0, example, quantity: !present && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType', why: marked ? 'marked as an error by the sensor' : !numbers.length ? 'no number'
+          leftOut.push({ type, component, hasNumber: numbers.length > 0, example, open: !marked && !numbers.length && isQuantity(report, type), why: marked ? 'marked as an error by the sensor' : !numbers.length ? 'no number'
             : applies(key) ? 'without a ' + missing + 'imum' : uom ? 'in the unit ' + uom : 'without a unit' });
         }
         if (value === null) {
@@ -1261,9 +1276,10 @@ function sensorTraceAnomaly(documents, options = {}) {
   const partOf = x => component === undefined || x.component === component || (x.component === null && !x.hasNumber);
   let notCompared = 0;
   for (const x of leftOut) {
-    // All measurements of the standard are quantities. One without a number may
-    // be what the limits are about, as long as nobody named the measurement.
-    if ((stated === undefined || x.type === stated || (measurement === undefined && x.quantity && x.why === 'no number')) && partOf(x)) {
+    // All measurements of the standard are quantities. One without a number, or
+    // one that the window left out, may be what the limits are about, as long as
+    // nobody named the measurement.
+    if ((stated === undefined || x.type === stated || (measurement === undefined && x.open)) && partOf(x)) {
       notCompared++;
       tell(alerts, 'NOT_COMPARED', 'reports that the limits could not be compared with; the verdict does not cover them. ' +
         'If they are about another measurement, name the one that the limits are for', { ...x.example, why: x.why });

@@ -123,6 +123,9 @@ test('the answer says which measurement and unit it is about, and what stood bes
   // 35 degrees Fahrenheit are not above 2 degrees Celsius.
   assert.deepEqual(answer('Fahrenheit', each(() => [temp(35, { uom: 'FAH' })]), { limits: { min: 2 } }, 'within 8 0 | |').limitCheck.appliedTo, ['Temperature FAH']);
   assert.deepEqual(answer('nothing', eight(), { ...LIMITS, uom: 'KEL' }, 'not-checked 0 8 | * | *').limitCheck.appliedTo, []);
+  // The device of the metadata holds for a report that names none of its own.
+  const second = 'https://id.gs1.org/8004/9521234SENSOR02', two = each(v => [temp(v), temp(v, { deviceID: second })]);
+  assert.deepEqual(answer('two devices', two, LIMITS, 'within 16 0 | |').series.map(s => s.key.deviceID).sort(), [second.replace(/2$/, '1'), second]);
   for (const more of [{ stringValue: 'sensor fault' }, { booleanValue: false }, { hexBinaryValue: 'f0' }, { uriValue: 'https://example.com/r' }]) {
     answer(JSON.stringify(more), one(temp(4, more)), LIMITS, 'within 8 0 | | VALUE_NOT_READ 1');
     answer(JSON.stringify(more), one(temp(4, more)), {}, 'no verdict | | COMPARED_WITH_ITSELF 1, VALUE_NOT_READ 1');
@@ -152,6 +155,38 @@ test('readings of a place are named when an answer is about one root', () => {
   answer('outside the window', beside(store(4500)), { ...LIMITS, root, window: { lt: iso(100) } }, 'within 8 0 | |');
   answer('other goods', beside({ ...event(45, [temp(12)], 30), epcList: ['https://id.gs1.org/00/195212345678901232'] }), { ...LIMITS, root }, 'within 8 0 | * |');
   answer('no store', eight(), { ...LIMITS, root }, 'within 8 0 | |');
+});
+
+test('readings taken in the time window are named when their event lies outside it', () => {
+  const element = (sensorMetadata, ...sensorReport) => ({ sensorMetadata, sensorReport }), at = m => ({ time: iso(m) });
+  // A logger that hands over on arrival, 200 minutes after the start. The window ends after 100 minutes.
+  const upload = (minutes, ...sensorElementList) => ({ ...event(minutes, null, 20), sensorElementList });
+  const and = (ev, doc = eight()) => { doc.epcisBody.eventList.push(ev); return doc; }, window = { ge: iso(0), lt: iso(100) }, W = { ...LIMITS, window };
+  const said = answer('in the window', and(upload(200, element(at(45), temp(12)), element(at(150), temp(4)))), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  assert.deepEqual(said.alerts[0].examples, [{ eventID: id(21), type: 'Temperature', why: 'taken in the time window, but its event is outside' }]);
+  answer('no limits', and(upload(200, element(at(45), temp(12)))), { window }, 'no verdict | | COMPARED_WITH_ITSELF 1, READINGS_OUTSIDE_WINDOW 1');
+  answer('window that holds the event', and(upload(200, element(at(45), temp(12)))), { ...LIMITS, window: { ge: iso(0), lt: iso(201) } }, 'exceeded 9 0 | ANOMALIES_FOUND 1 | *');
+  // The borders: the start belongs to the window, its end does not, a period counts when it reaches in.
+  const other = { ge: iso(20), lt: iso(75) };
+  for (const [name, minutes, meta, expected] of [
+    ['at the start', 200, at(20), 'incomplete 6 1 | * |'], ['before the start', 200, at(19), 'within 6 0 | |'],
+    ['at the end', 200, at(75), 'within 6 0 | |'], ['before the end', 200, at(74), 'incomplete 6 1 | * |'],
+    ['period up to the start', 200, { startTime: iso(5), endTime: iso(20) }, 'within 6 0 | |'], ['period from the end on', 200, { startTime: iso(75), endTime: iso(90) }, 'within 6 0 | |'],
+    ['period into the window', 200, { startTime: iso(5), endTime: iso(21) }, 'incomplete 6 1 | * |'], ['period around the window', 200, { startTime: iso(0) }, 'incomplete 6 1 | * |'],
+    ['an event before the window', 5, { endTime: iso(30) }, 'incomplete 6 1 | * |'], ['no time of its own', 200, {}, 'within 6 0 | |'],
+  ]) answer(name, and(upload(minutes, element(meta, temp(4)))), { ...LIMITS, window: other }, expected);
+  // Only what the limits are about, and nothing that is complete without a number.
+  const outside = report => and(upload(200, element(at(45), report)));
+  answer('humidity, temperature named', outside(wet(60)), { ...W, measurement: 'Temperature' }, 'within 8 0 | |');
+  answer('humidity, the unit named', outside(wet(60)), { ...W, uom: 'CEL' }, 'within 8 0 | |');
+  answer('humidity, nothing named', outside(wet(60)), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  answer('an alarm', outside({ ...T, exception: 'ALARM_CONDITION' }), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  answer('a text', outside({ ...T, stringValue: '12' }), W, 'incomplete 8 1 | NOT_COMPARED 1 |');
+  answer('no alarm', outside({ ...T, exception: 'ALARM_CONDITION', booleanValue: false }), W, 'within 8 0 | |');
+  answer('a door', outside({ type: 'ext:Door', stringValue: 'closed' }), W, 'within 8 0 | |');
+  const root = 'https://id.gs1.org/00/095212345678901235';
+  answer('other goods', and({ ...upload(200, element(at(45), temp(12))), epcList: ['https://id.gs1.org/00/195212345678901232'] }), { ...W, root }, 'within 8 0 | * |');
+  answer('the goods', outside(temp(12)), { ...W, root }, 'incomplete 8 1 | NOT_COMPARED 1 |');
 });
 
 test('long pauses that the first samples made usual are named', () => {
