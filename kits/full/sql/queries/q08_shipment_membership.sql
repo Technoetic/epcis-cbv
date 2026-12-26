@@ -1,7 +1,8 @@
 -- [Full Query 08] Compare all historical exposure with the exact configuration
 -- at each shipment and the latest recorded state. This does not narrow q02.
 -- One row per shipped unit, and per shipped lot and unit of measure. serial_no
--- holds the lot number for a lot; item_kind says which it is.
+-- holds the lot number for a lot; item_kind says which it is. A second result says
+-- why this list may be incomplete: the ALERT rows of the last result of q02.
 \if :{?plant_id}
 \else
 \set plant_id 10
@@ -49,3 +50,8 @@ FROM deliveries d
 LEFT JOIN snapshots s ON s.shipped_at = d.shipped_at AND s.node_type = d.node_type AND s.node_id = d.node_id
 LEFT JOIN installed i ON i.node_type = d.node_type AND i.node_id = d.node_id
 ORDER BY d.shipped_at, d.shipment_no, d.item_no, d.item_kind, d.uom;
+
+SELECT g.level, g.reason, g.count, g.detail
+FROM trace.recall_gaps(:'plant_id'::int, trace.recall_root(:'plant_id'::int, :'supplier_lot_no', :'supplier_code',
+                                                          :'item_code', nullif(:'root_lot_id','')::uuid)) g
+WHERE g.level = 'ALERT';
