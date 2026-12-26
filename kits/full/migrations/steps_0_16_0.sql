@@ -4,11 +4,6 @@
 
 DO $check$
 BEGIN
-    -- Under FORCE ROW LEVEL SECURITY any other role would see no rows, and the
-    -- checks below would call a faulty database clean.
-    IF NOT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Run the upgrade as a superuser or a role with BYPASSRLS' USING ERRCODE = '42501';
-    END IF;
     IF to_regclass('trace.ingest_receipts') IS NULL THEN
         RAISE EXCEPTION 'This is not a Full kit database of 0.3.0 or later'
             USING ERRCODE = '55000', HINT = 'Run migrations/from_0_1_0.sql for a 0.1.0 database.';
@@ -40,6 +35,19 @@ BEGIN
             USING HINT = 'SELECT * FROM trace.drain_default_partitions(); moves the rows into partitions of their months.';
     END LOOP;
 END $partitions$;
+
+-- ---- Hold numbers -----------------------------------------------------------
+-- They were unique over all plants: a second plant that used a number got an
+-- error, and learned from it that another plant has a hold with that number. The
+-- new key accepts everything the old one accepted.
+DO $holds$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'trace.quality_holds'::regclass
+                   AND conname = 'quality_holds_plant_id_hold_code_key') THEN
+        ALTER TABLE trace.quality_holds ADD CONSTRAINT quality_holds_plant_id_hold_code_key UNIQUE (plant_id, hold_code);
+    END IF;
+    ALTER TABLE trace.quality_holds DROP CONSTRAINT IF EXISTS quality_holds_hold_code_key;
+END $holds$;
 
 -- Kits before 0.16 made this role in every installation. It can act as the owner
 -- of all tables, the audit ledger included. Another database on this server may

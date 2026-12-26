@@ -4,6 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+\ir check_role.sql
 LOCK TABLE trace.operation_executions, trace.test_measurements,
            trace.quality_holds, master.items IN ACCESS EXCLUSIVE MODE;
 
