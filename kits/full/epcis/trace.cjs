@@ -679,7 +679,7 @@ function trace(h, root, at, options = {}) {
     const reason = e.errorDeclaration?.reason, time = instant(e.eventTime);
     if (!reason || name('ER', reason) !== 'did_not_occur' || kept.has(e.eventID) || !LEAVES.has(step(e)) || (until !== null && time > until)) continue;
     const { items, amounts } = named(e), view = look(items, amounts, time);
-    withdrawn.push({ time, first: view });
+    withdrawn.push({ ev: e, time, leaving: true, first: view });
     for (const id of view.affected) if (!(voidedAt.get(id) > time)) voidedAt.set(id, time);
   }
 
@@ -935,14 +935,22 @@ function trace(h, root, at, options = {}) {
   // A void takes back one record. The same goods may stand in a second one that
   // was there before the void: at another step, by amount and in a container, or
   // on an order and at the dock. Nobody can say whether the void means that too.
+  // Several scans of one line of an order may have been taken back one by one.
+  const takenBack = new Map();
+  for (const { time, lines } of undone) for (const x of lines) push(takenBack, x.id, { ...x, taken: true, at: time });
   for (const { eventID, time, prior, cancelled, lines } of undone) {
     // Another departure, and no arrival between the two.
     const again = seen => seen.some(x => x.leaving && x.time < time && !seen.some(y => !y.leaving && (y.time > x.time) !== (y.time > prior.time)));
     const twin = x => {
       const all = (flow.get(x.id) || []).filter(q => q.scan.time < time);
       if (x.load && again(all.filter(q => q.load === x.load).map(q => q.scan))) return true;
-      const still = (amountsOf.shipped.get(x.id) || []).filter(q => q.scan !== prior && q.scan.time < time);
-      return sameTwice([...still, x], all.filter(q => !q.scan.leaving), x) !== null;
+      const still = (amountsOf.shipped.get(x.id) || []).filter(q => q.scan !== prior && q.scan.time < time), stops = all.filter(q => !q.scan.leaving);
+      const standing = new Set(still.map(q => q.scan)), others = takenBack.get(x.id).filter(l => l.scan !== prior && l.scan.time < time && !standing.has(l.scan));
+      if (sameTwice([...still, x], stops, x) !== null || (others.length > 0 && sameTwice([...still, ...others, x], stops, x) !== null)) return true;
+      // The first record of these goods was taken back before, and more of the lot has
+      // left since: the void may mean a part of that.
+      return takenBack.get(x.id).some(l => l.scan !== prior && l.at > prior.time && l.at < time && sameTwice([l, x], stops) !== null &&
+        still.some(q => q.scan.time > l.at && q.uom === x.uom && !(q.quantity < x.quantity)));
     };
     const ids = new Set([...cancelled.filter(id => again(trail.get(id) || [])), ...lines.filter(twin).map(x => x.id)]);
     if (ids.size) alerts.push({ eventID, reason: 'REVIEW_VOID_SHIPPING', ids: [...ids].slice(0, EXAMPLES) });
@@ -1118,7 +1126,8 @@ function trace(h, root, at, options = {}) {
   // Two records of one amount: another step, another type of event, or the load
   // of a container. One line of an order may stand for several scans of the dock
   // right before or after it. What came back in between can go again. Amounts
-  // are compared to six decimals. With `only`, a pair has to include that record.
+  // are compared to six decimals. With `only`, a pair has to include that record
+  // and, on the other side, one that has not been taken back.
   function sameTwice(list, between, only = null) {
     const groups = new Map(), at = q => q.scan.time, inTime = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
     for (const q of list) if (q.quantity !== null) push(groups, JSON.stringify([q.uom, q.load ? 'load' : q.scan.kind, q.load ? null : q.scan.ev.type]), q);
@@ -1142,7 +1151,7 @@ function trace(h, root, at, options = {}) {
             sum += sizes[j];
             while (i <= j && sum > size) sum -= sizes[i++];
             if (i > j) sum = 0;
-            if (sum === size && i <= j && (its < 0 || (i <= its && j >= its)) && (i === j || lineOf(q, row, i, j)) &&
+            if (sum === size && i <= j && (its < 0 || (i <= its && j >= its)) && (i === j || lineOf(q, row, i, j)) && !(only && (its < 0 ? row.slice(i, j + 1) : [q]).every(y => y.taken)) &&
               !row.slice(i, j + 1).some(x => packedSince(q, x) || packedSince(x, q))) return at(row[j]) > at(q) ? row[j] : q;
           }
         }
@@ -1439,6 +1448,11 @@ function trace(h, root, at, options = {}) {
       alerts.push({ eventID, reason: 'OBSERVED_NOT_PACKED', id: parent, ids: missed.slice(0, EXAMPLES), ...(kind ? { bizStep: kind } : {}) });
     }
   }
+  // Where the wrong container was written, the records still have the thing in
+  // another one, and what is put into it later seems to go wherever that one goes.
+  const goesAlong = (id, time) => (reading.holding.get(id) || []).some(m => m.from <= time && (m.to === null || m.to > time) &&
+    [...(moves.get(m.container) || []).map(x => x.time), ...(uses.get(m.container) || []).map(x => x.time - 1n)]
+      .some(t => t > time && (m.to === null || t <= m.to) && touched(look([id], [], t))));
   for (const g of reading.gaps) {
     const { eventID, container, member } = g;
     if (member === null) {
@@ -1446,7 +1460,7 @@ function trace(h, root, at, options = {}) {
       // since it was last known to be empty.
       const empty = (reading.inside.get(container) || []).findLast(m => m.to !== null && m.to <= g.time)?.to ?? null;
       if ([...(moves.get(container) || []), ...(uses.get(container) || [])].some(x => x.time <= g.time && (empty === null || x.time >= empty) && hides(x.time, x.eventID))) alerts.push({ eventID, reason: 'UNMATCHED_DELETE_ALL', id: container });
-    } else if (affected(member) || mayInclude(member).length || touched(look([member], [], g.time))) {
+    } else if (affected(member) || mayInclude(member).length || touched(look([member], [], g.time)) || goesAlong(member, g.time)) {
       alerts.push({ eventID, reason: 'UNMATCHED_DELETE', id: member, container });
     }
   }
@@ -1499,22 +1513,28 @@ function trace(h, root, at, options = {}) {
   // still in its container has not left, or been used, in another one.
   const apart = (load, other, at) => load && other && load !== other && (load.to === null || load.to > at);
   const departures = [...scans.filter(s => s.leaving), ...withdrawn].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
-    .flatMap(({ time, first, view }) => first.lots.map(q => ({ id: q.epcClass, time, stands: view === first, quantity: q.quantity ?? null, uom: q.uom ?? null, load: first.loadOf.get(q) })));
+    .flatMap(scan => scan.first.lots.map(q => ({ scan, id: q.epcClass, time: scan.time, stands: scan.view === scan.first, quantity: q.quantity ?? null, uom: q.uom ?? null, load: scan.first.loadOf.get(q) })));
+  // Part of it left loose, and a container was packed after that: not one load.
+  const mixed = list => list.some((d, i) => d.stands && list.slice(i + 1).some(x => packedSince(d, x)));
   // A despatch advice is often written before the truck leaves, so a later
-  // departure answers it too. When nothing of a lot is left, all of it went.
+  // departure answers it too. When nothing of a lot is left, all of it went,
+  // unless some arrived last and was loaded again.
+  const arrivedLast = (id, time) => { const last = flow.get(id)?.at(-1)?.scan; return last !== undefined && !last.leaving && last.time <= time; };
   function unanswered(list, what) {
-    const taken = new Map(), out = new Map(), rest = new Map();
+    const taken = new Map(), out = new Map(), rest = new Map(), scanned = new Set(list.map(x => x.lot?.load).filter(Boolean));
     for (const x of list) {
       const { id, time, lot } = x;
       if (!lot) {
         if ((!left(id) || (what !== 'no step' && stayed(id, time))) && !(voidedAt.get(id) >= time) && !(uses.get(id) || []).some(u => u.time >= time)) out.set(id, x);
         continue;
       }
-      if (made.has(id) && !remains(id)) continue;
+      if (made.has(id) && !remains(id) && !(what === 'loading' && arrivedLast(id, time))) continue;
       const known = taken.get(x.bizStep) || new Set(), either = ['despatch advice', 'source or destination'].includes(x.sign);
       const all = departures.filter(d => d.id === id && (what === 'loading' ? d.time >= time : d.stands && (lot.load || either || d.time <= time)));
       taken.set(x.bizStep, known);
-      if (lot.load && all.some(d => d.load === lot.load)) continue;
+      // The same container at the same step again is the same load.
+      if (lot.load && (known.has(lot.load) || all.some(d => d.load === lot.load))) continue;
+      if (lot.load) known.add(lot.load);
       // An amount that nobody stated, in a container, only leaves with it.
       if (what === 'no step' || (lot.load && lot.quantity === null)) { out.set(id, x); continue; }
       const once = new Set(); // a container that is scanned at two steps leaves once
@@ -1524,22 +1544,29 @@ function trace(h, root, at, options = {}) {
       if (exact) { known.add(exact); continue; }
       let n = 0, sum = 0;
       while (n < free.length && sum < lot.quantity) sum = Number(addUp([sum, free[n++].quantity]));
-      if (n && sum === lot.quantity) { for (const d of free.slice(0, n)) known.add(d); continue; }
+      if (n && sum === lot.quantity && !(what === 'loading' && mixed(free.slice(0, n)))) { for (const d of free.slice(0, n)) known.add(d); continue; }
       push(rest, JSON.stringify([id, x.bizStep ?? null, lot.uom]), x);
     }
-    // Several loads that left together: every departure takes from what waits,
-    // and at the end nothing waits any more. A container that was full before
-    // the first of them is another load.
+    // Several loads that left together. A departure takes whole loads, the first
+    // or the last of those that wait; anything else was not among them. Or all of
+    // the loads left in all of the departures, whatever went with which. A
+    // container that was full before the first of them is another load, and so
+    // is everything that left after it, unless it had been loaded as well.
+    const add = (a, b) => Number(addUp([a, b]));
+    const run = (loads, amount) => { let n = 0, sum = 0; while (n < loads.length && sum < amount) sum = add(sum, loads[n++].lot.quantity); return n && sum === amount ? n : 0; };
     for (const all of rest.values()) {
       const { id, bizStep, lot: { uom } } = all[0], once = new Set();
-      const next = what !== 'loading' ? [] : departures.filter(d => d.id === id && d.uom === uom && d.quantity !== null && !taken.get(bizStep).has(d) &&
-        !all.some(x => apart(x.lot.load, d.load, d.time)) && (!d.load || (d.load.from >= all[0].time && !once.has(d.load) && once.add(d.load))));
-      let waits = 0, i = 0;
+      const next = what !== 'loading' || all.some(x => x.lot.quantity === null) ? [] : departures.filter(d => d.id === id && d.uom === uom && d.quantity !== null &&
+        !taken.get(bizStep).has(d) && !all.some(x => apart(x.lot.load, d.load, d.time)) && (!d.load || (d.load.from >= all[0].time && !once.has(d.load) && once.add(d.load))));
+      let waits = [], i = 0, sum = 0;
       for (const d of next) {
-        while (i < all.length && all[i].time <= d.time) waits = Number(addUp([waits, all[i++].lot.quantity]));
-        if (d.quantity <= waits) waits = Number(addUp([waits, -d.quantity]));
+        for (; i < all.length && all[i].time <= d.time; i++) { waits.push(all[i]); if (sum !== null) sum = add(sum, all[i].lot.quantity); }
+        const first = run(waits, d.quantity), last = first ? 0 : run(waits.toReversed(), d.quantity);
+        waits = waits.slice(first, waits.length - last);
+        sum = sum === null || sum < d.quantity ? null : add(sum, -d.quantity);
       }
-      if (i < all.length || waits > 0 || all.some(x => x.lot.quantity === null)) out.set(id, all.at(-1));
+      const others = () => departures.some(d => d.id === id && d.uom === uom && d.load && d.load.from < all[0].time && !scanned.has(d.load) && d.time >= all[0].time && d.time <= next.at(-1).time);
+      if (i < all.length || (waits.length && (sum !== 0 || mixed(next) || others()))) out.set(id, all.at(-1));
     }
     return [...out.values()];
   }

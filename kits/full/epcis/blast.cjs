@@ -471,14 +471,20 @@ function review(r) {
   // its serials count as the same goods here.
   const same = (a, b) => a === b || J.lotOf.get(a)?.has(b) || J.lotOf.get(b)?.has(a) ||
     (describe(a).item !== null && describe(a).item === describe(b).item && (describe(a).level === 'class' || describe(b).level === 'class'));
-  const unrecorded = [];
+  const unrecorded = [], emptied = new Map(); // container -> when it was emptied, and of what
+  for (const ev of h.effective) {
+    if (['AggregationEvent', 'AssociationEvent'].includes(ev.type) && ev.parentID && ev.action === 'DELETE') {
+      push(emptied, keyOf(ev.parentID), { time: instant(ev.eventTime), keys: things(ev, 'child').map(x => x.key) });
+    }
+  }
   for (const ev of h.effective) {
     if (!['AggregationEvent', 'AssociationEvent'].includes(ev.type) || !ev.parentID || ev.action === 'ADD') continue;
     const id = keyOf(ev.parentID), time = instant(ev.eventTime), children = things(ev, 'child').map(x => x.key).filter(key => !excluded(key));
     if (excluded(id) || !(near(id, time) || children.some(key => near(key, time)))) continue;
-    // What a process used may still be scanned in the drum, or taken out on paper.
+    // What a process used may still be scanned in the drum, or taken out on paper, but only once.
     const all = (J.inside.get(id) || []).filter(m => m.from <= time);
-    const here = all.filter(m => during(m, time) || (m.used !== undefined && !all.some(x => x.from > m.used && x.from < time)));
+    const gone = m => (emptied.get(id) || []).some(x => x.time > m.used && x.time < time && (!x.keys.length || x.keys.some(key => same(key, m.member))));
+    const here = all.filter(m => during(m, time) || (m.used !== undefined && !all.some(x => x.from > m.used && x.from < time) && !gone(m)));
     const missing = children.filter(key => !here.some(m => same(key, m.member)));
     if (missing.length && (near(id, time) || missing.some(key => near(key, time)))) {
       unrecorded.push({ eventID: ev.eventID, id, things: missing.slice(0, 3) });
@@ -487,10 +493,13 @@ function review(r) {
   alert('PACKING_NOT_RECORDED', 'An event shows these things in the container, but no event put them there. What shared the container with them is not followed.', unrecorded);
 
   const beside = new Set(r.beside.map(x => x.key).filter(key => !affected.has(key)));
+  // A lot on the list speaks for its serials. One that is only listed as contents
+  // does not speak for a serial that was made from the root.
+  const told = (id, serial) => (r.material.has(serial) || serial === root ? r.material.has(id) || id === root : affected.has(id));
   const lotsOf = serials => {
     const lots = new Map();
     for (const serial of serials) for (const id of J.lotOf.get(serial) || []) {
-      if (!affected.has(id) && !serials.has(id) && !lots.has(id) && leaks(id, serial)) lots.set(id, { id, serial });
+      if (!told(id, serial) && !(serials === beside && beside.has(id)) && !lots.has(id) && leaks(id, serial)) lots.set(id, { id, serial });
     }
     return [...lots.values()];
   };
