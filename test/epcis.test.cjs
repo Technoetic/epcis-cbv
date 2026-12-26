@@ -73,7 +73,7 @@ test('event, declaration and record clocks respect explicit zones and microsecon
     assert.equal(instant('2026-12-16T' + longer + 'Z'), instant('2026-12-16T' + cut + 'Z'), longer);
   }
   assert.throws(checkEvent({ ...pack, eventTimeZoneOffset: 'Z' }), /offset/i);
-  assert.throws(checkEvent({ ...ship, errorDeclaration: { declarationTime: make.eventTime } }), /precedes/);
+  assert.doesNotThrow(checkEvent({ ...ship, errorDeclaration: { declarationTime: make.eventTime } })); // the event time may be what was wrong
   assert.throws(checkEvent({ ...ship, recordTime: null }));
 });
 

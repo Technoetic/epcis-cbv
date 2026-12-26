@@ -1,6 +1,6 @@
 'use strict';
 
-const { TERMS, check, uri, instant, byTime } = require('./profile.cjs');
+const { TERMS, check, uri, expand, instant, byTime } = require('./profile.cjs');
 const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
@@ -252,7 +252,7 @@ function trace(h, root, at, options = {}) {
   check(!h.unresolved.length, 'correctiveEventIDs', 'include the missing corrective events before a recall');
   const until = at === undefined ? null : instant(at, 'at');
   const asked = root;
-  root = keyOf(root);
+  root = keyOf(expand(root, h.context?.[1])); // the documents may declare its prefix
   const alerts = [], notices = [];
   const prints = new Map();
   const print = ev => { if (!prints.has(ev)) prints.set(ev, contentKey(ev)); return prints.get(ev); };
@@ -1772,7 +1772,10 @@ function trace(h, root, at, options = {}) {
   // What the reader noticed. A disposition whose prefix nobody declared may be
   // one that this report would have listed.
   const seen = new Map(events.map(({ ev }) => [ev.eventID, ev]));
-  const noted = passOn(h, id => (seen.has(id) ? about(keysOf(seen.get(id))) : undefined), {
+  const noted = passOn(h, (id, gone) => {
+    const ev = seen.get(id) || (gone && (until === null || instant(gone.eventTime) <= until) ? gone : null);
+    return ev ? about(keysOf(ev)) : undefined;
+  }, {
     UNDECLARED_PREFIX: (close, where) => close && /\.(?:disposition|persistentDisposition)$/.test(where) && 'alert' });
   finished.push(...noted.alerts);
   notices.push(...noted.notices);
@@ -1870,7 +1873,7 @@ function lineageLeadTime(input, root, options = {}) {
 
 function leadTimeOf(h, root, options) {
   uri(root, 'root');
-  root = keyOf(root);
+  root = keyOf(expand(root, h.context?.[1])); // the documents may declare its prefix
   const until = options.at === undefined || options.at === null ? null : instant(options.at, 'at');
 
   // Fail closed: any record hidden by the fold (other than a deliberate

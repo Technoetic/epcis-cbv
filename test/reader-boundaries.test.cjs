@@ -194,8 +194,16 @@ const packed = (childEPCs, more) => own({ type: 'AggregationEvent', epcList: und
 const lots = (...quantityList) => own({ epcList: undefined, quantityList });
 const some = (quantity, uom) => lots(clean({ epcClass: LOT, quantity, uom }));
 table('identifiers are full addresses, and one that is written twice is mentioned', [
-  ['with a prefix of the document', /^Unsupported: .*written with a prefix of the context/, own({ epcList: ['ext:1001'] })],
+  ['with a prefix of the document', 'IDENTIFIER_PREFIX_EXPANDED', own({ epcList: ['ext:1001'] })],
+  ['the same address in full', 'quiet', own({ epcList: [NS + '1001'] })],
+  ['a scheme with the name of a prefix', 'quiet', own({ epcList: ['ext://1001'] })],
+  ['beside a context that nobody read', 'CONTEXT_NOT_READ IDENTIFIER_PREFIX_EXPANDED', own({ epcList: ['ext:1001'] }, [CONTEXT, 'https://example.org/context.jsonld', { ext: NS }])],
+  ['a prefix that only this context may have', 'CONTEXT_NOT_READ IDENTIFIER_PREFIX_NOT_READ', own({ epcList: ['acme:1001'] }, [CONTEXT, 'https://example.org/context.jsonld', { ext: NS }])],
   ['with a prefix of the GS1 context', /^Unsupported: .*written with a prefix of the context/, own({ epcList: ['gs1:1001'] })],
+  ['a lot with a prefix among single units', 'LOT_IN_LIST_OF_UNITS IDENTIFIER_PREFIX_EXPANDED', own({ epcList: ['gs:01/09520123456788/10/R7'] }, [CONTEXT, { gs: 'https://id.gs1.org/' }])],
+  ['a wrong check digit behind a prefix', /^InvalidInput: .*AI 01 length or check digit/, own({ epcList: ['gs:01/09520123456789/21/1'] }, [CONTEXT, { gs: 'https://id.gs1.org/' }])],
+  ['one that a prefix makes too long', /^TooLarge: .*an absolute URI of 1021 bytes/, own({ epcList: ['ext:' + 'a'.repeat(1021 - NS.length)] })],
+  ['a number that cannot be read behind a prefix', 'UNREADABLE_IDENTIFIER IDENTIFIER_PREFIX_EXPANDED', own({ epcList: ['epc:sgtin:9520123.45.1'] }, [CONTEXT, { epc: 'urn:epc:id:' }])],
   ['two children', 'quiet', packed([SERIAL, CHILD])],
   ['one child twice', 'REPEATED_MEMBER', packed([SERIAL, SERIAL])],
   ['one object twice', /^InvalidInput: .*duplicate list member/, own({ epcList: [SERIAL, SERIAL] })],

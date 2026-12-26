@@ -134,19 +134,23 @@ function fields(obj, names, path, at) {
   for (const k of Object.keys(obj)) check(known.includes(k), path, 'unknown field ' + shown(k) + '. Extensions are not allowed here');
 }
 
-// JSON-LD also allows prefix:name for an identifier. Two documents may give
-// the prefix different addresses, so an identifier has to be written in full.
+// JSON-LD also allows prefix:name for an identifier. Reports read it as the
+// full address (see eventid.cjs), because another document may write that one
+// or give the address another prefix. A prefix of GS1 names terms, not things.
 // Which prefixes a context defines that nobody read is not known.
 const SCHEMES = /^(?:https?|urn|ni|geo|did|tag|info|mailto|tel)$/i;
 function link(value, path, at) {
   uri(value, path);
-  const prefix = value.slice(0, value.indexOf(':'));
-  check(!Object.hasOwn(at.ext, prefix) && !Object.hasOwn(PREDECLARED, prefix), path,
+  const prefix = value.slice(0, value.indexOf(':')), full = expand(value, at.ext);
+  check(!Object.hasOwn(PREDECLARED, prefix), path,
     'an identifier written with a prefix of the context. JSON-LD allows it, this tool compares full addresses. Write the whole address', 'Unsupported');
-  if (at.ext[CONTEXT]?.remote.length && !SCHEMES.test(prefix) && !value.startsWith('//', prefix.length + 1)) {
+  if (full !== value) {
+    uri(full, path);
+    at.tell('notice', 'IDENTIFIER_PREFIX_EXPANDED', 'an identifier with a prefix of the document is read as its full address', path);
+  } else if (at.ext[CONTEXT]?.remote.length && !SCHEMES.test(prefix) && !value.startsWith('//', prefix.length + 1)) {
     at.tell('alert', 'IDENTIFIER_PREFIX_NOT_READ', 'may be written with a prefix from the context that is not read, and is compared as plain text', path);
   }
-  const wrong = flaw(value);
+  const wrong = flaw(full);
   if (wrong) at.tell('alert', 'UNREADABLE_IDENTIFIER', 'looks like a GS1 identifier and is compared as plain text: ' + wrong.reason, path);
   return value;
 }
@@ -318,7 +322,8 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
     const err = ev.errorDeclaration;
     const p = name('errorDeclaration');
     fields(err, 'declarationTime reason correctiveEventIDs', p, at);
-    check(instant(err.declarationTime, p + '.declarationTime') >= when, p, 'declaration precedes event');
+    // The time of the event may be what was wrong.
+    if (instant(err.declarationTime, p + '.declarationTime') < when) at.tell('notice', 'DECLARATION_BEFORE_EVENT_TIME', 'the error declaration is older than the time of its event, as it is when that time was wrong', p);
     if ('reason' in err) vocabulary('ER', err.reason, p + '.reason', at);
     const corrective = uris(err.correctiveEventIDs, p + '.correctiveEventIDs', at);
     check(!('eventID' in ev) || !corrective.includes(ev.eventID), p, 'self correction');
@@ -328,7 +333,7 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   const ids = (key, qty) => {
     const single = uris(ev[key], name(key), at, unique);
     single.forEach((id, i) => {
-      if (namesMany(id)) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot or an item number stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity', name(key) + '[' + i + ']');
+      if (namesMany(expand(id, at.ext))) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot or an item number stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity', name(key) + '[' + i + ']');
     });
     return [...single, ...quantities(ev[qty], name(qty), at)];
   };

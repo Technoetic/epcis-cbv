@@ -799,14 +799,15 @@ function identifierRetirementChain(input = {}, options = {}) {
       const h = history(docs);
       // What can hide an event, or which event another one names.
       ({ alerts } = passOn(h, () => false, {
-        IDENTIFIER_PREFIX_NOT_READ: (near, where) => /\.(?:eventID|correctiveEventIDs\[\d+\])$/.test(where) && 'alert' }));
+        IDENTIFIER_PREFIX_NOT_READ: (near, where) => /\.(?:eventID|correctiveEventIDs\[\d+\])$/.test(where) && 'alert',
+        IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, where) => /\.(?:eventID|errorDeclaration)$/.test(where) && 'alert' }));
       const byId = new Map();
       for (const ev of h.raw) {
         if (!byId.has(ev.eventID)) byId.set(ev.eventID, { originals: [], declarations: [] });
         if (ev.errorDeclaration) byId.get(ev.eventID).declarations.push(ev);
         else byId.get(ev.eventID).originals.push(ev);
       }
-      let current = input.eventID;
+      let current = expand(input.eventID, h.context[1]);
       const visited = new Set([current]);
       let corrected = false;
       let stop = false;
@@ -1732,7 +1733,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   const sensor = near => near && 'alert', named = where => /\.deviceID$/.test(where);
   const noted = notedAbout(h, events, {
     UNKNOWN_SENSOR_TERM: sensor, SENSOR_TIME_AFTER_EVENT: sensor, OWN_SENSOR_TERM: near => near && 'notice',
-    UNREADABLE_IDENTIFIER: (near, where) => named(where) && sensor(near),
+    UNREADABLE_IDENTIFIER: (near, where) => named(where) && sensor(near), IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: sensor,
     IDENTIFIER_PREFIX_NOT_READ: (near, where) => (named(where) ? near : scope && near !== undefined &&
       !/\.(?:sensorElementList|certificationInfo)\b/.test(where)) && 'alert',
   }, scope?.alerts);

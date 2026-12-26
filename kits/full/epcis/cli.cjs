@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { check, ProfileError, CONTEXT, CANONICAL } = require('./profile.cjs');
 const { history } = require('./history.cjs');
+const { queryInFull } = require('./eventid.cjs');
 const { readJSON, capture, reviewLine } = require('./input.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { trace } = require('./trace.cjs');
@@ -266,10 +267,10 @@ async function run(argv) {
     }
     const h = history(docs);
     check(!opts.effective || !h.unresolved.length, 'correctiveEventIDs', 'include missing corrective events for the effective view');
-    const events = opts.effective ? h.effective : h.raw;
-    const resultEvents = compile(where)(events);
+    const events = opts.effective ? h.effective : h.raw, asked = queryInFull(where, h);
+    const resultEvents = compile(asked)(events);
     const doc = queryDocument(h.context, resultEvents);
-    if (opts.disclosure) doc.disclosure = disclosureForLocalQuery(where, events, resultEvents,
+    if (opts.disclosure) doc.disclosure = disclosureForLocalQuery(asked, events, resultEvents,
       { effective: !!opts.effective, warnings: asWarnings(h.alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
@@ -281,7 +282,7 @@ async function run(argv) {
     window: eventWindow(opts['ge-event-time'], opts['lt-event-time']) });
   if (command === 'trace') {
     const asOfRecord = opts['as-of-record-time'];
-    const load = input => (asOfRecord === undefined ? history(input) : foldState(input, { eventTime: opts.at, recordTime: asOfRecord }));
+    const load = (input, more) => (asOfRecord === undefined ? history(input, more) : foldState(input, { eventTime: opts.at, recordTime: asOfRecord, ...more }));
     const h = db ? historyOf(read, load) : load(docs);
     const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true, notChecked: read?.notChecked,
       singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true });

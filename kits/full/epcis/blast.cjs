@@ -15,7 +15,7 @@
 // reach() is the search. blastRadius() reports it, and weightedBlastRadius()
 // in lineage.cjs adds amounts to it, so the two cannot disagree about what is
 // affected.
-const { check, uri, instant } = require('./profile.cjs');
+const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn } = require('./notes.cjs');
@@ -96,7 +96,8 @@ function reach(documents, options, report) {
   for (const p of J.processes.values()) for (const e of p.events) steps.add(e.eventID);
   J.inside = lasting(J.inside, steps);
   J.holding = lasting(J.holding, steps);
-  const root = keyOf(options.root);
+  const full = x => expand(x, h.context[1]); // the documents may declare its prefix
+  const root = keyOf(full(options.root));
 
   // An exclusion prefix may be written in any spelling that the documents use.
   const spellings = new Map(), matched = new Set(), verdicts = new Map();
@@ -105,14 +106,14 @@ function reach(documents, options, report) {
     if (!exclude.length) return false;
     if (!verdicts.has(key)) {
       const texts = [key, ...(spellings.get(key) || [])];
-      const hits = exclude.filter(prefix => texts.some(text => text.startsWith(prefix)) ||
+      const hits = exclude.filter(prefix => texts.some(text => text.startsWith(full(prefix))) ||
         (describe(prefix).gs1 && keyOf(prefix) === key));
       hits.forEach(prefix => matched.add(prefix));
       verdicts.set(key, hits.length > 0);
     }
     return verdicts.get(key);
   }
-  check(!excluded(root) && !exclude.some(prefix => options.root.startsWith(prefix)),
+  check(!excluded(root) && !exclude.some(prefix => full(options.root).startsWith(full(prefix))),
     'root', 'the root identifier is excluded from the census');
 
   // What a pallet or a crate carries later is another load. A product that
@@ -566,7 +567,7 @@ function review(r) {
   }
 
   const inUse = new Map(h.effective.map(ev => [ev.eventID, ev])), shown = new Set([root, ...r.affected.map(x => x.id)]);
-  const noted = passOn(h, id => (inUse.has(id) ? names(inUse.get(id), shown) : undefined));
+  const noted = passOn(h, (id, gone) => { const ev = inUse.get(id) || gone; return ev ? names(ev, shown) : undefined; });
   alerts.push(...noted.alerts);
   notices.push(...noted.notices);
 

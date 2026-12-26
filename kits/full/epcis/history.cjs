@@ -1,33 +1,16 @@
 'use strict';
 
-const { check, byTime, sameContent } = require('./profile.cjs');
-const { assertions } = require('./eventid.cjs');
+const { check, byTime } = require('./profile.cjs');
+const { records } = require('./eventid.cjs');
 const { notes } = require('./notes.cjs');
 
 // An eventID has one assertion and at most one error declaration. A filtered
 // query response may contain just the declaration. Never fabricate its original.
-function history(documents) {
+// refused has the IDs of events that exist and could not be read: one that is
+// named as a replacement is not missing.
+function history(documents, { refused = new Set() } = {}) {
   const note = notes();
-  const rows = new Map();
-  const { rows: events, context } = assertions(documents, note);
-  let replayed = 0;
-  for (const { event, derived } of events) {
-    const { eventID, errorDeclaration, recordTime, ...data } = event;
-    let row = rows.get(eventID);
-    if (!row) {
-      row = { data };
-      rows.set(eventID, row);
-    }
-    // A derived ID already means the same content, maybe in another spelling.
-    check(derived || sameContent(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
-    const slot = errorDeclaration ? 'declaration' : 'original';
-    if (row[slot]) {
-      check(sameContent(row[slot].errorDeclaration, errorDeclaration),
-        'errorDeclaration', 'cannot replace a declaration', 'Conflict');
-      replayed++;
-      if (derived) note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once with the same content and is counted once', { eventID });
-    } else row[slot] = event;
-  }
+  const { rows, replayed, context } = records(documents, note);
 
   const raw = [], effective = [], absentOriginals = [], unresolved = new Set();
   const pending = new Map();
@@ -38,6 +21,7 @@ function history(documents) {
     if (row.declaration) raw.push(row.declaration);
     else effective.push(row.original);
     for (const ref of refs(row)) {
+      if (refused.has(ref)) continue;
       if (!rows.has(ref)) unresolved.add(ref);
       else pending.set(ref, (pending.get(ref) || 0) + 1);
     }

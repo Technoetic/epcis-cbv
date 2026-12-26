@@ -28,11 +28,14 @@ const findings = new WeakMap();
 
 function notes() {
   const found = [];
-  const note = (kind, reason, detail, example) => { found.push({ kind, reason, detail, example }); };
+  // event goes along where the finding still counts after the event was
+  // withdrawn. It stays in memory and is not shown. since is the record time
+  // from which there was something to find.
+  const note = (kind, reason, detail, example, event, since) => { found.push({ kind, reason, detail, example, event, since }); };
   // Gives a history or a fold its alerts and notices. What is wrong with an
   // event that a cutoff hides cannot make the state before it wrong.
   note.addTo = (state, visible = () => true) => {
-    const kept = found.filter(({ kind, example }) => kind === 'notice' || example?.eventID === undefined || visible(example.eventID));
+    const kept = found.filter(({ kind, example, since }) => kind === 'notice' || example?.eventID === undefined || visible(example.eventID, since));
     findings.set(state, kept);
     return Object.assign(state, merged(kept));
   };
@@ -54,7 +57,11 @@ const GOODS = {
   CONTEXT_NOT_READ: () => 'notice',
   IDENTIFIER_PREFIX_NOT_READ: (near, path) => near !== undefined && !/\.(?:sensorElementList|certificationInfo)\b/.test(path) && 'alert',
   LOT_IN_LIST_OF_UNITS: near => near && 'alert',
-  DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named,
+  DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
+  // A guess joined this event to others.
+  IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, path) => near && !/\.(?:sensorElementList|certificationInfo)$/.test(path) && 'alert',
+  // An amount that is counted once and may have been there twice.
+  EQUAL_EVENTS_WITHOUT_ID: near => near && 'alert',
 };
 
 // Reports have one entry per reason. Where the details differ, each example has its own.
@@ -64,7 +71,8 @@ const perReason = list => Object.values(Object.groupBy(list, x => x.reason)).map
 
 /**
  * The findings of the reader that can matter to one report: { alerts, notices }.
- * near  eventID -> true, false or undefined, as above
+ * near  (eventID, event) -> true, false or undefined, as above. event is there
+ *       for a finding that counts although its event was withdrawn
  * more  rules of this report: { REASON: (near, path) => 'alert', 'notice' or nothing }
  */
 function passOn(state, near, more = {}) {
@@ -73,8 +81,8 @@ function passOn(state, near, more = {}) {
   // tell which events are meant, so they count as other events in use.
   const all = findings.get(state) || [...state.alerts || [], ...state.notices || []]
     .flatMap(({ reason, detail, count = 1, examples = [] }) => Array.from({ length: count }, (_, i) => ({ reason, detail, example: examples[i] })));
-  const { alerts, notices } = merged(all.map(({ reason, detail, example }) => {
-    const { eventID, path } = example || {}, close = eventID !== undefined ? near(eventID) : example ? undefined : false;
+  const { alerts, notices } = merged(all.map(({ reason, detail, example, event }) => {
+    const { eventID, path } = example || {}, close = eventID !== undefined ? near(eventID, event) : example ? undefined : false;
     return { reason, detail, example, kind: Object.hasOwn(rules, reason) && rules[reason](close, path) };
   }));
   return { alerts: perReason(alerts), notices: perReason(notices) };

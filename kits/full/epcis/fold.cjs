@@ -18,8 +18,8 @@ function excludedAtCutoff(state, id) { return excludedRecords.get(state)?.get(id
 // are at or before that cutoff. Original event IDs and error declarations are
 // never modified and missing replacements are never fabricated.
 const { createHash } = require('node:crypto');
-const { check, byTime, instant, sameContent } = require('./profile.cjs');
-const { assertions } = require('./eventid.cjs');
+const { check, byTime, instant } = require('./profile.cjs');
+const { records, asWritten, withID } = require('./eventid.cjs');
 const { notes } = require('./notes.cjs');
 const { contentKey } = require('./hash.cjs');
 
@@ -29,7 +29,7 @@ function byTimeContent(a, b) {
   const diff = instant(a.eventTime) - instant(b.eventTime);
   if (diff < 0n) return -1;
   if (diff > 0n) return 1;
-  const ka = contentKey(a), kb = contentKey(b);
+  const [ka, kb] = [a, b].map(e => contentKey(asWritten(e)));
   return ka < kb ? -1 : ka > kb ? 1 : a.eventID < b.eventID ? -1 : a.eventID > b.eventID ? 1 :
     Number(!!a.errorDeclaration) - Number(!!b.errorDeclaration);
 }
@@ -45,32 +45,8 @@ function foldState(documents, options = {}) {
   const eventCutoff = eventRaw === undefined || eventRaw === null ? null : instant(eventRaw, 'asOfEventTime');
   const recordCutoff = recordRaw === undefined || recordRaw === null ? null : instant(recordRaw, 'asOfRecordTime');
 
-  const note = notes();
-  const rows = new Map();
-  const { rows: events, context } = assertions(documents, note);
-  let replayed = 0;
-  for (const { event, derived } of events) {
-    const { eventID, errorDeclaration, recordTime, ...data } = event;
-    let row = rows.get(eventID);
-    if (!row) {
-      row = { data };
-      rows.set(eventID, row);
-    }
-    check(derived || sameContent(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
-    const slot = errorDeclaration ? 'declaration' : 'original';
-    const recordKey = slot + 'RecordTime';
-    const at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
-    if (row[slot]) {
-      check(sameContent(row[slot].errorDeclaration, errorDeclaration),
-        'errorDeclaration', 'cannot replace a declaration', 'Conflict');
-      replayed++;
-      if (derived) note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once with the same content and is counted once', { eventID });
-      if (at !== null && (row[recordKey] === null || at < row[recordKey])) row[recordKey] = at;
-    } else {
-      row[slot] = event;
-      row[recordKey] = at;
-    }
-  }
+  const note = notes(), refused = options.refused || new Set(); // as in history()
+  const { rows, replayed, context } = records(documents, note);
 
   const raw = [], effective = [], absentOriginals = [], unresolved = new Set();
   const ignored = [], unknownRecordTime = [], unresolvedDetails = [], absentOriginalDetails = [];
@@ -110,7 +86,7 @@ function foldState(documents, options = {}) {
         visibleDeclarations.add(id);
         raw.push(row.declaration);
         for (const ref of row.declaration.errorDeclaration.correctiveEventIDs || []) {
-          if (!rows.has(ref)) {
+          if (!rows.has(ref) && !refused.has(ref)) {
             unresolved.add(ref);
             unresolvedDetails.push({ correctiveEventID: ref, declaredBy: id, reason: 'ABSENT' });
           }
@@ -167,9 +143,10 @@ function foldState(documents, options = {}) {
   const order = contentKeyOrder ? byTimeContent : byTime;
   raw.sort(order);
   effective.sort(order);
-  const digest = createHash('sha256').update(contentKeyOrder
-    ? effective.map(e => instant(e.eventTime).toString() + '\n' + contentKey(e)).join('\n')
-    : effective.map(e => e.eventID).join('\n')).digest('hex');
+  // Over the events as they go out, so that a reader can make the same digest of them.
+  const own = effective.map(withID), effectiveEventIDs = own.map(e => e.eventID);
+  const digest = createHash('sha256').update((contentKeyOrder
+    ? own.map(e => instant(e.eventTime).toString() + '\n' + contentKey(e)) : effectiveEventIDs).join('\n')).digest('hex');
   const asOf = { eventTime: eventRaw ?? null, recordTime: recordRaw ?? null };
   const state = note.addTo({
     raw, effective, replayed, absentOriginals, unresolved: [...unresolved],
@@ -184,11 +161,11 @@ function foldState(documents, options = {}) {
         absentOriginals: absentOriginals.length, unresolvedCorrections: unresolved.size,
       },
       ignored, unknownRecordTime, unresolvedDetails, absentOriginalDetails,
-      effectiveEventIDs: effective.map(e => e.eventID),
+      effectiveEventIDs,
       stateDigest: 'sha256:' + digest,
       ...(contentKeyOrder ? { contentKeyOrder: true } : {}),
     },
-  }, id => visibleOriginals.has(id) || visibleDeclarations.has(id));
+  }, (id, since = -Infinity) => (visibleOriginals.has(id) || visibleDeclarations.has(id)) && (recordCutoff === null || since <= recordCutoff));
   if (recordCutoff !== null) {
     const excluded = new Map();
     for (const item of ignored) {

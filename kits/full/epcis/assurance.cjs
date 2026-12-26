@@ -455,7 +455,7 @@ const UNCHECKED_RECEIPT_LIMITS = [
 // requires. A hand-bumped version string cannot notice an edited rule.
 // test/receipt-binding.test.cjs derives this list from the require graph.
 const RULE_FILES = ['cbv/catalog.cjs', 'cbv/fields.cjs', 'cbv/review.cjs', 'cbv/units.cjs', 'digitallink.cjs',
-  'eventid.cjs', 'hash.cjs', 'history.cjs', 'identity.cjs', 'notes.cjs', 'profile.cjs', 'validate.cjs'];
+  'eventid.cjs', 'hash.cjs', 'history.cjs', 'identity.cjs', 'joins.cjs', 'notes.cjs', 'profile.cjs', 'validate.cjs'];
 
 function fileDigest(rel) {
   // A checkout or copy that rewrites line endings does not change a rule.
