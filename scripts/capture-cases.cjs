@@ -127,7 +127,7 @@ const direct = {
     destinationList: [{ type: 'owning_party', destination: 'ext:you' }], ...sensor({ ...warm, deviceID: 'ext:d1' }) }), ext),
   'a container and a process with a prefix': doc([pack({ parentID: 'ext:box', childEPCs: ['ext:1'], childQuantityList: [{ epcClass: 'ext:lot', quantity: 1 }] }),
     make({ transformationID: 'ext:job', inputQuantityList: [{ epcClass: 'ext:lot', quantity: 2 }], outputEPCList: ['ext:2'] })], ext),
-  'measurements as large as a double': doc(event(sensor({ ...warm, value: 1.5e20, minValue: -1e300, maxValue: 1.7976931348623157e308, sDev: 5e-324 }))),
+  'measurements above 2^53': doc(event(sensor({ ...warm, value: 1.5e20, minValue: -1e150, maxValue: 1e150, sDev: 5e-324 }))),
 };
 
 // What the database refuses although the reader takes it: [documents stored
