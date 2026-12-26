@@ -322,6 +322,8 @@ function verifyRecallUpgrade(exec, db, kitSql, checks) {
       SELECT '019b21c0-0009-7000-8000-000000000020',20,item_id,'PCB-P20','2026-12-15','DAY' FROM master.items WHERE item_code='SEMI-PCB-01';
     INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position)
       VALUES (10,'019b21c0-0001-7000-8000-000000000001','019b21c0-0009-7000-8000-000000000020','X');
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position)
+      VALUES (20,'019b21c0-0009-7000-8000-000000000020','019b21c0-0002-7000-8000-000000000001','Y');
     INSERT INTO trace.test_measurements(plant_id,exec_id,unit_id,test_step_code,spec_version,overall_pass,measurements,measured_at)
       SELECT 10,gen_random_uuid(),gen_random_uuid(),'T','1',true,'{}',date_trunc('month',now()) + make_interval(months => m) FROM unnest(ARRAY[6,7]) m;
     SET app.user_id='qa|lead'; UPDATE trace.quality_holds SET reason_detail='old|rule';`);
@@ -332,10 +334,19 @@ function verifyRecallUpgrade(exec, db, kitSql, checks) {
   const file = path.join(kitSql, '..', 'migrations', 'from_0_3_0.sql');
   const migrated = exec({ db, file });
   assert.equal(linesOf(migrated.stdout).length, 0);
-  assert.match(migrated.stderr, /1 row\(s\) of trace\.unit_genealogy point to another plant through child_unit_id/);
+  for (const column of ['child_unit_id', 'child_lot_id']) {
+    assert.ok(migrated.stderr.includes('1 row(s) of trace.unit_genealogy point to another plant through ' + column), migrated.stderr);
+  }
   assert.deepEqual(sql(totals), before);
-  assert.deepEqual(sql('SELECT table_name,column_name FROM trace.cross_plant_links; SELECT default_rows,warning FROM trace.partition_health(60);' +
-    "SELECT count(*) FROM pg_proc WHERE oid='trace.recall_shipments(int,uuid)'::regprocedure;"), ['trace.unit_genealogy|child_unit_id', '0|', '0|', '1']);
+  assert.deepEqual(sql('SELECT table_name,column_name FROM trace.cross_plant_links ORDER BY 2 DESC; SELECT default_rows,warning FROM trace.partition_health(60);' +
+    "SELECT count(*) FROM pg_proc WHERE oid='trace.recall_shipments(int,uuid)'::regprocedure;"), ['trace.unit_genealogy|child_unit_id', 'trace.unit_genealogy|child_lot_id', '0|', '0|', '1']);
+  // Plant 20 built a lot of plant 10 into its own board. The recall of plant 10
+  // cannot see that row, and says so.
+  const recall = sql("SET ROLE mes_app_rw; SET app.plant_id='10';\n" + fs.readFileSync(path.join(kitSql, 'queries', 'q02_forward_recall.sql'), 'utf8'));
+  assert.ok(recall.some(r => r.startsWith('ALERT|CROSS_PLANT_LINK|') && r.includes('LOT-SOLDER-001 (1 recorded by another plant)')), recall.join('\n'));
+  assert.ok(!recall.join().includes('PCB-P20'));
+  assert.deepEqual(sql(`BEGIN; INSERT INTO trace.quality_holds(plant_id,hold_code,target_type,reason_code,reason_detail,issued_by)
+    SELECT 20,min(hold_code),'WORK_ORDER','R','r','qa' FROM trace.quality_holds RETURNING plant_id; ROLLBACK;`), ['20']);
   assert.match(exec({ db, expectFail: true, sql: `INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position,link_status)
     VALUES (10,'019b21c0-0001-7000-8000-000000000121','019b21c0-0009-7000-8000-000000000020','Y','SCRAPPED');` }).stderr, /violates foreign key constraint/);
   // Rows of both hash rules in one chain, and one more run that changes nothing.
@@ -346,6 +357,31 @@ function verifyRecallUpgrade(exec, db, kitSql, checks) {
   exec({ db, file });
   assert.deepEqual(sql(totals), after);
   checks.push('full.44_upgrade_from_03_keeps_hashes_and_names_cross_plant_links');
+}
+
+// A role that is no superuser gets to know what it lacks before the first change.
+function verifyUpgradeRole(exec, db, kitSql, checks) {
+  const role = 'upgrader_' + db.replace(/\W/g, '');
+  const file = path.join(kitSql, '..', 'migrations', 'from_0_3_0.sql').replaceAll('\\', '/').replaceAll("'", "''");
+  const as = (who, text, expectFail = false) => exec({ db, expectFail, sql: `SET SESSION AUTHORIZATION ${who};\n${text}\n` });
+  const upgrade = expectFail => as(role, `\\i '${file}'`, expectFail);
+  exec({ sql: `CREATE DATABASE "${db}" TEMPLATE = template0 ENCODING = 'UTF8';` });
+  try {
+    const [admin] = linesOf(exec({ db, sql: 'SELECT quote_ident(session_user);' }).stdout);
+    exec({ db, sql: publishedKit('41f36eb43f20e2ed4afa4d4c41c9b86eb70d034f') + `\nCREATE ROLE ${role};` });
+    assert.match(upgrade(true).stderr, /Run the upgrade as a superuser or a role with BYPASSRLS/);
+    as(admin, `ALTER ROLE ${role} BYPASSRLS; GRANT trace_owner TO ${role};`);
+    const refused = upgrade(true).stderr;
+    assert.match(refused, new RegExp(`Role ${role} needs the rights of trace_owner and trace_ri_guard`));
+    const [, remedy] = /HINT: +Have an administrator run: (GRANT .*;)/.exec(refused);
+    assert.deepEqual(linesOf(as(admin, "SELECT to_regclass('mes.shipment_lots') IS NULL;").stdout), ['t']);
+    as(admin, remedy);
+    assert.equal(linesOf(upgrade().stdout).length, 0);
+    checks.push('full.55_upgrade_names_the_missing_membership');
+  } finally {
+    exec({ sql: `DROP DATABASE IF EXISTS "${db}" WITH (FORCE);` });
+    exec({ sql: `DO $$ BEGIN IF to_regrole('${role}') IS NOT NULL THEN DROP OWNED BY ${role}; DROP ROLE ${role}; END IF; END $$;` });
+  }
 }
 
 // The way of a managed server: the installer owns the database and may create
@@ -765,6 +801,7 @@ function verifyFullProfile(conn, pgBin, integrationPython = '', upgradeTest = fa
       verifyUpgrade(args => psqlExec(conn, pgBin, args), upgradeDb, kitSql, checks);
       verifyEpcisUpgrade(args => psqlExec(conn, pgBin, args), epcisUpgradeDb, kitSql, checks);
       verifyRecallUpgrade(args => psqlExec(conn, pgBin, args), recallUpgradeDb, kitSql, checks);
+      verifyUpgradeRole(args => psqlExec(conn, pgBin, args), `pgtrace_upgrader_${tag}`, kitSql, checks);
     }
 
     return { profile: 'full', passed: checks.length, checks: checks.sort() };

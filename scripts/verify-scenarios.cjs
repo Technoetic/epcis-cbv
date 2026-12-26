@@ -228,6 +228,7 @@ function verifyFull({ kitSql, exec, linesOf, checks }) {
   assert.deepEqual(run(imported + "SET LOCAL app.plant_id='20';" + exportEvents + ";"), ['1|0|0', '[]']);
   checks.push('full.20_epcis_lifecycle_validation_and_scoped_access');
   verifyRecallFacts({ run, query, checks });
+  verifyRecallGaps({ run, query, checks });
 }
 
 // Expected values below were counted by hand from these fixtures.
@@ -391,6 +392,125 @@ function verifyRecallFacts({ run, query, checks }) {
   checks.push('full.43_links_between_plants_refused');
 }
 
+// What a recall has to say about goods that left as an amount of their lot, about
+// stock without a record and about links that another plant recorded. Counted by
+// hand. Every fixture has a complete neighbour that must stay without an alert.
+function verifyRecallGaps({ run, query, checks }) {
+  const [q1, q2, q3, q8] = ['q01_backward_genealogy', 'q02_forward_recall', 'q03_contain_in_plant_holds', 'q08_shipment_membership'].map(query);
+  const id = n => `55555555-5555-4555-8555-${String(n).padStart(12, '0')}`;
+  const said = rows => rows.filter(r => /^(ALERT|NOTICE)\|/.test(r)).map(r => r.split('|').slice(0, 3).join(' '));
+  // Affected, shipped and still in the plant, over all lines of the product.
+  const counts = rows => rows.filter(r => /^FG-MOD-01\|(MOUNTED|DIRECT_LOT|UNMOUNTED_REWORK)\|/.test(r))
+    .map(r => r.split('|').slice(2, 5).map(Number)).reduce((a, b) => a.map((v, i) => v + b[i]), [0, 0, 0]);
+
+  // The finished lot FGL-1 has the serials SN-01 to SN-10. All 10 KG of glue GL-1
+  // went into SN-01.
+  const ten = `
+    INSERT INTO mes.material_lots(lot_id,plant_id,item_id,lot_no,supplier_lot_no,received_qty,remaining_qty,uom)
+      SELECT v.id::uuid,10,i.item_id,v.no,v.no,10,0,v.uom FROM (VALUES ('${id(1)}','RAW-SOLDER-01','GL-1','KG'),
+        ('${id(2)}','FG-MOD-01','FGL-1','EA')) v(id,item,no,uom) JOIN master.items i ON i.item_code=v.item;
+    INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,lot_id,serial_no,unit_status,work_date,shift_code)
+      SELECT ('55555555-5555-4555-8555-0000000001'||lpad(n::text,2,'0'))::uuid,10,item_id,'${id(2)}','SN-'||lpad(n::text,2,'0'),'PASS','2026-12-20','DAY'
+      FROM master.items, generate_series(1,10) n WHERE item_code='FG-MOD-01';
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position,consumed_qty) VALUES (10,'${id(101)}','${id(1)}','GLUE',10);
+    INSERT INTO mes.shipments(shipment_id,plant_id,shipment_no,customer_code,customer_name,shipped_at)
+      VALUES ('${id(900)}',10,'SHP-9','CUST-L','Demo Customer L','2026-12-21 10:00Z');\n`;
+  const amount = (n, qty, uom) => `INSERT INTO mes.shipment_lots(shipment_id,lot_id,plant_id,shipped_qty,uom) VALUES ('${id(900)}','${id(n)}',10,${qty},'${uom}');\n`;
+  const line = "INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id) VALUES ('" + id(900) + "','" + id(101) + "',10);\n";
+  for (const [name, sql, lot, expected, reasons, holds] of [
+    ['the whole lot left', amount(2, 10, 'EA'), 'GL-1', [1, 1, 0], ['ALERT SHIPPED_WITH_ITS_LOT 1'], 0],
+    ['the whole lot left, asked by the lot', amount(2, 10, 'EA'), 'FGL-1', [10, 10, 0], ['NOTICE SHIPPED_WITH_ITS_LOT 10'], 0],
+    ['a part left', amount(2, 4, 'EA'), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1],
+    ['a part left, asked by the lot', amount(2, 4, 'EA'), 'FGL-1', [10, 0, 10], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 10'], 10],
+    ['one has a line of its own, nine are an amount', line + amount(2, 9, 'EA'), 'GL-1', [1, 1, 0], [], 0],
+    ['a line of its own and in the plant', line.replace(id(101), id(102)), 'GL-1', [1, 0, 1], [], 1],
+  ]) {
+    const rows = run(ten + sql + app + q2, { supplier_lot_no: lot });
+    assert.deepEqual([counts(rows), said(rows)], [expected, reasons], name + '\n' + rows.join('\n'));
+    if (reasons.length) assert.match(rows.at(-1), /lot FGL-1 \(root_lot_id [0-9a-f-]{36}\) in SHP-9 to CUST-L$/);
+    assert.equal(run(ten + sql + app + q3, { supplier_lot_no: lot }).length, holds, name);
+  }
+  assert.deepEqual(said(run(ten + amount(2, 10, 'EA') + app + q8, { supplier_lot_no: 'GL-1' })), ['ALERT SHIPPED_WITH_ITS_LOT 1']);
+  checks.push('full.50_recall_of_units_that_left_as_an_amount_of_their_lot');
+
+  // Glue received and left, how much of it is in the one unit, what else happened.
+  const glue = (got, left, used, more = '') => {
+    const rows = run(ten + `DELETE FROM mes.shipments WHERE shipment_no='SHP-9' AND ${!/mes\.shipment/.test(more)};
+      UPDATE mes.material_lots SET received_qty=${got}, remaining_qty=${left} WHERE lot_no='GL-1';
+      UPDATE trace.unit_genealogy SET consumed_qty=${used} WHERE child_lot_id='${id(1)}';\n` + more + app + q2, { supplier_lot_no: 'GL-1' });
+    return rows.filter(r => /^(ALERT|NOTICE)\|/.test(r)).map(r => r.replace(/\|[^|]*: /, '|'));
+  };
+  const part = (qty, uom, item) => `INSERT INTO mes.material_lots(plant_id,item_id,parent_lot_id,lot_no,received_qty,remaining_qty,uom)
+    SELECT 10,item_id,'${id(1)}','GL-1-A',${qty},${qty},'${uom}' FROM master.items WHERE item_code='${item}';\n`;
+  assert.deepEqual(glue(10, 0, 10), []);
+  assert.deepEqual(glue(1000, 0, 10), ['ALERT|LOT_USE_NOT_RECORDED|1|GL-1 990 KG']);
+  assert.deepEqual(glue(1000, 0, 10, amount(1, 1, 'KG')), ['ALERT|LOT_USE_NOT_RECORDED|1|GL-1 989 KG']);
+  assert.deepEqual(glue(100, 20, 10, part(30, 'KG', 'RAW-SOLDER-01') + amount(1, 40, 'KGM')), []);
+  assert.deepEqual(glue(2, 1, 0.6667, part(0.3333, 'KG', 'RAW-SOLDER-01')), []);
+  assert.deepEqual(glue(2, 1, 0.66, part(0.33, 'KG', 'RAW-SOLDER-01')), ['ALERT|LOT_USE_NOT_RECORDED|1|GL-1 0.01 KG']);
+  assert.deepEqual(glue(100, 20, 10, amount(1, 3, 'DRUM')), ['NOTICE|LOT_USE_NOT_COMPARED|1|GL-1 70 KG']);
+  assert.deepEqual(glue(100, 0, 10, "UPDATE mes.material_lots SET qc_status='SCRAPPED' WHERE lot_no='GL-1';\n"), ['NOTICE|SCRAPPED_LOT|1|GL-1 90 KG']);
+  assert.deepEqual(glue(10, 0, 10, 'SELECT 1 FROM mes.shipments WHERE false;\n'), ['NOTICE|SHIPMENT_WITHOUT_LINE|1|SHP-9']);
+  checks.push('full.51_stock_without_a_record_is_an_amount');
+
+  // As an upgrade leaves it: the link stays, and its key is not validated.
+  const away = ten + `DELETE FROM mes.shipments WHERE shipment_no='SHP-9';
+    INSERT INTO master.plants(plant_id,plant_code,plant_name) VALUES (20,'P20','Plant 20');
+    INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,work_date,shift_code)
+      SELECT ('55555555-5555-4555-8555-0000000002'||lpad(n::text,2,'0'))::uuid,20,item_id,'TWENTY-'||n,'2026-12-20','DAY' FROM master.items, generate_series(1,2) n WHERE item_code='FG-MOD-01';
+    ALTER TABLE trace.unit_genealogy DROP CONSTRAINT fk_gen_child_lot_plant;
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position) SELECT 20,unit_id,'${id(1)}','GLUE' FROM mes.serialized_units WHERE plant_id=20;
+    ALTER TABLE trace.unit_genealogy ADD CONSTRAINT fk_gen_child_lot_plant FOREIGN KEY (plant_id, child_lot_id) REFERENCES mes.material_lots (plant_id, lot_id) NOT VALID;\n`;
+  for (const role of [app, app.replace('mes_app_rw', 'qa_recall_ro'), '']) {
+    const rows = run(away + role + q2, { supplier_lot_no: 'GL-1' });
+    assert.deepEqual(rows.filter(r => /^(ALERT|NOTICE)\|/.test(r)),
+      ['ALERT|CROSS_PLANT_LINK|2|linked to another plant, where this recall does not look: GL-1 (2 recorded by another plant)'], role);
+    assert.ok(!rows.join().includes('TWENTY') && !rows.join().includes('8555-0000000002'), 'a row of another plant is shown');
+  }
+  assert.deepEqual(said(run(away + app + q2, { supplier_lot_no: 'FGL-1' })), []);
+  const count = (plant, role = 'mes_app_rw') => `SET LOCAL ROLE ${role}; SET LOCAL app.plant_id='${plant}';
+    SELECT links FROM trace.links_in_other_plants(10, ARRAY['L'], ARRAY['${id(1)}'::uuid]);`;
+  assert.deepEqual(run(away + count(10)), ['2']);
+  // A login of the application, not a superuser that acts as it.
+  const admin = run('SELECT quote_ident(session_user);')[0];
+  const login = plant => `SET LOCAL SESSION AUTHORIZATION mes_app_rw; SET LOCAL app.plant_id='${plant}';
+    DO $$ BEGIN PERFORM set_config('app.said', links::text, true) FROM trace.links_in_other_plants(10, ARRAY['L'], ARRAY['${id(1)}'::uuid]);
+      EXCEPTION WHEN insufficient_privilege THEN PERFORM set_config('app.said', SQLERRM, true); END $$;
+    SELECT current_setting('app.said'); SET LOCAL SESSION AUTHORIZATION ${admin};`;
+  assert.deepEqual([...run(away + login(10)), ...run(away + login(20))], ['2', 'Recall plant scope mismatch']);
+  assert.match(run(away + count(10, 'edge_ingest_rw'), {}, true), /permission denied/);
+  // The other way round: plant 20 booked a part of its own into a unit of plant 10.
+  const booked = `INSERT INTO mes.material_lots(lot_id,plant_id,item_id,lot_no,received_qty,remaining_qty)
+      SELECT '${id(3)}',20,item_id,'LOT-TWENTY',1,1 FROM master.items WHERE item_code='RAW-SOLDER-01';
+    ALTER TABLE trace.unit_genealogy DROP CONSTRAINT fk_gen_parent_plant;
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position) VALUES (20,'${id(101)}','${id(3)}','X');
+    ALTER TABLE trace.unit_genealogy ADD CONSTRAINT fk_gen_parent_plant FOREIGN KEY (plant_id, parent_unit_id) REFERENCES mes.serialized_units (plant_id, unit_id) NOT VALID;\n`;
+  assert.deepEqual(run(away + booked + app + q1, { serial_no: 'SN-01' }).filter(r => r.startsWith('ALERT|')),
+    ['ALERT|CROSS_PLANT_LINK|trace.unit_genealogy|1 recorded by another plant|parent_unit_id|' + id(101)]);
+  assert.deepEqual(run(away + app + q1, { serial_no: 'SN-01' }).filter(r => r.startsWith('ALERT|')), []);
+  checks.push('full.52_links_recorded_by_another_plant_are_counted_and_not_shown');
+
+  const event = { type: 'ObjectEvent', eventID: 'https://example.org/event/audited', eventTime: '2026-12-19T00:00:00Z', eventTimeZoneOffset: '+00:00',
+    action: 'OBSERVE', epcList: ['urn:epc:id:sgtin:9521321.012345.1'] };
+  const capture = more => `SELECT inserted,declared FROM trace.capture_epcis(10,'${JSON.stringify({ '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld',
+    type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-20T00:00:00Z', epcisBody: { eventList: [{ ...event, ...more }] } })}'::jsonb);\n`;
+  const declared = { errorDeclaration: { declarationTime: '2026-12-20T00:00:00Z' } };
+  const signed = app + "SET LOCAL app.user_id='qa.lead'; SET LOCAL app.change_reason='wrong lot scanned';\n";
+  const entries = `SELECT table_name,action_type,entity_id,app_user_id,reason_text,before_data->'declaration',after_data#>>'{declaration,declarationTime}'
+    FROM audit.trace_events WHERE table_name LIKE 'trace.epcis%';\n`;
+  assert.deepEqual(run(signed + capture({}) + entries), ['1|0']);
+  assert.deepEqual(run(signed + capture({}) + capture(declared) + capture(declared) + entries + 'RESET ROLE;\n' + query('q06_audit_integrity_verify')),
+    ['1|0', '0|1', '0|0', 'trace.epcis_events|U|https://example.org/event/audited|qa.lead|wrong lot scanned|null|2026-12-20T00:00:00Z']);
+  checks.push('full.53_error_declarations_are_audited');
+
+  const hold = plant => `SET LOCAL app.plant_id='${plant}';
+    INSERT INTO trace.quality_holds(plant_id,hold_code,target_type,reason_code,reason_detail,issued_by) VALUES (${plant},'QH-1','WORK_ORDER','R','r','qa') RETURNING hold_code;\n`;
+  const second = "INSERT INTO master.plants(plant_id,plant_code,plant_name) VALUES (20,'P20','Plant 20');\n" + app;
+  assert.deepEqual(run(second + hold(10) + hold(20)), ['QH-1', 'QH-1']);
+  assert.match(run(second + hold(10) + hold(10), {}, true), /duplicate key/);
+  checks.push('full.54_hold_numbers_belong_to_a_plant');
+}
+
 function verifyLite({ kitSql, exec, linesOf, checks }) {
   const { run, query } = fixtureKit(kitSql, exec, linesOf);
   const forward = query('q01_forward_lot');
@@ -477,6 +597,19 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
   assert.deepEqual(run(lots + backward, { site_code: 'L1', part_no: 'FG-BULK', serial_code: 'FL', object_type: 'LOT' }),
     ['0|LOT|FG-BULK|FL|', '1|LOT|RAW-S|S|']);
   checks.push('lite.09_lot_and_intermediate_shipments_with_amounts');
+
+  // F8 was never shipped, so its row alone reads as "in the plant".
+  const scrap = `INSERT INTO trace.trace_event(site_code,source_system,source_event_id,event_type,subject_object_id,occurred_at,location_code,attributes)
+    SELECT 'L1','T','scrap-'||trace_code,'SCRAP',object_id,'2026-12-05 08:00Z','X',CASE trace_code WHEN 'ML' THEN '{"quantity":2,"uom":"KGM"}' ELSE '{}' END::jsonb
+    FROM trace.trace_object WHERE site_code='L1' AND trace_code IN ('F8','ML');\n`;
+  const undo = `INSERT INTO trace.event_correction(site_code,source_system,source_correction_id,target_event_id,action,reason,occurred_at)
+    SELECT 'L1','T','undo',event_id,'VOID','wrong item','2026-12-05 09:00Z' FROM trace.trace_event WHERE source_event_id='scrap-F8';\n`;
+  const scrapped = sql => run(lots + sql + forward, from).filter(r => r.startsWith('NOTICE|'));
+  assert.deepEqual(scrapped(''), []);
+  assert.deepEqual(scrapped(scrap).map(r => r.replace(/\|[^|]*: /, '|')), ['NOTICE|SCRAPPED|2|FG-SER F8, SEMI-M ML (2 KGM)']);
+  assert.deepEqual(scrapped(scrap + undo).map(r => r.replace(/\|[^|]*: /, '|')), ['NOTICE|SCRAPPED|1|SEMI-M ML (2 KGM)']);
+  assert.ok(run(lots + scrap + forward, from).includes('SERIAL|FG-SER|F8||||||'));
+  checks.push('lite.10_scrapped_items_are_not_in_the_plant');
 }
 
 module.exports = { verifyFull, verifyLite };
