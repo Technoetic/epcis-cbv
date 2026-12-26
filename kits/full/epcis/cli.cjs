@@ -8,7 +8,7 @@ const { compile, queryDocument } = require('./query.cjs');
 const { trace } = require('./trace.cjs');
 const { eventHash } = require('./hash.cjs');
 const { database, eventWindow } = require('./postgres.cjs');
-const { readForTrace, limitedRead } = require('./database-read.cjs');
+const { readForTrace, historyOf, limitedRead, answerAlerts } = require('./database-read.cjs');
 const { envelope, documentErrors } = require('./validate.cjs');
 const { foldState } = require('./fold.cjs');
 const { asWarnings, queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
@@ -211,6 +211,7 @@ async function run(argv) {
     return output(rows);
   }
   if (command === 'query') {
+    const review = alerts => reviewLine({ alerts, reviewRequired: alerts.length > 0 });
     let where = opts.where ? readJSON(opts.where) : {};
     if (where?.name && where.query && Object.keys(where).length === 2) where = where.query;
     if (db) {
@@ -220,7 +221,11 @@ async function run(argv) {
         check(!(key in where), key, 'given in the query and on the command line');
         where = { ...where, [key]: value };
       }
-      if (!opts.disclosure) return output(await db.query(where, opts.effective));
+      if (!opts.disclosure) {
+        const doc = await db.query(where, opts.effective), alerts = await answerAlerts(db, doc);
+        output(doc);
+        return review(alerts);
+      }
       compile(where);
       const base = Object.fromEntries(Object.entries(where).filter(([k]) =>
         !/^(order|eventCountLimit|maxEventCount)/.test(k)));
@@ -229,14 +234,16 @@ async function run(argv) {
       const resultEvents = compile(where)(matched);
       const doc = { ...rawDoc, epcisBody: { queryResults: { queryName: rawDoc.epcisBody.queryResults.queryName,
         resultsBody: { eventList: resultEvents } } } };
+      const alerts = await answerAlerts(db, doc);
       const ignoredBySql = Object.keys(base).filter(k =>
         /^(EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k));
       doc.disclosure = disclosureForLocalQuery(where, matched, resultEvents, {
-        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql,
+        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql, warnings: asWarnings(alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       });
-      return output(doc);
+      output(doc);
+      return review(alerts);
     }
     const h = history(docs);
     check(!opts.effective || !h.unresolved.length, 'correctiveEventIDs', 'include missing corrective events for the effective view');
@@ -248,17 +255,16 @@ async function run(argv) {
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
     output(doc);
-    return reviewLine({ alerts: h.alerts, reviewRequired: h.alerts.length > 0 });
+    return review(h.alerts);
   }
   if (command === 'validate') return validate(docs, opts.target);
   const read = db && await readForTrace(db, { root: opts.root, around: opts.around,
     window: eventWindow(opts['ge-event-time'], opts['lt-event-time']) });
-  const inputDocs = db ? read.documents : docs;
-  let h = history(inputDocs);
   if (command === 'trace') {
     const asOfRecord = opts['as-of-record-time'];
-    if (asOfRecord !== undefined) h = foldState(inputDocs, { eventTime: opts.at, recordTime: asOfRecord });
-    const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true,
+    const load = input => (asOfRecord === undefined ? history(input) : foldState(input, { eventTime: opts.at, recordTime: asOfRecord }));
+    const h = db ? historyOf(read, load) : load(docs);
+    const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true, notChecked: read?.notChecked,
       singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true });
     if (db) limitedRead(result, read);
     if (opts.disclosure) {

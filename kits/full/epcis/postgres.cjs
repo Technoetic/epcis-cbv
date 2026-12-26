@@ -97,20 +97,20 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
   return {
     limit: EVENT_LIMIT,
     count,
-    // The identifiers, processes and corrections of every event, page by page,
-    // without the rest of its content. Later pages leave out what was recorded
-    // after the first one, so that all pages show the same moment.
+    // Every event, page by page, without sensor values and certificates. Later
+    // pages leave out what was recorded after the first one, so that all pages
+    // show the same moment.
     async links(window, { after = null, until = null, size = 5000 } = {}) {
-      const heavy = ['sensorElementList', 'readPoint', 'bizLocation', 'bizStep', 'disposition', 'persistentDisposition',
-        'sourceList', 'destinationList', 'certificationInfo', 'recordTime', 'eventTimeZoneOffset'];
-      return execute("SELECT json_build_object('until', trace.epcis_utc(coalesce((c.v->>'until')::timestamptz, statement_timestamp())), " +
-        "'rows', (SELECT coalesce(json_agg(json_build_array(trace.epcis_utc(event_at), is_declaration, slim)), '[]') FROM (" +
-        "SELECT event_at, event_id, is_declaration, event - ARRAY['" + heavy.join("','") + "'] AS slim FROM " + history + within(window) +
-        " AND recorded_at <= coalesce((c.v->>'until')::timestamptz, statement_timestamp())" +
+      return execute('WITH c AS (SELECT ' + jsonValue({ after, until }) + ' AS v), page AS (' +
+        "SELECT event_at, event_id, is_declaration, prefixes, event - ARRAY['sensorElementList','certificationInfo'] AS slim FROM c, " +
+        history + within(window) + " AND recorded_at <= coalesce((c.v->>'until')::timestamptz, statement_timestamp())" +
         " AND (c.v->'after' = 'null' OR (event_at, event_id, is_declaration) > " +
         "((c.v #>> '{after,0}')::timestamptz, c.v #>> '{after,1}', (c.v #>> '{after,2}')::boolean))" +
-        ' ORDER BY event_at, event_id, is_declaration LIMIT ' + Number(size) + ') page)) FROM (SELECT ' +
-        jsonValue({ after, until }) + ' AS v) c');
+        ' ORDER BY event_at, event_id, is_declaration LIMIT ' + Number(size) + ') ' +
+        "SELECT json_build_object('until', (SELECT trace.epcis_utc(coalesce((v->>'until')::timestamptz, statement_timestamp())) FROM c), " +
+        "'rows', (SELECT coalesce(json_agg(json_build_array(trace.epcis_utc(event_at), is_declaration, slim) " +
+        "ORDER BY event_at, event_id, is_declaration), '[]') FROM page), " +
+        "'prefixes', (SELECT jsonb_object_agg(p.key, p.value) FROM page, jsonb_each(page.prefixes) p))");
     },
     // Everything recorded under these event IDs: the assertions and their declarations.
     async events(ids) {

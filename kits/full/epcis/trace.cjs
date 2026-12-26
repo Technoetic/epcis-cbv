@@ -1160,6 +1160,14 @@ function trace(h, root, at, options = {}) {
     }
   }
 
+  // Events that the caller knows of and could not hand over. They can concern
+  // these goods as long as the others do not say what became of all of them.
+  if (options.notChecked) {
+    const last = events.at(-1)?.time;
+    (last !== undefined && (hides(last) || (resting ||= restingPlaces()).size) ? alerts : notices).push({ reason: 'OTHER_EVENTS_NOT_CHECKED', count: options.notChecked,
+      detail: 'events that nothing connects with the goods were not looked at; goods can be in a container of which nobody recorded the contents' });
+  }
+
   // Goods that were written into a container only after it had gone.
   const lateFor = (m, id) => {
     const past = (moves.get(m.container) || []).filter(s => s.time < m.from), last = past.at(-1);
