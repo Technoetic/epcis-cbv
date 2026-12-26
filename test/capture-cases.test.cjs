@@ -16,7 +16,7 @@ const { validateDocument, envelope } = require(kit('epcis/validate.cjs'));
 const { PINNED, CONTEXT, NAMES, TERMS, ProfileError } = require(kit('epcis/profile.cjs'));
 const { compile } = require(kit('epcis/query.cjs'));
 const { listen } = require(kit('epcis/http.cjs'));
-const { taken, direct, refused, unread } = require('../scripts/capture-cases.cjs');
+const { taken, refused, unread } = require('../scripts/capture-cases.cjs');
 
 const list = doc => doc.epcisBody.eventList;
 const sql = ['03_epcis.sql', '03_epcis_capture.sql'].map(name => fs.readFileSync(kit('sql', name), 'utf8')).join('\n');
@@ -48,7 +48,7 @@ test('the command line sends one address, one object of prefixes and the events 
     assert.deepEqual(own(envelope(sent).ext), own(envelope(doc).ext), name);
     validateDocument(sent);
   }
-  assert.ok(Object.keys(taken).length > 40 && Object.keys(direct).length > 0);
+  assert.ok(Object.keys(taken).length > 40);
 });
 
 test('an address that nobody reads is refused before anything is sent, with the way out', async () => {

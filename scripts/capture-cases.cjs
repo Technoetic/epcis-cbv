@@ -117,10 +117,7 @@ const taken = {
 
   'the time of recording': doc(event({ recordTime: '2026-12-16T13:01:00+09:00' })),
   'the same event twice': (() => { const e = event(); return doc([e, { ...e, recordTime: LATER }]); })(),
-};
-
-// More that the SQL function takes from any caller.
-const direct = {
+  'times with seven digits': doc(event({ eventTime: '2026-12-16T13:00:00.1234567+09:00', recordTime: '2026-12-16T13:01:00.0000009+09:00' })),
   'a declaration that is older than the wrong time': corrected({ declarationTime: EARLIER }),
   'identifiers with a prefix of the document': corrected({}, event({ eventID: 'ext:e1', epcList: ['ext:1001'], readPoint: { id: 'ext:dock1' }, bizLocation: { id: 'ext:hall' },
     bizTransactionList: [{ type: 'po', bizTransaction: 'ext:po1' }], sourceList: [{ type: 'owning_party', source: 'ext:me' }],
@@ -149,4 +146,4 @@ const refused = {
 // function for other callers.
 const unread = doc(event(), [GS1, 'https://example.com/context.jsonld']);
 
-module.exports = { taken, direct, refused, unread };
+module.exports = { taken, refused, unread };

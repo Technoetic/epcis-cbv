@@ -132,13 +132,12 @@ function verifyDocuments(run) {
   // Every document of capture-cases.cjs, once as it is and once as the command
   // line sends it. The events come back as their author wrote them.
   const envelopes = [];
-  for (const [name, d] of Object.entries({ ...cases.taken, ...cases.direct })) {
+  for (const [name, d] of Object.entries(cases.taken)) {
     envelopes.push([name, d]);
-    if (!(name in cases.taken)) continue;
     const store = { capture: async tidy => { envelopes.push([name + ', tidied', tidy]); return { errors: [] }; } };
     send(store, d).catch(() => {}); // a refusal leaves no second envelope, see the count below
   }
-  assert.equal(envelopes.length, 2 * Object.keys(cases.taken).length + Object.keys(cases.direct).length);
+  assert.equal(envelopes.length, 2 * Object.keys(cases.taken).length);
   const everything = "SELECT jsonb_agg(event - 'recordTime') FROM trace.epcis_history;\n";
   const returned = run(envelopes.map(([, d]) => 'SAVEPOINT s;\n' + capture(d) + capture(d) + everything + 'ROLLBACK TO s;\n').join(''));
   assert.equal(returned.length, 3 * envelopes.length);
@@ -166,7 +165,7 @@ function verifySpellings(run) {
     WHERE trace.epcis_term(x.value->>0, x.value->1) = x.value->>2;`), [String(spelled.length)]);
   // The same question to the database and to the events themselves.
   const stored = ['terms with the prefix cbv:', 'terms as web addresses', 'own terms', 'identifiers with a prefix of the document', 'plain']
-    .map(name => cases.taken[name] || cases.direct[name]);
+    .map(name => cases.taken[name]);
   const { ext } = stored[2]['@context'][1];
   const questions = [
     ...spellings('BizStep', 'shipping').map(v => ({ EQ_bizStep: [v] })),
