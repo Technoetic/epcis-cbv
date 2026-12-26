@@ -1,5 +1,7 @@
 -- ==============================================================================
 -- [Lite Query 02] Backward Trace (Finished Serial F1 -> Effective Upstream Materials)
+-- For a finished lot set object_type=LOT and put the lot number into serial_code.
+-- The first row is the item itself. No row at all means there is no such item.
 -- ==============================================================================
 \if :{?site_code}
 \else
@@ -13,6 +15,10 @@
 \else
 \set serial_code 'F1'
 \endif
+\if :{?object_type}
+\else
+\set object_type 'SERIAL'
+\endif
 
 -- Each level contains only previously unseen nodes. A batch that branches
 -- and rejoins repeatedly must not enumerate every path just to find one lot.
@@ -20,7 +26,7 @@ WITH RECURSIVE levels(frontier, visited, depth) AS (
     SELECT ARRAY[object_id], ARRAY[object_id], 0
     FROM trace.trace_object
     WHERE site_code = :'site_code'
-      AND object_type = 'SERIAL'
+      AND object_type = :'object_type'
       AND part_no = :'part_no'
       AND trace_code = :'serial_code'
     UNION ALL

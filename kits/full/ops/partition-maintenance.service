@@ -1,0 +1,16 @@
+# ==============================================================================
+# /etc/systemd/system/partition-maintenance.service
+# Started by partition-maintenance.timer. For the native partitions only.
+# The metrics file is replaced only after a successful run, so a failing job
+# shows up as an old timestamp (alert TracePartitionCheckMissing).
+# ==============================================================================
+[Unit]
+Description=Create the next monthly traceability partitions and report how long they last
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+UMask=0022
+Environment=METRICS_DIR=/var/lib/node_exporter/textfile_collector
+ExecStart=/bin/sh -c 'psql -X -q -A -t -v ON_ERROR_STOP=1 -d mes_traceability -f /etc/traceability/partition_maintenance.sql > "$METRICS_DIR/traceability_partitions.tmp" && mv "$METRICS_DIR/traceability_partitions.tmp" "$METRICS_DIR/traceability_partitions.prom"'

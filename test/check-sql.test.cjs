@@ -150,6 +150,9 @@ test('T15 judges every connection, and says so when it cannot read one', () => {
 const wal = "import os, sqlite3\nos.makedirs('d', exist_ok=True)\nc = sqlite3.connect('d/x')\nc.execute('PRAGMA journal_mode = WAL')\nc.execute('PRAGMA busy_timeout = 5000')\nc.execute('BEGIN IMMEDIATE')";
 const parent = 'CREATE TABLE prod.log (id int, at timestamptz) PARTITION BY RANGE (at);\n';
 const calibration = 'CREATE TABLE master.equipment_calibrations (equip_id bigint, valid_period tstzrange);\n';
+const SHIPPED = 'CREATE TABLE mes.shipments (shipment_id uuid, customer_name text);\n';
+const SHIPPED_LOTS = 'CREATE TABLE mes.shipment_lots (shipment_id uuid, lot_id uuid, shipped_qty numeric, uom text, handling_unit_no text);\n';
+const delivered = (columns) => `CREATE TABLE sales.deliveries (id int, customer_id int);\nCREATE TABLE sales.delivery_lines (delivery_id int, ${columns});`;
 const swap = (insert) => `WITH unmounted AS (UPDATE trace.unit_genealogy SET link_status = 'UNMOUNTED' WHERE edge_id = 1 RETURNING *) INSERT INTO trace.unit_genealogy (parent_unit_id) ${insert};`;
 const tenant = (using) => `CREATE TABLE lots (id bigint, site_id int);\nALTER TABLE ONLY lots ENABLE ROW LEVEL SECURITY;\nALTER TABLE lots\n  FORCE ROW LEVEL SECURITY;\nCREATE POLICY p ON lots USING (${using});\n`;
 const SITE = "site_id = NULLIF(current_setting('app.site_id', true), '')::int";
@@ -193,6 +196,15 @@ test('the other controls read other spellings of the same thing', () => {
     ['T07', 'fail', 'gone with its column', `${calibration}ALTER TABLE master.equipment_calibrations ADD EXCLUDE USING gist (equip_id WITH =, valid_period WITH &&);\nALTER TABLE master.equipment_calibrations DROP COLUMN valid_period;`, 'full'],
     ['T08', 'pass', 'quoted names', 'CREATE TABLE "mes"."shipments" (id int); CREATE TABLE "mes"."shipment_units" (id int);', 'full'],
     ['T08', 'fail', 'names only in a string', "CREATE TABLE mes.x (id int); SELECT 'mes.shipments mes.shipment_units';", 'full'],
+    ['T08', 'fail', 'lots alone say nothing about units', `${SHIPPED}${SHIPPED_LOTS}`, 'full'],
+    ['T08', 'fail', 'the units are dropped, the lots stay', `${SHIPPED}CREATE TABLE mes.shipment_units (shipment_id uuid, unit_id uuid);\n${SHIPPED_LOTS}DROP TABLE mes.shipment_units;`, 'full'],
+    ['T08', 'pass', 'own table with a serial', delivered('serial_no text'), 'full'],
+    ['T08', 'pass', 'own table with a unit ID', delivered('product_unit_id uuid'), 'full'],
+    ['T08', 'fail', 'a price per unit names no product', delivered('item text, qty numeric, unit_price numeric'), 'full'],
+    ['T08', 'fail', 'a unit of measure names no product', delivered('item text, qty numeric, unit text'), 'full'],
+    ['T08', 'fail', 'a box names no product', delivered('handling_unit_id int'), 'full'],
+    ['T08', 'pass', 'unknown project with a serial', delivered('serial_no text')],
+    ['T08', 'not_checked', 'unknown project with a price per unit', delivered('item text, qty numeric, unit_price numeric')],
     ['T10', 'pass', 'SELECT FROM unmounted', swap('SELECT parent_unit_id FROM unmounted')],
     ['T10', 'fail', 'no guard', swap('VALUES (1)')],
     ['T11', 'fail', 'pg_try_advisory_lock', 'SELECT pg_try_advisory_lock(1);'],

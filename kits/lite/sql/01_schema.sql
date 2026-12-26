@@ -47,6 +47,8 @@ CREATE TABLE trace.trace_event (
     work_order        text,
     result_code       text,
     reference_no      text,
+    -- A SHIP event carries "customer" here, and for a LOT also "quantity" and "uom".
+    -- One lot shipped to two customers is two events.
     attributes        jsonb NOT NULL DEFAULT '{}'::jsonb,
 
     CONSTRAINT uq_source_event

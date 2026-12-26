@@ -2,6 +2,9 @@
 -- [Full Query 04] PG 17 Atomic Rework Component Replacement
 -- Guards remount INSERT with WHERE EXISTS (SELECT 1 FROM unmounted) so an invalid
 -- parent/position or already-unmounted slot never creates a duplicate MOUNTED row.
+-- Removes exactly one part. When the position holds several (two bolts, four
+-- chips), name the one that came out with old_serial_no, old_lot_no or
+-- old_edge_id. Without a name the script stops with an error and changes nothing.
 -- ==============================================================================
 \if :{?plant_id}
 \else
@@ -19,6 +22,18 @@
 \else
 \set bom_position 'PCB_MAIN'
 \endif
+\if :{?old_serial_no}
+\else
+\set old_serial_no ''
+\endif
+\if :{?old_lot_no}
+\else
+\set old_lot_no ''
+\endif
+\if :{?old_edge_id}
+\else
+\set old_edge_id ''
+\endif
 \if :{?unmount_reason}
 \else
 \set unmount_reason 'AOI Solder Bridge Defect - Rework #RW-2026-881'
@@ -30,15 +45,16 @@ WITH unmounted AS (
         unmounted_at   = now(),
         unmount_reason = :'unmount_reason'
     WHERE plant_id       = :plant_id
-      AND parent_unit_id = :'parent_unit_id'::uuid
-      AND bom_position   = :'bom_position'
+      AND edge_id        = (SELECT trace.rework_slot(:plant_id, :'parent_unit_id'::uuid, :'bom_position',
+                                                     :'old_serial_no', :'old_lot_no', nullif(:'old_edge_id','')::uuid))
       AND link_status    = 'MOUNTED'
     RETURNING
         edge_id,
         child_unit_id          AS old_child_unit_id,
         'MOUNTED'::varchar(20) AS prev_status,
         link_status            AS curr_status,
-        unmounted_at
+        unmounted_at,
+        child_lot_id           AS old_child_lot_id
 ),
 remounted AS (
     INSERT INTO trace.unit_genealogy (
@@ -54,4 +70,5 @@ remounted AS (
     WHERE EXISTS (SELECT 1 FROM unmounted)
     RETURNING edge_id AS new_edge_id, child_unit_id AS new_child_unit_id, mounted_at
 )
-SELECT u.*, r.* FROM unmounted u CROSS JOIN remounted r;
+SELECT u.edge_id, u.old_child_unit_id, u.prev_status, u.curr_status, u.unmounted_at, r.*, u.old_child_lot_id
+FROM unmounted u CROSS JOIN remounted r;

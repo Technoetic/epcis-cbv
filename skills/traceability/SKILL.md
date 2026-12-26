@@ -63,7 +63,7 @@ Run it only when the user asks, against `127.0.0.1` / `::1` or a temporary clust
 node "${CLAUDE_PLUGIN_ROOT}/scripts/verify-postgres.cjs" --pg-bin "<path-to-pg17-bin>" --profile both --json
 ```
 
-The default covers 39 scenarios. Add `--integration-python <executable> --upgrade-test` for 45 checks; this needs `test/requirements.txt` and the Git history of v0.1.0 and v0.2.0. An existing disposable server goes in `--disposable "<loopback URL without password>"`. Pass `PGTRACE_FIXTURE_PASSWORD` in the environment.
+The default covers 47 scenarios. Add `--integration-python <executable> --upgrade-test` for 54 checks; this needs `test/requirements.txt` and the Git history of v0.1.0, v0.2.0 and v0.3.0. An existing disposable server goes in `--disposable "<loopback URL without password>"`. Pass `PGTRACE_FIXTURE_PASSWORD` in the environment.
 
 ## Report honestly
 

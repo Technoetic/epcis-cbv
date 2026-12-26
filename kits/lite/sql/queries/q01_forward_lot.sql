@@ -1,7 +1,21 @@
--- [Lite Query 01] Reachable shipments and terminal serials for one source lot.
--- Pass finished_part_no to choose a specific product, including intermediate nodes.
+-- [Lite Query 01] Who received something made from one source lot.
+-- Two results: the serials and lots that were reached, and what this answer could
+-- not see. Read the second one before you act on the first.
+--
+-- 1. One row per shipment of a reached item: finished serials, finished lots with
+--    the shipped amount, shipped intermediates, and the source lot itself when it
+--    was sold on. Items that were never shipped and never used follow with empty
+--    shipment columns: those are still in the plant.
+-- 2. ALERT rows mean that the list may be incomplete. No row means nothing was
+--    found missing.
+--
+-- Pass finished_part_no to choose one product, serials or lots, shipped or not.
 -- Historical outgoing edges disqualify an unshipped intermediate from becoming a
 -- finished product just because a downstream assembly was voided.
+--
+-- A SHIP event names its customer in attributes.customer, and for a lot the amount
+-- in attributes.quantity and attributes.uom. Amounts are shown as recorded and
+-- never added up or converted. Other sites of the same database are not searched.
 \if :{?site_code}
 \else
 \set site_code 'P1'
@@ -33,17 +47,98 @@ WITH RECURSIVE descendants(object_id) AS (
     JOIN trace.v_effective_event ve
       ON ve.site_code = g.site_code AND ve.event_id = g.event_id
 )
-SELECT DISTINCT o.object_type, o.part_no, o.trace_code,
-       e.reference_no AS shipment_no, e.occurred_at AS shipped_at
+SELECT o.object_type, o.part_no, o.trace_code,
+       e.reference_no AS shipment_no, e.occurred_at AS shipped_at,
+       e.attributes ->> 'customer' AS customer,
+       CASE WHEN o.object_type = 'LOT' THEN e.attributes ->> 'quantity'
+            WHEN e.event_id IS NOT NULL THEN '1' END AS shipped_qty,
+       CASE WHEN o.object_type = 'LOT' THEN e.attributes ->> 'uom'
+            WHEN e.event_id IS NOT NULL THEN 'EA' END AS uom,
+       e.source_event_id
 FROM descendants d
 JOIN trace.trace_object o ON o.site_code = :'site_code' AND o.object_id = d.object_id
 LEFT JOIN trace.v_effective_event e
   ON e.site_code = o.site_code AND e.subject_object_id = o.object_id
  AND e.event_type = 'SHIP'
-WHERE o.object_type = 'SERIAL'
-  AND CASE WHEN :'finished_part_no' <> '' THEN o.part_no = :'finished_part_no'
-           ELSE e.event_id IS NOT NULL OR NOT EXISTS (
-               SELECT 1 FROM trace.genealogy_edge h
-               WHERE h.site_code = o.site_code AND h.input_object_id = o.object_id
-           ) END
-ORDER BY o.trace_code, o.part_no, e.reference_no, e.occurred_at;
+WHERE CASE WHEN :'finished_part_no' <> '' THEN o.part_no = :'finished_part_no'
+           ELSE e.event_id IS NOT NULL OR (
+               (o.object_type, o.part_no, o.trace_code) <> ('LOT', :'part_no', :'lot_code')
+               AND NOT EXISTS (
+                   SELECT 1 FROM trace.genealogy_edge h
+                   WHERE h.site_code = o.site_code AND h.input_object_id = o.object_id
+               )) END
+ORDER BY o.trace_code, o.part_no, o.object_type, e.reference_no, e.occurred_at, e.source_event_id;
+
+-- 2. What this answer could not see.
+WITH RECURSIVE descendants(object_id) AS (
+    SELECT object_id
+    FROM trace.trace_object
+    WHERE site_code = :'site_code' AND object_type = 'LOT'
+      AND part_no = :'part_no' AND trace_code = :'lot_code'
+    UNION
+    SELECT g.output_object_id
+    FROM descendants d
+    JOIN trace.genealogy_edge g
+      ON g.site_code = :'site_code' AND g.input_object_id = d.object_id
+    JOIN trace.v_effective_event ve
+      ON ve.site_code = g.site_code AND ve.event_id = g.event_id
+),
+reached AS (
+    SELECT o.object_id, o.object_type, o.part_no, o.trace_code, e.event_id, e.attributes,
+           o.trace_code || ' in ' || coalesce(e.reference_no, e.source_event_id) AS shipment
+    FROM descendants d
+    JOIN trace.trace_object o ON o.site_code = :'site_code' AND o.object_id = d.object_id
+    LEFT JOIN trace.v_effective_event e
+      ON e.site_code = o.site_code AND e.subject_object_id = o.object_id
+     AND e.event_type = 'SHIP'
+)
+SELECT g.level, g.reason, cardinality(g.found) AS count,
+       g.meaning || ': ' || array_to_string(g.found[1:5], ', ')
+           || CASE WHEN cardinality(g.found) > 5 THEN ', ...' ELSE '' END AS detail
+FROM (VALUES
+    ('ALERT', 'SOURCE_LOT_NOT_FOUND',
+     'this site has no such lot, so nothing was searched', ARRAY(
+        SELECT :'part_no' || ' ' || :'lot_code'
+        WHERE NOT EXISTS (SELECT 1 FROM descendants))),
+    ('ALERT', 'SHIPMENT_WITHOUT_CUSTOMER',
+     'shipped, but attributes.customer is empty, so nobody can be notified', ARRAY(
+        SELECT r.shipment FROM reached r
+        WHERE r.event_id IS NOT NULL AND coalesce(btrim(r.attributes ->> 'customer'), '') = ''
+        ORDER BY r.shipment)),
+    ('ALERT', 'LOT_SHIPMENT_WITHOUT_AMOUNT',
+     'a lot was shipped, but attributes.quantity is not a positive number or attributes.uom is empty', ARRAY(
+        SELECT r.shipment FROM reached r
+        WHERE r.event_id IS NOT NULL AND r.object_type = 'LOT'
+          AND (coalesce(r.attributes ->> 'quantity', '') !~ '^[0-9]+([.][0-9]+)?$'
+               OR r.attributes ->> 'quantity' !~ '[1-9]'
+               OR coalesce(btrim(r.attributes ->> 'uom'), '') = '')
+        ORDER BY r.shipment)),
+    ('ALERT', 'SHIPMENT_WITHOUT_OBJECT',
+     'this SHIP event of the site names no serial or lot, so it may carry a reached one', ARRAY(
+        SELECT coalesce(e.reference_no, e.source_event_id)
+        FROM trace.v_effective_event e
+        WHERE e.site_code = :'site_code' AND e.event_type = 'SHIP' AND e.subject_object_id IS NULL
+          AND EXISTS (SELECT 1 FROM descendants)
+        ORDER BY 1)),
+    ('NOTICE', 'SHIPPED_UNDER_ANOTHER_PART_NO',
+     'shipped too, but finished_part_no leaves it out of the list', ARRAY(
+        SELECT r.part_no || ' ' || r.shipment FROM reached r
+        WHERE r.event_id IS NOT NULL AND :'finished_part_no' <> '' AND r.part_no <> :'finished_part_no'
+        ORDER BY 1)),
+    ('NOTICE', 'LOOSE_INTERMEDIATE',
+     'every use of this item was voided, so it is in the plant and in no other item', ARRAY(
+        SELECT r.part_no || ' ' || r.trace_code FROM reached r
+        WHERE r.event_id IS NULL
+          AND EXISTS (SELECT 1 FROM trace.genealogy_edge h
+                      WHERE h.site_code = :'site_code' AND h.input_object_id = r.object_id)
+          AND NOT EXISTS (SELECT 1 FROM trace.genealogy_edge h
+                          JOIN trace.v_effective_event ve
+                            ON ve.site_code = h.site_code AND ve.event_id = h.event_id
+                          WHERE h.site_code = :'site_code' AND h.input_object_id = r.object_id)
+          AND NOT EXISTS (SELECT 1 FROM trace.v_effective_event x
+                          WHERE x.site_code = :'site_code' AND x.subject_object_id = r.object_id
+                            AND x.event_type = 'SCRAP')
+        ORDER BY 1))
+) AS g(level, reason, meaning, found)
+WHERE cardinality(g.found) > 0
+ORDER BY g.level, g.reason;

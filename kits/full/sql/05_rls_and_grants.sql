@@ -2,7 +2,7 @@
 -- [PG 17 Full Kit 05] Complete Multi-Plant RLS & Least-Privilege RBAC Grants
 -- Re-runnable (idempotent): re-run after adding any new monthly partition or
 -- plant-scoped table so child partitions also carry policies and lack direct grants.
--- Run as: postgres superuser (after 01..04).
+-- Run as: the role that ran 00_database_roles.sql (after 01..04).
 -- ==============================================================================
 
 -- 1. Enable + FORCE RLS on ALL plant_id tables across master, mes, trace (parents AND leaf partitions)
@@ -49,6 +49,46 @@ BEGIN
     END LOOP;
 END $capture$;
 
+-- trace.partition_health() counts, and trace.make_month_partitions() moves, the
+-- rows of all plants in the default partitions. Both run as trace_owner. The
+-- policy is on the partition itself, so it opens nothing through the parent.
+DO $maintenance$
+DECLARE
+    tbl regclass;
+BEGIN
+    FOR tbl IN
+        SELECT p.partdefid::regclass FROM pg_partitioned_table p
+        WHERE p.partrelid IN ('trace.operation_executions'::regclass, 'trace.test_measurements'::regclass)
+          AND p.partdefid <> 0
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS maintenance_owner ON %s', tbl);
+        EXECUTE format('CREATE POLICY maintenance_owner ON %s FOR ALL TO trace_owner USING (true) WITH CHECK (true)', tbl);
+    END LOOP;
+END $maintenance$;
+-- A new partition inherits the row triggers of its parent, and PostgreSQL asks
+-- the role that attaches it for the right to use their functions.
+GRANT EXECUTE ON FUNCTION trace.enforce_equipment_calibration(), trace.register_fact() TO trace_owner;
+
+-- The calibration and receipt triggers run as trace_ri_guard. That role bypasses
+-- RLS when a superuser installed the kit. Elsewhere these policies give it the
+-- same reach: read calibrations and executions, lock a calibration, add a receipt.
+DO $guard$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN SELECT * FROM (VALUES
+        ('master.equipment_hierarchy',    'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('master.equipment_calibrations', 'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('master.equipment_calibrations', 'ri_guard_lock', 'UPDATE', 'USING (true) WITH CHECK (false)'),
+        ('trace.operation_executions',    'ri_guard_read', 'SELECT', 'USING (true)'),
+        ('trace.ingest_receipts',         'ri_guard_add',  'INSERT', 'WITH CHECK (true)')
+    ) AS v(tbl, pol, cmd, rule)
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON %s', r.pol, r.tbl);
+        EXECUTE format('CREATE POLICY %I ON %s FOR %s TO trace_ri_guard %s', r.pol, r.tbl, r.cmd, r.rule);
+    END LOOP;
+END $guard$;
+
 -- 2. master.equipment_calibrations has no plant_id column -> isolate through equipment_hierarchy
 ALTER TABLE master.equipment_calibrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE master.equipment_calibrations FORCE ROW LEVEL SECURITY;
@@ -64,6 +104,25 @@ CREATE POLICY plant_isolation ON master.equipment_calibrations
               AND e.plant_id = NULLIF(current_setting('app.plant_id', true), '')::smallint
         )
     );
+
+-- A superuser loads master data and shipments of any plant. An installer that
+-- neither is one nor bypasses RLS needs a policy of its own for that.
+DO $installer$
+DECLARE
+    r record;
+BEGIN
+    IF (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN
+        RETURN;
+    END IF;
+    FOR r IN
+        SELECT c.oid::regclass AS tbl FROM pg_class c
+        WHERE c.relkind IN ('r', 'p') AND c.relrowsecurity
+          AND c.relnamespace IN ('master'::regnamespace, 'mes'::regnamespace, 'trace'::regnamespace)
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS installer_admin ON %s', r.tbl);
+        EXECUTE format('CREATE POLICY installer_admin ON %s FOR ALL TO %I USING (true) WITH CHECK (true)', r.tbl, current_user);
+    END LOOP;
+END $installer$;
 
 -- 3. Audit tables: read-only plant isolation (NEVER FORCE RLS on audit tables so
 --    SECURITY DEFINER trigger owner trace_owner can append regardless of session setting)
@@ -118,7 +177,8 @@ BEGIN
 END $rev$;
 
 -- pgAudit object-level audit role grants (also covers direct tampering attempts on audit.trace_events)
-GRANT UPDATE, DELETE ON mes.serialized_units, mes.material_lots, trace.quality_holds, trace.unit_genealogy, audit.trace_events TO trace_auditor;
+GRANT UPDATE, DELETE ON mes.serialized_units, mes.material_lots, mes.shipments, mes.shipment_units, mes.shipment_lots,
+                         trace.quality_holds, trace.unit_genealogy, audit.trace_events TO trace_auditor;
 
 -- Optional: uncomment if edge_ingest_rw calls trace.record_operation_with_interlock() directly
 -- GRANT UPDATE (last_op_seq, unit_status, updated_at) ON mes.serialized_units TO edge_ingest_rw;

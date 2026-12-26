@@ -24,7 +24,7 @@ createdb mes_traceability
 psql -X -v ON_ERROR_STOP=1 -d mes_traceability -f install.sql
 ```
 
-`install.sql`은 관리자 계정으로 한 번만 실행합니다. 중간에 실패하면 전부 취소됩니다.
+`install.sql`은 관리자 계정으로 한 번만 실행합니다. 관리자 계정이 없는 관리형 서버에서는 `CREATEROLE` 권한이 있는 데이터베이스 소유자로 실행하고, `WARNING` 줄이 알려 주는 일을 마칩니다. 중간에 실패하면 전부 취소됩니다.
 
 시험 데이터가 필요하면 빈 시험 데이터베이스에서만 다음을 실행합니다.
 
@@ -32,7 +32,7 @@ psql -X -v ON_ERROR_STOP=1 -d mes_traceability -f install.sql
 psql -X -v ON_ERROR_STOP=1 -d mes_traceability -f sql/07_demo_seed.sql
 ```
 
-월별 파티션은 2026년 10월부터 2027년 3월까지만 만들어집니다. 그 뒤의 달은 `sql/02_partitions_native.sql`의 날짜를 고쳐 미리 만들고, 만든 뒤 `sql/05_rls_and_grants.sql`과 `sql/06_autovacuum.sql`을 다시 실행합니다. `pg_partman`을 쓰려면 `sql/02_partitions_partman.sql`을 네이티브 파일 대신 사용합니다. 둘을 함께 쓰지 않습니다.
+월별 파티션은 설치한 달의 두 달 전부터 24개월 뒤까지 만듭니다. 저절로 늘지 않으므로 `ops/partition_maintenance.sql`을 날마다 실행하도록 등록합니다. 예제는 `ops/partition-maintenance.timer`에 있습니다. `pg_partman`을 쓰려면 `sql/02_partitions_partman.sql`을 네이티브 파일 대신 사용합니다. 둘을 함께 쓰지 않습니다.
 
 ## 바꿀 값
 
