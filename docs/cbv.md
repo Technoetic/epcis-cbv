@@ -303,7 +303,7 @@ node scripts/epcis.cjs cbv party --file kits/full/examples/cbv/route.json --mapp
 
 [Full 저장과 HTTP 실습](epcis.md)에 쓰는 `capture` 또는 `serve` 명령에 `--cbv compliant`나 `--cbv compatible`을 추가합니다. 수신 규칙은 서버를 시작하는 사람이 고릅니다. 요청 헤더로 바꿀 수 없습니다. `POST /events`와 `POST /capture` 모두 적용됩니다. 묶음은 202를 받은 후 작업 결과를 조회하세요.
 
-기본 `rollback`은 오류 시 문서 전체를 저장하지 않습니다. `proceed`에서는 정상 사건만 저장하고 오류 인덱스를 반환합니다. 오류 선언이 하나라도 있으면 `rollback`만 허용합니다. 저장 단계의 CBV 검사는 오류를 차단합니다. 경고와 사용 어휘는 사전에 `cbv validate`로 확인하세요.
+기본 `rollback`은 오류 시 문서 전체를 저장하지 않습니다. `proceed`에서는 정상 사건만 저장하고 오류마다 위치와 이유를 반환합니다. 오류 선언이 하나라도 있으면 `rollback`만 허용합니다. 저장 단계의 CBV 검사는 오류를 차단합니다. 경고와 사용 어휘는 사전에 `cbv validate`로 확인하세요.
 
 플래그를 생략하면 일반 EPCIS 입력 검사를 사용합니다. 기존 v0.4.0 테이블, SQL 함수와 저장 ID는 유지됩니다. SQL 함수를 직접 호출하면 애플리케이션의 선택 검사 단계는 지나지 않습니다. Lite에서는 공통 CLI의 파일 기능을 사용합니다.
 

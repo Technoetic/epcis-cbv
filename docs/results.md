@@ -73,7 +73,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기 |
 | `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. (NACH) | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣기 |
 | `NAME_WITHOUT_PREFIX` | 확장 필드 안의 이름에 접두사가 없습니다. 다른 JSON-LD 프로그램은 그 필드를 버릴 수 있습니다. | `ext:` 같은 접두사 붙이기 |
-| `UNDECLARED_PREFIX` | 업무 단계나 상태에 쓴 접두사가 문서에 선언되지 않았습니다. 회사가 만든 값으로 읽습니다. | `@context`에 접두사 선언 |
+| `UNDECLARED_PREFIX` | 업무 단계, 상태나 필드 이름에 쓴 접두사가 문서에 선언되지 않았습니다. 회사가 만든 값으로 읽습니다. 필드는 읽지 않은 다른 `@context` 주소가 있을 때만 이렇게 읽고, 없으면 오류입니다. | `@context`에 접두사 선언 |
 | `CONTEXT_NOT_READ` | 이 도구가 갖고 있지 않은 `@context` 주소입니다. 내려받지 않으므로 거기서 정한 이름의 뜻을 모릅니다. | 필요한 접두사를 문서에 직접 적기 |
 | `IDENTIFIER_PREFIX_NOT_READ` | 물건이나 장소의 번호를 줄인 이름으로 적었는데 그 접두사의 주소를 모릅니다. 적힌 글자 그대로 비교합니다. | 전체 주소로 적기 |
 | `UNKNOWN_SENSOR_TERM` | 센서 항목의 이름이나 값이 표준에 없습니다. | 측정 종류와 필드 이름의 철자 |
@@ -264,7 +264,15 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `expected the Full v0.3 schema and a visible plant on PostgreSQL 17` | 키트가 설치되지 않았거나, 그 공장이 없거나, 이 역할이 볼 수 없습니다. | 설치와 공장 번호 |
 | `TooLarge` | 사건이 10,000건을 넘습니다. | 안내에 나온 옵션으로 기간 나누기 |
 
-데이터베이스가 문서를 거절하면 이유와 고칠 방법이 함께 나옵니다. (NACH)
+데이터베이스가 문서를 거절하면 `statement rejected` 뒤에 이유, 사건의 위치(`eventList[0]`이 첫 사건), 할 일이 나옵니다. `proceed`에서는 `errors[].reason`에, HTTP에서는 `errors[].detail`에 있습니다. 자주 만나는 경우입니다.
+
+| 거절한 까닭 | 할 일 |
+|---|---|
+| 같은 `eventID`가 다른 내용으로 이미 저장돼 있습니다. | 저장할 때와 똑같이 보내거나, 새 사건이면 새 `eventID`를 줍니다. 저장된 사건을 고치려면 오류 선언을 씁니다. |
+| 오류 선언이 가리키는 원래 사건이나 대체 사건이 없습니다. | 그 사건을 먼저 저장하거나 같은 문서에 넣습니다. |
+| 이미 다른 선언으로 취소한 사건입니다. | 대체 사건도 틀렸다면 대체 사건을 취소합니다. |
+| 접두사가 이 공장에 다른 주소로 저장돼 있습니다. | 이 문서에서는 다른 접두사를 씁니다. |
+| 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-016)를 실행하고 다시 저장합니다. |
 
 <a id="sensor"></a>
 ### 센서(`sensorTraceAnomaly`)
@@ -273,9 +281,9 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `verdict` | 뜻 | 종료 코드 |
 |---|---|---:|
-| `within` | 그 측정의 보고를 모두 비교했고, 모두 한계 안이며, 센서도 경보나 오류를 알리지 않았습니다. (NACH) | 0 |
+| `within` | 그 측정의 보고를 모두 비교했고, 모두 한계 안이며, 센서도 경보나 오류를 알리지 않았습니다. | 0 |
 | `exceeded` | 한계를 벗어난 값이 있습니다. | 2 |
-| `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. (NACH) | 3 |
+| `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. | 3 |
 | `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
 
 한계를 주지 않으면 이상 후보만 찾고 0으로 끝납니다. 후보는 `anomalies`에 있습니다.
@@ -293,14 +301,16 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `ANOMALIES_FOUND` | 이상 후보가 있습니다. | `anomalies`의 값과 시각 |
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
 | `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
-| `REFERENCE_NOT_APPLIED` | `--target`이나 `--baseline-from`으로 준 기준을 쓰지 못했습니다. 단위나 측정 종류가 다르거나 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
+| `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
-| `SUMMARY_NOT_SCORED` | 최솟값이나 최댓값만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했으면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
+| `SUMMARY_NOT_SCORED` | 최솟값, 최댓값, 백분위만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했으면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
-| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. (NACH) | 단위, 값이 없는 보고 |
-| `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. (NACH) | 센서와 그 시각의 물건 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약 |
+| `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
+| `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
+| `REFERENCE_SENSOR_ALARM` | `--baseline-from`으로 준 기록에서 센서가 경보나 오류를 알렸습니다. | 정상일 때의 기록이 맞는지 |
 
 | `notices`의 `reason` | 무슨 일인가 |
 |---|---|
@@ -308,7 +318,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `OTHER_MEASUREMENT` | `--min`, `--max`를 준 측정이 아니라 한계와 비교하지 않았습니다. |
 | `COMPARED_WITH_ITSELF` | 기준을 주지 않아 같은 파일의 값끼리 비교했습니다. 처음부터 계속 벗어난 값은 찾지 못합니다. |
 | `BASELINE_FROM_FIRST_SAMPLES` | 처음 값들을 정상으로 보고 비교했습니다. 처음부터 벗어나 있던 것은 찾지 못합니다. |
-| `TIME_GAPS_NOT_JUDGED` | 값이 적어 측정 간격을 판정하지 않았습니다. (NACH) |
+| `TIME_GAPS_NOT_JUDGED` | 값이 네 개보다 적어 측정 간격을 판정하지 않았습니다. |
+| `EXTREMES_NOT_STATED` | 평균이나 백분위만 있는 요약입니다. 적힌 값은 한계 안이지만 하나하나의 값은 벗어났을 수 있습니다. |
 
 <a id="other"></a>
 ### 정정, 동시 출현, 옛 식별자
@@ -514,7 +525,7 @@ CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니
 
 | `code`나 `reason` | 무슨 일인가 | 종료 코드 |
 |---|---|---:|
-| `UNANCHORED_ROOT` | 계산은 맞지만 그 로그를 믿을 근거가 없습니다. `--verify-key`나, 따로 받아 둔 대표값을 `--root`로 주세요. | 3 |
+| `UNANCHORED_ROOT` | 계산은 맞지만 그 로그를 믿을 근거가 없습니다. 로그의 공개 키를 `--verify-key`로 주거나, 따로 받아 둔 대표값과 항목 수를 `--root`와 `--tree-size`로 주세요. | 3 |
 | `LOG_MISMATCH` | 로그의 항목이 옆에 적힌 해시와 맞지 않거나 모르는 필드가 있습니다. 자리는 `path`에 있습니다. | 2 |
 | `TREE_HEAD_MISMATCH`, `INVALID_TREE_HEAD_SIGNATURE` | 서명한 머리가 로그와 다르거나 그 서명이 맞지 않습니다. | 2 |
 | `MISSING_SIGNED_TREE_HEAD` | 공개키를 주었는데 서명한 머리가 없습니다. | 2 |
@@ -550,7 +561,7 @@ CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니
 | 0 | 명령이 끝났습니다. **검토할 것이 남아 있을 수 있습니다.** | `trace`가 `reviewRequired: true`를 내도 0입니다. |
 | 1 | 입력이나 명령줄이 잘못됐거나, 이 도구가 읽지 못하는 형식이거나, 데이터베이스를 읽지 못했습니다. | 없는 파일, 잘못된 JSON, 모르는 옵션, `validate`가 찾은 오류 |
 | 2 | 검사 결과가 "아니오"입니다. | 해시 불일치, 서명 불일치, CBV 오류, 보류된 연결, 바꿀 수 없는 단위, 한계를 벗어난 센서 값, `fold`에서 짝이 없는 정정 |
-| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 비교할 값이 없는 센서 한계, 믿을 근거가 없는 로그 |
+| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 센서 한계와 비교하지 못한 값, 믿을 근거가 없는 로그 |
 
 종료 코드 3과 아래의 `--fail-on-review`는 v0.15.0에서 생겼습니다. 그 전 버전은 0, 1, 2만 썼습니다.
 

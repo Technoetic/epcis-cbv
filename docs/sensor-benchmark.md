@@ -85,25 +85,25 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 
 | 옵션 | 뜻 | 처음부터 높은 온도 |
 |---|---|---|
-| `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`·`maxValue`도 봅니다. 백분위 값 `percValue`가 범위를 벗어나도 벗어난 것으로 셉니다. (NACH) | 첫 표본부터 `LIMIT_EXCEEDED` |
+| `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`, `maxValue`, `meanValue`와 백분위 값 `percValue`도 봅니다. 최솟값만 있는 보고로는 `--max`를 확인할 수 없으므로 견주지 못한 보고로 셉니다. | 첫 표본부터 `LIMIT_EXCEEDED` |
 | `--baseline-from 정상기록.json` | 정상으로 확인한 다른 출하의 기록(같은 측정·단위 12점 이상)을 기준으로 삼습니다. | 첫 표본부터 경보 |
 | `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
 | 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `notices`에 `BASELINE_FROM_FIRST_SAMPLES`가 나옵니다. 뒤에 값이 내려가 경보가 나면 `alerts`에 `POSSIBLE_RECOVERY`도 나옵니다. 처음이 높았다가 정상으로 돌아온 것일 수 있다는 뜻입니다. |
 
-측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. (NACH) 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다. (NACH)
+측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다.
 
 허용 범위를 준 실행은 종료 코드로 판정합니다.
 
 | 종료 코드 | `limitCheck.verdict` | 뜻 |
 |---:|---|---|
-| 0 | `within` | 그 측정의 보고를 모두 견줬고 전부 범위 안입니다. 센서가 스스로 알린 경보나 오류도 없습니다. (NACH) |
+| 0 | `within` | 그 측정의 보고를 모두 견줬고 전부 범위 안입니다. 센서가 스스로 알린 경보나 오류도 없습니다. |
 | 2 | `exceeded` | 하나라도 범위를 벗어났습니다. 다른 문제가 함께 있어도 2입니다. |
-| 3 | `incomplete` | 벗어난 값은 없지만 견주지 못한 보고가 있거나, 센서가 경보나 오류를 알렸습니다. (NACH) |
+| 3 | `incomplete` | 벗어난 값은 없지만 견주지 못한 보고가 있거나, 센서가 경보나 오류를 알렸습니다. |
 | 3 | `not-checked` | 견줄 보고가 하나도 없습니다. |
 
-결과에 나오는 이름의 뜻은 [결과 읽는 법](results.md#sensor)에 모았습니다. 숫자가 없어 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID를 다섯 개까지 알려 줍니다. (NACH) 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. (NACH) 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. (NACH) `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. (NACH)
+결과에 나오는 이름의 뜻은 [결과 읽는 법](results.md#sensor)에 모았습니다. 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID와 이유를 다섯 개까지 알려 줍니다. 숫자가 없거나, 단위가 다르거나, 센서가 오류로 표시했거나, 최솟값이나 최댓값이 빠진 경우입니다. 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. `--measurement`를 적지 않으면 다른 측정의 경보도 `incomplete`로 만듭니다. 문서에 측정이 여럿이면 적으세요.
 
-**측정하지 않은 시간은 종료 코드에 들어가지 않습니다.** 두 시간 동안 기록이 없어도 나머지 값이 범위 안이면 0입니다. 출하를 통과시키기 전에 `TIME_GAP`과 `reviewRequired`를 함께 보세요. `focus-online`은 처음 `warmup`개 표본 사이의 공백도 알려 줍니다. (NACH)
+**측정하지 않은 시간은 종료 코드에 들어가지 않습니다.** 두 시간 동안 기록이 없어도 나머지 값이 범위 안이면 0입니다. 출하를 통과시키기 전에 `TIME_GAP`과 `reviewRequired`를 함께 보세요. `focus-online`은 처음 `warmup`개 표본 사이의 공백도 알려 줍니다.
 
 아래는 표본 36개짜리 합성 출하를 종류별로 100건씩 돌린 결과입니다. 정상은 4도, 높은 구간은 9도에서 12도 사이이며 짧게는 표본 1개, 길게는 20개 동안 이어집니다.
 
@@ -116,7 +116,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 
 `--target`이 놓친 5건은 처음 6표본 가운데 약 절반만 높은 경우입니다. 이때는 잡음이 크다고 읽습니다. 기준 없음에서 처음부터 높은 100건 가운데 81건은 하락 경보만 나오고, 그 81건에 모두 `POSSIBLE_RECOVERY`가 나왔습니다. 나머지 19건은 `BASELINE_FROM_FIRST_SAMPLES`만 나옵니다.
 
-늦게 온 표본은 `recordTime`이 있을 때만 알아냅니다. 이전 경보를 바꾸면 `LATE_SAMPLES` 경고와 함께 `prefixMonotonic`이 `false`가 됩니다. 채점한 시계열이 없으면 `null`입니다.
+늦게 온 표본은 `recordTime`이 있을 때만 알아냅니다. 이전 경보를 바꾸면 `LATE_SAMPLES` 경고와 함께 `prefixMonotonic`이 `false`가 됩니다. `--baseline-from`을 준 시계열이 `warmup`보다 짧은데 공백이 나왔을 때도 `false`입니다. 이유는 `prefixMonotonicReason`에 있습니다. 채점한 시계열이 없으면 `null`입니다.
 
 <a id="sensor-noise"></a>
 ## v0.16.0 잡음과 오경보

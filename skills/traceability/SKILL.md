@@ -52,7 +52,7 @@ Recall queries:
 - q04 removes one part. When a position holds several, it lists them and changes nothing until `old_serial_no`, `old_lot_no` or `old_edge_id` names one. Ask the user which part was taken out.
 - Confirm that `parent_lot_id` means a physical split. Treat `IDEMPOTENCY_CONFLICT` and SQLite `measurement_conflicts` as discrepancies to reconcile, and preserve original IDs and timestamps.
 
-Collector: `edge_store_and_forward.py status` counts the rows that wait and the rows that were refused, and `rejected` lists the reasons. `requeue` sends a refused row again: use it only after the cause is repaired. `EDGE_SQLITE_PATH` has to name the file that the running collector writes, otherwise the answer is about another store. Without `sslmode=verify-full` or `verify-ca` in `EDGE_PG_DSN` it does not start with a server on another computer. Never suggest `--allow-plaintext` as the repair.
+Collector: `edge_store_and_forward.py status` counts the rows that wait and the rows that were refused, and `rejected` lists the reasons. `requeue` sends a refused row again: use it only after the cause is repaired. `EDGE_SQLITE_PATH` has to name the file that the running collector writes, otherwise the answer is about another store. Exit 3 from these three commands means that there is no store at that path. Without `sslmode=verify-full` or `verify-ca` in `EDGE_PG_DSN` it does not start with a server on another computer. Never suggest `--allow-plaintext` as the repair.
 
 Stop and ask the user before `install.sql`, an upgrade script, `scaffold --force`, q03, q04 or `requeue`: they change data or files.
 
@@ -72,7 +72,7 @@ Run it only when the user asks, against `127.0.0.1` / `::1` or a temporary clust
 node "${CLAUDE_PLUGIN_ROOT}/scripts/verify-postgres.cjs" --pg-bin "<path-to-pg17-bin>" --profile both --json
 ```
 
-The default covers 47 scenarios. Add `--integration-python <executable> --upgrade-test` for 54 checks; this needs `test/requirements.txt` and the Git history of v0.1.0, v0.2.0 and v0.3.0. An existing disposable server goes in `--disposable "<loopback URL without password>"`. Pass `PGTRACE_FIXTURE_PASSWORD` in the environment.
+The default covers 53 scenarios. Add `--integration-python <executable> --upgrade-test` for 61 checks; this needs `test/requirements.txt` and the Git history of v0.1.0, v0.2.0 and v0.3.0. An existing disposable server goes in `--disposable "<loopback URL without password>"`. Pass `PGTRACE_FIXTURE_PASSWORD` in the environment.
 
 ## Report honestly
 
