@@ -1584,6 +1584,9 @@ function sensorTraceAnomaly(documents, options = {}) {
     } else if (method === 'knn' && !limitCheck) {
       tell(notices, 'COMPARED_WITH_ITSELF', 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
     }
+    if (s.points.length === 2 || s.points.length === 3) {
+      tell(notices, 'TIME_GAPS_NOT_JUDGED', 'with fewer than four samples nobody can tell which pause between them is unusual', s.key);
+    }
   }
   if (unitGapKeys.size) tell(alerts, 'MIXED_UNITS', 'one device reports one measurement in several units; those series were not scored');
   for (const a of anomalies) {

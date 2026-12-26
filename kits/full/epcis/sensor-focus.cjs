@@ -168,6 +168,29 @@ class Noise {
 
 const MIN_REFERENCE = 12;
 
+const gapBefore = (points, i, usual) => ({
+  index: i,
+  startIdx: i - 1,
+  endIdx: i,
+  startT: points[i - 1].tRaw ?? points[i - 1].t,
+  endT: points[i].tRaw ?? points[i].t,
+  ratio: round6(deltaTime(points[i - 1].t, points[i].t) / usual),
+  evidenceEventIDs: points[i - 1].eventID && points[i].eventID
+    ? [...new Set([points[i - 1].eventID, points[i].eventID])].sort() : [],
+});
+
+// Pauses among the first samples. How long a pause usually is shows only when
+// this block is complete, so its own pauses are judged then, or at the end of
+// a series that is shorter. The block has at least four samples: of two pauses
+// nobody can tell which one is unusual.
+function earlyGaps(points, warmup, timeGapFactor) {
+  const gaps = [];
+  for (let i = 1; i < Math.min(points.length, Math.max(warmup, 4)); i++) gaps.push(deltaTime(points[i - 1].t, points[i].t));
+  const usual = median(gaps.filter(dt => dt > 0));
+  return usual === null ? [] : gaps.slice(0, warmup - 1)
+    .flatMap((dt, i) => (dt > usual * timeGapFactor ? [gapBefore(points, i + 1, usual)] : []));
+}
+
 /**
  * Where the normal level comes from:
  *   options.reference  readings of a known good run: judged from the first sample
@@ -203,7 +226,7 @@ function focusOnlineDetect(points, options = {}) {
       flaggedIndices: [],
       flaggedPoints: [],
       intervals: [],
-      causalTimeGaps: [],
+      causalTimeGaps: earlyGaps(points, warmup, timeGapFactor),
     };
   }
 
@@ -229,7 +252,8 @@ function focusOnlineDetect(points, options = {}) {
   let upper = [];
   let lower = [];
   const flaggedPoints = [];
-  const causalTimeGaps = [];
+  // Known too late to restart the scores at such a pause, they stay as they are.
+  const causalTimeGaps = earlyGaps(points, warmup, timeGapFactor);
 
   function judge(i, now) {
     const x = points[i].value - mu0;
@@ -278,16 +302,7 @@ function focusOnlineDetect(points, options = {}) {
     let joined = true;
     if (medGap !== null && medGap > 0 && dt > medGap * timeGapFactor) {
       joined = false;
-      causalTimeGaps.push({
-        index: i,
-        startIdx: i - 1,
-        endIdx: i,
-        startT: points[i - 1].tRaw ?? points[i - 1].t,
-        endT: points[i].tRaw ?? points[i].t,
-        ratio: round6(dt / medGap),
-        evidenceEventIDs: points[i - 1].eventID && points[i].eventID
-          ? [...new Set([points[i - 1].eventID, points[i].eventID])].sort() : [],
-      });
+      causalTimeGaps.push(gapBefore(points, i, medGap));
       // Reset streaming envelopes causally across a dropout gap.
       upper = [];
       lower = [];
