@@ -11,7 +11,7 @@ const { lookup, entries, groups } = require('./cbv/catalog.cjs');
 const { inspectIdentifier, toDigitalLink } = require('./digitallink.cjs');
 const { canonicalJson } = require('./dte.cjs');
 const { contentKey } = require('./hash.cjs');
-const { focusOnlineDetect, intervalWeightedStatistics } = require('./sensor-focus.cjs');
+const { FOCUS_THRESHOLD, MIN_REFERENCE, focusOnlineDetect, intervalWeightedStatistics } = require('./sensor-focus.cjs');
 
 const COOCCURRENCE_CAVEAT =
   'Co-occurrence is not proof of causation or contamination; zero co-occurrences do not establish safety.';
@@ -919,6 +919,47 @@ function shortComponent(value) {
   return typeof value === 'string' ? value : String(value);
 }
 
+// Intervals of consecutive readings beyond a stated limit. No statistics: the
+// first sample counts like any other, and so do the extremes of a summary.
+function limitAnomalies(key, readings, { min, max }) {
+  const found = [];
+  for (const [direction, beyond, value, limit] of [
+    ['up', r => max !== undefined && r.high > max, r => r.high, max],
+    ['down', r => min !== undefined && r.low < min, r => r.low, min],
+  ]) {
+    let open = null;
+    for (const r of readings) {
+      if (!beyond(r)) { open = null; continue; }
+      if (!open) {
+        open = { key, interval: { start: r.start, end: r.end }, score: null, kthDistance: null, nearestEventIDs: [],
+          direction, reason: 'LIMIT_EXCEEDED', limit, extreme: value(r), readings: 0, evidenceEventIDs: [] };
+        found.push(open);
+      }
+      open.interval.end = r.end;
+      open.readings++;
+      open.extreme = direction === 'up' ? Math.max(open.extreme, value(r)) : Math.min(open.extreme, value(r));
+      if (!open.evidenceEventIDs.includes(r.eventID)) open.evidenceEventIDs.push(r.eventID);
+    }
+  }
+  for (const a of found) a.evidenceEventIDs.sort();
+  return found;
+}
+
+// Samples that were recorded after a later one had already been recorded. Only
+// recordTime tells the order of arrival; the order inside a file does not.
+function lateArrivals(points) {
+  if (!points.every(p => p.recordTime)) return null;
+  const late = new Set();
+  let newest = null;
+  for (const p of points.map(p => ({ p, at: instant(p.recordTime, 'recordTime') }))
+    .sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : a.p.t < b.p.t ? -1 : a.p.t > b.p.t ? 1 : 0)
+    .map(x => x.p)) {
+    if (newest !== null && p.t < newest) late.add(p);
+    else newest = p.t;
+  }
+  return late;
+}
+
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
   check(['knn', 'focus-online'].includes(method), 'method', 'expected knn or focus-online', 'InvalidInput');
@@ -929,7 +970,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   const excludeOverlappingNeighbors = options.excludeOverlappingNeighbors === true;
   const distanceName = options.distance || 'euclidean';
   const normalize = options.normalize || 'zscore';
-  const threshold = options.threshold === undefined ? (method === 'focus-online' ? 15 : 2.5) : Number(options.threshold);
+  const threshold = options.threshold === undefined ? (method === 'focus-online' ? FOCUS_THRESHOLD : 2.5) : Number(options.threshold);
   const timeGapFactor = options.timeGapFactor === undefined ? 3 : Number(options.timeGapFactor);
   const warmup = options.warmup === undefined ? 6 : Number(options.warmup);
   const minShift = options.minShift === undefined ? 1.5 : Number(options.minShift);
@@ -965,6 +1006,23 @@ function sensorTraceAnomaly(documents, options = {}) {
   check(Number.isFinite(threshold) && threshold > 0, 'threshold', 'expected a positive number', 'InvalidInput');
   check(Number.isFinite(timeGapFactor) && timeGapFactor > 0, 'timeGapFactor', 'expected a positive number', 'InvalidInput');
 
+  const { target, baselineFrom } = options;
+  const limits = options.limits && (options.limits.min !== undefined || options.limits.max !== undefined) ? options.limits : null;
+  if (limits) {
+    for (const side of ['min', 'max']) check(limits[side] === undefined || Number.isFinite(limits[side]), side, 'expected a number', 'InvalidInput');
+    check(limits.min === undefined || limits.max === undefined || limits.min <= limits.max, 'min', 'the lower limit is above the upper limit', 'InvalidInput');
+  }
+  if (target !== undefined || baselineFrom !== undefined) {
+    check(method === 'focus-online', 'method', 'target and baselineFrom require method focus-online', 'InvalidInput');
+    check(target === undefined || baselineFrom === undefined, 'target', 'give target or baselineFrom, not both', 'InvalidInput');
+    check(target === undefined || Number.isFinite(target), 'target', 'expected a number', 'InvalidInput');
+  }
+  check((options.measurement === undefined && options.uom === undefined) || limits || target !== undefined,
+    'measurement', 'measurement and uom say what limits or a target apply to; give one of those too', 'InvalidInput');
+  const measurement = options.measurement === undefined ? undefined : shortMeasurement(options.measurement);
+  const measured = key => measurement === undefined || key.type === measurement;
+  const applies = key => measured(key) && (options.uom === undefined || key.uom === options.uom);
+
   const h = loadHistory(documents, options);
   let events = (options.events || h.effective).slice();
   const window = normalizeWindow(options.window || options.eventWindow);
@@ -973,6 +1031,15 @@ function sensorTraceAnomaly(documents, options = {}) {
     const scope = rootScope(h, options.root);
     events = events.filter(ev => eventIdentifiers(ev).some(id => scope.has(id)));
   }
+  const alerts = [], notices = [];
+  // One entry per reason, with a count and at most five examples.
+  const tell = (list, reason, detail, example) => {
+    let entry = list.find(x => x.reason === reason);
+    if (!entry) list.push(entry = { reason, count: 0, detail, examples: [] });
+    entry.count++;
+    if (example !== undefined && entry.examples.length < 5) entry.examples.push(example);
+  };
+  const limitReadings = new Map(); // JSON of the series key -> { key, list }
   const eventKeyById = new Map();
   if (contentKeyOrder) {
     for (const ev of h.effective || []) eventKeyById.set(ev.eventID, contentKey(ev));
@@ -989,17 +1056,33 @@ function sensorTraceAnomaly(documents, options = {}) {
         let value = null;
         if (typeof report.value === 'number') value = report.value;
         else if (typeof report.meanValue === 'number') value = report.meanValue;
-        if (value === null || !Number.isFinite(value)) continue;
         const type = shortMeasurement(report.type);
         const component = report.component !== undefined ? shortComponent(report.component) : null;
         const uom = report.uom ?? null;
         const deviceID = report.deviceID || meta.deviceID || null;
+        const numbers = [value, report.minValue, report.maxValue].filter(Number.isFinite);
+        const key = { type, component, uom, deviceID };
+        const checked = limits && numbers.length && applies(key);
+        if (checked) {
+          const id = JSON.stringify(key), point = report.time || meta.time;
+          if (!limitReadings.has(id)) limitReadings.set(id, { key, list: [] });
+          const start = point || meta.startTime || ev.eventTime, end = point || meta.endTime || ev.eventTime;
+          limitReadings.get(id).list.push({ start, end, t: instant(start, 'sensor time'),
+            low: Math.min(...numbers), high: Math.max(...numbers), eventID: ev.eventID });
+        }
+        if (value === null || !Number.isFinite(value)) {
+          const example = { eventID: ev.eventID, type };
+          if (numbers.length) tell(checked ? notices : alerts, 'SUMMARY_NOT_SCORED',
+            'reports with only a minimum or maximum have no place in the series; only stated limits can judge them', example);
+          else tell(notices, 'NOT_A_NUMBER', 'reports without a numeric value or mean are not part of any series', example);
+          continue;
+        }
         const timeRaw = report.time || meta.time || meta.endTime || meta.startTime || ev.eventTime;
         const baseKey = [type, component ?? '', deviceID ?? ''].join('\u0000');
         if (!rawGroups.has(baseKey)) rawGroups.set(baseKey, { type, component, deviceID, reports: [] });
         rawGroups.get(baseKey).reports.push({
           tRaw: timeRaw, t: instant(timeRaw, 'sensor time'), value, uom,
-          eventID: ev.eventID, sensorElementIndex: ei, sensorReportIndex: ri,
+          eventID: ev.eventID, recordTime: ev.recordTime, sensorElementIndex: ei, sensorReportIndex: ri,
         });
       }
     }
@@ -1038,7 +1121,47 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const [ukey, series] of byUom) seriesMap.set(ukey, series);
   }
 
+  // A limit or a target is one number in one unit. Applying it to humidity as
+  // well as temperature, or to Celsius and Fahrenheit alike, would be a guess.
+  if (limits || target !== undefined) {
+    const name = key => [key.type, key.component, key.uom ?? 'no unit'].filter(Boolean).join(' ');
+    const keys = [...[...seriesMap.values()], ...[...limitReadings.values()].map(x => x.key)];
+    const kinds = [...new Set(keys.filter(applies).map(name))].sort();
+    check(kinds.length <= 1, 'measurement', 'the documents hold ' + kinds.join(', ') +
+      '; say which one the limits or the target are for with measurement and uom', 'InvalidInput');
+    if (!kinds.length) tell(alerts, 'REFERENCE_NOT_APPLIED', 'no reading matches the measurement and unit of the limits or the target');
+    for (const other of new Set(keys.filter(k => measured(k) && !applies(k)).map(name))) {
+      tell(alerts, 'REFERENCE_NOT_APPLIED', 'readings in another unit were not compared with the limits or the target', other);
+    }
+    for (const other of new Set(keys.filter(k => !measured(k)).map(name))) {
+      tell(notices, 'OTHER_MEASUREMENT', 'the limits or the target are not for these measurements', other);
+    }
+  }
+  let limitCheck = null;
+  if (limits) {
+    let readings = 0;
+    for (const [, { key, list }] of [...limitReadings].sort((a, b) => compareText(a[0], b[0]))) {
+      list.sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : compareText(a.eventID, b.eventID));
+      readings += list.length;
+      for (const a of limitAnomalies(key, list, limits)) anomalies.push({ ...a, ...(classify ? { class: 'deviation' } : {}) });
+    }
+    const beyond = anomalies.filter(a => a.reason === 'LIMIT_EXCEEDED');
+    limitCheck = { min: limits.min ?? null, max: limits.max ?? null, readings, intervals: beyond.length,
+      verdict: !readings ? 'not-checked' : beyond.length ? 'exceeded' : 'within' };
+  }
+
+  // Readings of a known good run, pooled over devices of the same measurement.
+  const references = new Map();
+  const kindOf = key => JSON.stringify([key.type, key.component, key.uom]);
+  if (baselineFrom !== undefined) {
+    for (const s of sensorTraceAnomaly(baselineFrom).series) {
+      const kind = kindOf(s.key);
+      references.set(kind, [...(references.get(kind) || []), ...s.points.map(p => p.value)]);
+    }
+  }
+
   const seriesOut = [];
+  let lateChanged = false;
   const distance = distanceName === 'dtw' ? dtw : euclidean;
   // Keep the stride aligned to the original series, even when a gap falls
   // between two stride positions. Normalize and compare inside a segment.
@@ -1134,8 +1257,34 @@ function sensorTraceAnomaly(documents, options = {}) {
     const ordered = points.every((p, i) => !i || p.t > points[i - 1].t);
     if (method === 'focus-online') {
       let focusResult = { scored: false, baseline: null, intervals: [], causalTimeGaps: [] };
+      let arrival = { basis: 'unknown' };
       if (ordered && gapAllowed) {
-        focusResult = focusOnlineDetect(points, { warmup, threshold, minShift, scaleFloor, timeGapFactor });
+        const reference = references.get(kindOf(key));
+        if (baselineFrom !== undefined && !(reference?.length >= MIN_REFERENCE)) {
+          tell(alerts, 'REFERENCE_NOT_APPLIED', `the reference documents hold fewer than ${MIN_REFERENCE} readings of this measurement and unit`, key);
+        }
+        const settings = { warmup, threshold, minShift, scaleFloor, timeGapFactor,
+          ...(target !== undefined && applies(key) ? { target } : {}),
+          ...(reference?.length >= MIN_REFERENCE ? { reference } : {}) };
+        focusResult = focusOnlineDetect(points, settings);
+        const late = lateArrivals(points);
+        if (late) {
+          const onTime = points.filter(p => !late.has(p));
+          const alarms = (list, result) => new Set((result.flaggedPoints || []).map(f => list[f.index])
+            .filter(p => !late.has(p)).map(p => p.eventID + ' ' + p.sensorElementIndex + ' ' + p.sensorReportIndex));
+          const now = alarms(points, focusResult), then = late.size ? alarms(onTime, focusOnlineDetect(onTime, settings)) : now;
+          const changed = now.size !== then.size || [...then].some(x => !now.has(x));
+          arrival = { basis: 'recordTime', lateSamples: late.size, changedAlarms: changed };
+          if (late.size) tell(changed ? alerts : notices, 'LATE_SAMPLES', changed
+            ? 'samples that arrived late changed alarms that had been raised before'
+            : 'some samples arrived late; the alarms are the same with and without them',
+          { key, samples: late.size, eventIDs: [...new Set([...late].map(p => p.eventID))].sort().slice(0, 5) });
+          lateChanged = lateChanged || changed;
+        }
+        if (focusResult.baseline?.source === 'from-first-samples') {
+          tell(notices, 'BASELINE_FROM_FIRST_SAMPLES', 'the first ' + warmup + ' samples were taken as normal; ' +
+            'a product that was wrong from the start cannot be seen this way. State limits, a target or a reference run', key);
+        }
         for (const gap of focusResult.causalTimeGaps) {
           anomalies.push({
             key,
@@ -1148,7 +1297,17 @@ function sensorTraceAnomaly(documents, options = {}) {
             ...(classify ? { class: 'data_gap' } : {}),
           });
         }
+        // With an unverified level a fall may be the recovery of a shipment that
+        // started warm. The same holds for a rise that most samples stay at.
+        const unverified = focusResult.baseline?.source === 'from-first-samples';
+        const { median: level, scale } = focusResult.baseline || {};
+        const usual = unverified ? median(points.slice(warmup).map(p => p.value)) : null;
         for (const item of focusResult.intervals) {
+          const recovery = unverified && (item.direction === 'down' || usual > level + minShift * scale);
+          if (recovery) {
+            tell(alerts, 'POSSIBLE_RECOVERY', 'possible recovery from an abnormal start: the level these alarms are measured from was never confirmed. ' +
+              'Check the first samples against the limits of the product', { key, interval: { start: item.startT, end: item.endT }, direction: item.direction });
+          }
           anomalies.push({
             key,
             interval: { start: item.startT, end: item.endT },
@@ -1156,6 +1315,8 @@ function sensorTraceAnomaly(documents, options = {}) {
             kthDistance: null,
             nearestEventIDs: [],
             direction: item.direction,
+            changeStart: points[item.changeIdx].tRaw,
+            ...(recovery ? { ambiguous: 'possible recovery from an abnormal start' } : {}),
             reason: 'FOCUS_CHANGEPOINT',
             evidenceEventIDs: item.evidenceEventIDs,
             ...(classify ? { class: 'deviation' } : {}),
@@ -1172,7 +1333,7 @@ function sensorTraceAnomaly(documents, options = {}) {
           sensorElementIndex: p.sensorElementIndex, sensorReportIndex: p.sensorReportIndex,
         })),
         status, scored,
-        ...(focusResult.baseline ? { baseline: focusResult.baseline } : {}),
+        ...(focusResult.baseline ? { baseline: focusResult.baseline, arrival } : {}),
         ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
         ...(status === 'insufficient' ? { insufficient: true } : {}),
         ...(classify ? { class: scored ? 'scored' : 'data_gap' } : {}),
@@ -1383,11 +1544,28 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
 
   const anyScored = seriesOut.some(s => s.scored);
-  const focusPrefixMonotonic = method === 'focus-online'
-    ? (seriesOut.length > 0 && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0)
-    : undefined;
+  // Nothing scored, nothing kept: true would read like a result.
+  const focusPrefixMonotonic = method !== 'focus-online' ? undefined : !anyScored ? null
+    : seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0 && !lateChanged;
+  if (!seriesOut.length && !limitCheck?.readings) tell(alerts, 'NO_READINGS', 'the selected events hold no numeric sensor reading');
+  for (const s of seriesOut) {
+    if (s.status === 'unordered') tell(alerts, 'UNORDERED_SAMPLES', 'two samples of one series have the same time; the series was not scored', s.key);
+    else if (s.status === 'insufficient') {
+      tell(limitCheck && applies(s.key) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
+    } else if (method === 'knn' && !limitCheck) {
+      tell(notices, 'COMPARED_WITH_ITSELF', 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
+    }
+  }
+  if (unitGapKeys.size) tell(alerts, 'MIXED_UNITS', 'one device reports one measurement in several units; those series were not scored');
+  for (const a of anomalies) {
+    if (a.reason !== 'UNIT_GAP') tell(alerts, 'ANOMALIES_FOUND', 'see anomalies', a.reason + ' ' + a.interval.start);
+  }
+  const strip = list => list.map(({ examples, ...x }) => ({ ...x, ...(examples.length ? { examples } : {}) }));
+
   const parameters = method === 'focus-online'
-    ? { method, warmup, minShift, scaleFloor, threshold, timeGapFactor,
+    ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
+        ...(target !== undefined ? { target } : {}),
+        ...(baselineFrom !== undefined ? { baselineFrom: Object.fromEntries([...references].map(([k, v]) => [JSON.parse(k).filter(Boolean).join(' '), v.length])) } : {}),
         ...(intervalWeighted ? { intervalWeighted: true } : {}) }
     : { windowSize, step, k, distance: distanceName, normalize, minPoints, threshold, timeGapFactor,
         ...(intervalWeighted ? { intervalWeighted: true } : {}),
@@ -1399,7 +1577,14 @@ function sensorTraceAnomaly(documents, options = {}) {
     caveat: SENSOR_CAVEAT,
     insufficient: !anyScored,
     parameters,
-    ...(method === 'focus-online' ? { prefixMonotonic: focusPrefixMonotonic } : {}),
+    ...(method === 'focus-online' ? { prefixMonotonic: focusPrefixMonotonic,
+      prefixMonotonicReason: focusPrefixMonotonic === null ? 'no series was scored'
+        : focusPrefixMonotonic ? 'earlier alarms stay when more samples follow; samples must arrive in time order'
+          : lateChanged ? 'samples that arrived late changed earlier alarms' : 'some series could not be put in order' } : {}),
+    reviewRequired: alerts.length > 0,
+    alerts: strip(alerts),
+    notices: strip(notices),
+    ...(limitCheck ? { limitCheck } : {}),
     series: seriesOut,
     anomalies,
     ...(classification ? { classification } : {}),
@@ -1423,7 +1608,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     return {
       schema: 'epcis/sensor-trace-anomaly/2.0-source-advisory',
       source: { count: events.length, eventRefs: eventRefs(events) },
-      advisory: { kind: 'statistical-signal', reviewRequired: base.anomalies.length > 0 || base.insufficient, ...rest },
+      advisory: { kind: 'statistical-signal', ...rest },
       summary: { events: events.length, series: base.series.length,
         anomalies: base.anomalies.length, digest: digestOf(base) },
       disclosure,

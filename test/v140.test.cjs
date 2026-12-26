@@ -615,7 +615,7 @@ test('statusBasis decomposes direct, transformation, container-inferred and retr
 test('cold-chain fixture works cleanly with focus-online and interval-weighted via CLI', () => {
   const res = cliJson(['contracts', 'sensorTraceAnomaly', '--file', coldFile,
     '--method', 'focus-online', '--interval-weighted', '--warmup', '3']);
-  assert.equal(res.prefixMonotonic, true);
+  assert.equal(res.prefixMonotonic, null); // one sample: nothing was scored
   assert.equal(res.parameters.intervalWeighted, true);
   assert.equal(Object.hasOwn(res.parameters, 'windowSize'), false);
 });

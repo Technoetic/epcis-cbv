@@ -643,15 +643,16 @@ function runContracts(args) {
     const { opts, reps } = parseArgs(rest, {
       values: ['file', 'root', 'ge-event-time', 'lt-event-time', 'window-size', 'step', 'k',
         'distance', 'normalize', 'min-points', 'threshold', 'time-gap-factor', 'at', 'as-of-record-time',
-        'score-band-high', 'score-band-medium', 'calibration', 'method', 'warmup', 'min-shift', 'scale-floor'],
-      bools: ['json', 'classify', 'score-axes', 'content-key-order', 'envelope', 'interval-weighted'], repeat: ['file'],
+        'score-band-high', 'score-band-medium', 'calibration', 'method', 'warmup', 'min-shift', 'scale-floor',
+        'min', 'max', 'target', 'measurement', 'uom', 'baseline-from'],
+      bools: ['json', 'classify', 'score-axes', 'content-key-order', 'envelope', 'interval-weighted'], repeat: ['file', 'baseline-from'],
     });
     const docs = readFiles(reps.file || []).map(x => x.doc);
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const numeric = {};
     for (const key of ['window-size', 'step', 'k', 'min-points', 'threshold', 'time-gap-factor',
-      'warmup', 'min-shift', 'scale-floor']) {
+      'warmup', 'min-shift', 'scale-floor', 'target']) {
       const v = numberOpt(opts, key);
       if (v !== undefined) numeric[key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
     }
@@ -660,11 +661,13 @@ function runContracts(args) {
       scoreBands = { high: numberOpt(opts, 'score-band-high'), medium: numberOpt(opts, 'score-band-medium') };
     }
     const calibration = opts.calibration ? readJSON(opts.calibration) : undefined;
+    const limits = { min: numberOpt(opts, 'min'), max: numberOpt(opts, 'max') };
     const result = sensorTraceAnomaly(docs, {
       root: opts.root, window,
       distance: opts.distance, normalize: opts.normalize,
       ...(opts.method !== undefined ? { method: opts.method } : {}),
-      ...numeric,
+      ...numeric, limits, measurement: opts.measurement, uom: opts.uom,
+      ...(reps['baseline-from'] ? { baselineFrom: readFiles(reps['baseline-from']).map(x => x.doc) } : {}),
       ...(opts.classify ? { classify: true } : {}),
       ...(opts['score-axes'] ? { scoreAxes: true } : {}),
       ...(opts['interval-weighted'] ? { intervalWeighted: true } : {}),
@@ -677,6 +680,9 @@ function runContracts(args) {
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
     output(result);
+    // Stated limits give a verdict; the statistical signals alone do not.
+    const { limitCheck } = result.advisory || result;
+    if (limitCheck) process.exitCode = { exceeded: 2, 'not-checked': 3 }[limitCheck.verdict] || 0;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name, 'InvalidInput');
