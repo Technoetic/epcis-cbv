@@ -179,6 +179,33 @@ test('T16 follows the loops of an installation script and knows who can log in',
   ]);
 });
 
+// What pg_dump writes: owners and rights, but no roles. With --no-owner only the rights are left.
+const dumped = ({ roles = '', owner = true, wide = 'prod.log_default', to = 'owner_role', grants = 'GRANT SELECT ON TABLE prod.log TO app_role;' }) => `${roles}
+CREATE TABLE prod.log (id int, plant_id int, at date) PARTITION BY RANGE (at);\nCREATE TABLE prod.log_default (id int, plant_id int, at date);
+${owner ? 'ALTER TABLE prod.log OWNER TO owner_role;\nALTER TABLE prod.log_default OWNER TO owner_role;' : ''}
+ALTER TABLE ONLY prod.log ATTACH PARTITION prod.log_default DEFAULT;
+CREATE POLICY plant ON prod.log TO app_role, owner_role USING ${PLANT};\nCREATE POLICY plant ON prod.log_default TO app_role, owner_role USING ${PLANT};
+CREATE POLICY wide ON ${wide} TO ${to} USING (true);
+ALTER TABLE prod.log ENABLE ROW LEVEL SECURITY;\nALTER TABLE ONLY prod.log FORCE ROW LEVEL SECURITY;
+ALTER TABLE prod.log_default ENABLE ROW LEVEL SECURITY;\nALTER TABLE ONLY prod.log_default FORCE ROW LEVEL SECURITY;
+${grants}`;
+
+test('T16 does not guess whether the owner in a dump can log in', () => {
+  table([
+    ['T16', 'not_checked', 'the owner, and no roles', dumped({})],
+    ['T16', 'not_checked', 'no owner either: everybody else has rights', dumped({ owner: false })],
+    ['T16', 'not_checked', 'the owner, on the whole table', dumped({ wide: 'prod.log' })],
+    ['T16', 'pass', 'the roles are there', dumped({ roles: 'CREATE ROLE owner_role NOLOGIN;\nCREATE ROLE app_role LOGIN;' })],
+    ['T16', 'fail', 'the owner can log in', dumped({ roles: 'CREATE ROLE owner_role LOGIN;\nCREATE ROLE app_role LOGIN;' })],
+    ['T16', 'fail', 'the application', dumped({ to: 'app_role' })],
+    ['T16', 'fail', 'the application next to the owner', dumped({ to: 'app_role, owner_role' })],
+    ['T16', 'fail', 'everybody', dumped({ to: 'PUBLIC' })],
+    ['T16', 'fail', 'the application, and no owners', dumped({ owner: false, to: 'app_role' })],
+    ['T16', 'fail', 'no owners, on the whole table', dumped({ owner: false, wide: 'prod.log' })],
+    ['T16', 'fail', 'neither owners nor rights', dumped({ owner: false, grants: '' })],
+  ]);
+});
+
 test('the other controls read other spellings of the same thing', () => {
   table([
     ['T01', 'fail', 'WITHOUT OVERLAPS over two lines', 'CREATE TABLE r (id int, p tstzrange, PRIMARY KEY (id, p WITHOUT\n OVERLAPS));'],

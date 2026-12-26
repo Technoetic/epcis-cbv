@@ -167,7 +167,7 @@ const REFUSED = {
 // is taken for a private term.
 function term(kind, value, path = kind, ext) {
   const { entry, form, error } = classify(kind, value, ext);
-  check(form !== 'urn', path, 'the EPCIS JSON binding does not allow the URN spelling. Convert it with cbv normalize');
+  check(form !== 'urn', path, 'the EPCIS JSON binding does not allow the URN spelling. Write ' + entry?.term + ', or convert the document with cbv normalize');
   if (entry) return entry.term;
   check(error !== 'ReservedNamespace' || reserved(value), path,
     'an address of GS1 written with a prefix of your own. JSON-LD allows it, this tool reads the short name. Write the short name of the term', 'Unsupported');

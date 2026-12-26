@@ -205,6 +205,21 @@ test('events at one instant sort by ID with the original before its declaration'
   assert.equal(byTime(a, a), 0);
 });
 
+test('a GS1 field is read only where the standard allows more fields', () => {
+  const problem = changes => { try { return void validateDocument(document(event(changes))); } catch (e) { return e.code; } };
+  assert.equal(problem({}), undefined);
+  for (const field of ['gs1:x', 'cbvmda:x']) assert.equal(problem({ [field]: 1 }), undefined, field);
+  assert.equal(problem({ 'nope:x': 1 }), 'InvalidInput');
+  assert.equal(problem({ quantityList: [{ epcClass: LOT, 'gs1:x': 1 }] }), 'InvalidInput');
+});
+
+test('a term in its URN spelling is refused with the word that JSON uses', () => {
+  const step = bizStep => () => validateDocument(document(event({ bizStep })));
+  step('shipping')();
+  assert.throws(step('urn:epcglobal:cbv:bizstep:shipping'), /Write shipping,/);
+  assert.throws(step('urn:epcglobal:cbv:disp:in_transit'), e => !/Write/.test(e.reason));
+});
+
 test('a URI is bounded, parseable and correctly escaped', () => {
   const sized = n => 'https://example.org/'.padEnd(n, 'a');
   assert.equal(uri(sized(1000)).length, 1000);

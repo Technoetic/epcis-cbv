@@ -25,6 +25,8 @@ const RAW = item(1) + '/10/RAW1', BOUGHT = item(2) + '/10/SCREW', UNIT = item(0)
 const PALLET = 'https://id.gs1.org/00/095212345678901235', OTHER_PALLET = 'https://id.gs1.org/00/095201234567891235';
 const PLANT = 'https://id.gs1.org/414/9521234567899', SHOP = 'https://id.gs1.org/414/9520123456788';
 const BROKEN_PLACE = 'urn:epc:id:sgln:9520123.4567.0'; // one digit is missing
+const OWN_BROKEN_PLACE = 'https://example.com/414/9520123456789'; // the check digit is wrong
+const PART = item(0) + '/10/P1';
 
 let count = 0;
 const event = (type, hour, more) => ({ type, eventID: 'urn:uuid:00000000-0000-4000-8000-' + String(++count).padStart(12, '0'),
@@ -185,8 +187,20 @@ test('a place that cannot be read may be any place', () => {
     return [out.alerts, out.notices].map(list => list.filter(x => x.reason === 'NO_KNOWN_CONTENTS').length);
   };
   assert.deepEqual([leaves(SHOP), leaves(PLANT)], [[1, 0], [0, 1]]);
-  assert.deepEqual(leaves(BROKEN_PLACE), [1, 0]);
+  for (const place of [BROKEN_PLACE, OWN_BROKEN_PLACE]) assert.deepEqual(leaves(place), [1, 0], place);
   assert.deepEqual(leaves('https://example.com/sites/3'), [0, 1]); // a name of their own, and not that of the shop
+  // Own names below a location number: the number says which site it is.
+  const hall = place => place.replace('id.gs1.org', 'example.com') + '/hall/3';
+  assert.deepEqual([leaves(hall(SHOP)), leaves(hall(PLANT))], [[1, 0], [0, 1]]);
+  // 100 made in the plant and 60 shipped. 30 more go into a process: out of the
+  // rest, unless that is another place, which takes them from what was shipped.
+  const rest = (used, made = PLANT) => trace(history([doc([event('TransformationEvent', 1, { inputQuantityList: [some(RAW)], outputQuantityList: [some(PART, 100)],
+    bizStep: 'commissioning', readPoint: { id: made } }), amounts(2, 'shipping', [some(PART, 60)], { readPoint: { id: made } }),
+  event('TransformationEvent', 5, { inputQuantityList: [some(PART, 30)], outputEPCList: [UNIT], bizStep: 'assembling', ...(used ? { readPoint: { id: used } } : {}) })])]), RAW)
+    .lots.find(x => x.id === PART).notLeft.map(x => x.quantity);
+  assert.deepEqual([rest(PLANT), rest(SHOP), rest(null)], [[10], [40], [10]]);
+  assert.deepEqual([rest(hall(PLANT)), rest(hall(SHOP)), rest(BROKEN_PLACE), rest(OWN_BROKEN_PLACE)], [[10], [40], [10], [10]]);
+  assert.deepEqual(rest(BROKEN_PLACE, BROKEN_PLACE), [10]); // written the same way each time
   // Goods that turn up somewhere have left, unless it is the place at which they were.
   const arrives = (made, there) => {
     const at = id => (id ? { readPoint: { id } } : {});
