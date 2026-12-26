@@ -1,5 +1,7 @@
 -- ==============================================================================
 -- [Lite Query 03] Effective Shipment Lookup (by shipment_no or all shipments)
+-- One row per SHIP event. finished_serial holds the lot number for a lot, whose
+-- amount comes from attributes.quantity and attributes.uom as recorded.
 -- ==============================================================================
 \if :{?site_code}
 \else
@@ -16,7 +18,10 @@ SELECT e.reference_no              AS shipment_no,
        e.occurred_at               AS shipped_at,
        e.location_code             AS dock,
        e.attributes ->> 'customer' AS customer,
-       e.source_event_id
+       e.source_event_id,
+       o.object_type,
+       CASE WHEN o.object_type = 'LOT' THEN e.attributes ->> 'quantity' ELSE '1' END AS shipped_qty,
+       CASE WHEN o.object_type = 'LOT' THEN e.attributes ->> 'uom' ELSE 'EA' END AS uom
 FROM trace.v_effective_event e
 JOIN trace.trace_object o
   ON o.site_code = e.site_code
