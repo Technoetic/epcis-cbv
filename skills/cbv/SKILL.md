@@ -15,7 +15,8 @@ Do not conclude:
 
 - "Valid" means that the document, its terms, roles, identifiers and units fit the chosen profile. It is no certification and does not show that a movement happened. Warnings can remain: report them.
 - `UnitNotChecked` is not a pass. The pair is not in the reviewed table.
-- Names under `gs1:` belong to the GS1 Web Vocabulary, which this tool does not have. They were not compared, only noted. (NACH)
+- Names under `gs1:` belong to the GS1 Web Vocabulary, which this tool does not have. `cbv validate` neither compares nor mentions them; `epcis validate` lists them as `GS1_NAME_NOT_COMPARED`. Say that they were not checked.
+- `UnknownCbvAttribute` is an error in both profiles: the name after `cbvmda:` is not in the CBV, so a partner will not find the value. Report it, and do not pick the similar name yourself.
 - A receipt without a signature is only self-consistent. Without the original documents, never report that its verdict is confirmed.
 
 ## Commands

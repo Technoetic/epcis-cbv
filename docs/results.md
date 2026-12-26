@@ -20,6 +20,7 @@
 | `blastRadius`, `weightedBlastRadius`, `judgmentProfile` | [회수 범위](#recall) |
 | `judgmentStaleness` | [저장한 판정 다시 확인하기](#judgment) |
 | `trace --db`, `query --db` | [데이터베이스에서 읽을 때](#database) |
+| SQL 키트의 q01, q02, q08과 Lite q01 | [SQL 키트의 회수 질의](#sql-kit) |
 | `sensorTraceAnomaly` | [센서](#sensor) |
 | `fold`, `lotCooccurrence`, `identifierRetirementChain`, `--disclosure` | [정정, 동시 출현, 옛 식별자](#other) |
 | `cbv validate` | [CBV 검사 코드](#cbv-codes) |
@@ -29,8 +30,6 @@
 | `check` | [파일 점검](#check) |
 | `hash` | [해시를 확인하는 방법](epcis.md#hash) |
 | 0이 아닌 종료 코드, 오류 메시지 | [종료 코드](#exit-codes), [오류](#errors) |
-
-SQL 키트의 질의가 내는 `ALERT`는 [회수 질의 안내](upgrade-0.2.md#recall)에 있습니다.
 
 <a id="review"></a>
 ## 검토가 필요하다는 표시
@@ -69,34 +68,37 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|---|
 | `NO_EVENTS` | 문서에 사건이 없습니다. 확인한 것이 없으므로 `validate`는 3으로 끝납니다. | 내보낸 프로그램의 기간과 조건 확인 |
 | `UNREAD_FIELD` | 사건 목록 옆에 이 도구가 읽지 않는 필드가 있습니다. | 사건이 그 안에 들어 있는지 확인 |
-| `UNREADABLE_IDENTIFIER` | GS1 번호처럼 보이지만 자릿수, 글자, 검증 숫자가 맞지 않습니다. 적힌 글자 그대로 비교하므로 같은 물건의 다른 표기와 이어지지 않습니다. | 번호의 자릿수와 검증 숫자 |
+| `UNREADABLE_IDENTIFIER` | GS1 번호처럼 보이지만 자릿수, 글자, 검증 숫자가 맞지 않습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름도 해당합니다. 적힌 글자 그대로 비교하므로 같은 물건의 다른 표기와 이어지지 않습니다. | 번호의 자릿수와 검증 숫자 |
 | `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기 |
-| `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. (NACH) | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣기 |
+| `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. 내용이 같고 `eventID`가 서로 다른 사건이 여럿일 때 `eventID` 없는 사건이 또 있어도 나오며, 이때는 따로 셉니다. | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣고, 같은 기록이면 하나를 빼기 |
+| `CONTAINER_IN_ITSELF` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 용기나 내용물의 번호 |
+| `UNKNOWN_CBV_ATTRIBUTE` | `cbvmda:`를 붙인 이름이 CBV에 없습니다. 거래처의 프로그램은 이 값을 찾지 못합니다. | 이름의 철자와 대소문자. 회사의 필드라면 회사의 접두사 |
+| `LOCATION_ATTRIBUTE_IN_ILMD` | 장소나 당사자의 속성(`cbvmda:city` 등)이 `ilmd`에 있습니다. CBV 2.0 9.3절이 금지합니다. | 문서 머리의 기준 정보로 옮기기 |
 | `NAME_WITHOUT_PREFIX` | 확장 필드 안의 이름에 접두사가 없습니다. 다른 JSON-LD 프로그램은 그 필드를 버릴 수 있습니다. | `ext:` 같은 접두사 붙이기 |
 | `UNDECLARED_PREFIX` | 업무 단계, 상태나 필드 이름에 쓴 접두사가 문서에 선언되지 않았습니다. 회사가 만든 값으로 읽습니다. 필드는 읽지 않은 다른 `@context` 주소가 있을 때만 이렇게 읽고, 없으면 오류입니다. | `@context`에 접두사 선언 |
 | `CONTEXT_NOT_READ` | 이 도구가 갖고 있지 않은 `@context` 주소입니다. 내려받지 않으므로 거기서 정한 이름의 뜻을 모릅니다. | 필요한 접두사를 문서에 직접 적기 |
 | `IDENTIFIER_PREFIX_NOT_READ` | 물건이나 장소의 번호를 줄인 이름으로 적었는데 그 접두사의 주소를 모릅니다. 적힌 글자 그대로 비교합니다. | 전체 주소로 적기 |
+| `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT` | 이 문서가 선언하지 않은 접두사로 적은 번호를, 함께 준 다른 문서가 선언한 주소로 읽었습니다. | 문서마다 접두사 선언하기 |
 | `UNKNOWN_SENSOR_TERM` | 센서 항목의 이름이나 값이 표준에 없습니다. | 측정 종류와 필드 이름의 철자 |
 | `SENSOR_TIME_AFTER_EVENT` | 센서 시각이 사건 시각보다 늦습니다. | 두 장치의 시계와 시간대 |
+| `SENSOR_FIELD_CONFLICT` | 한 센서 기록의 `sensorMetadata`와 `sensorReport`에 같은 필드가 다른 값으로 있습니다. 어느 값이 맞는지 알 수 없습니다. | 둘 중 틀린 것 지우기 |
 
 | `notices`의 `reason` | 무슨 일인가 |
 |---|---|
 | `DERIVED_EVENT_ID` | `eventID`가 없어 사건의 내용으로 만든 번호를 붙였습니다. |
 | `EVENT_ID_FROM_SAME_CONTENT` | `eventID` 없는 사건의 내용이 번호가 있는 사건과 같아 한 건으로 셌습니다. |
 | `DUPLICATE_EVENT` | 같은 사건이 여러 번 들어 있어 한 건으로 셌습니다. |
-| `EVENT_IN_TWO_SPELLINGS` | 같은 `eventID`의 사건이 표기만 다르게 두 번 있어 한 건으로 셌습니다. (NACH) |
-| `DECLARATION_BEFORE_EVENT_TIME` | 오류 선언의 시각이 사건 시각보다 이릅니다. 사건 시각을 잘못 적어 정정한 것이면 정상입니다. (NACH) |
-| `REPEATED_MEMBER` | 한 목록에 같은 물건이 두 번 있어 한 번만 셌습니다. |
+| `EVENT_IN_TWO_SPELLINGS` | 같은 `eventID`의 사건이 시차, 용어, 번호의 표기만 다르게 두 번 있어 한 건으로 셌습니다. `field`는 표기가 다른 첫 필드입니다. `eventID`의 대소문자만 다를 때도 나옵니다. |
+| `DECLARATION_BEFORE_EVENT_TIME` | 오류 선언의 시각이 사건 시각보다 이릅니다. 사건 시각을 잘못 적어 정정한 것이면 정상입니다. 선언은 그대로 적용합니다. |
+| `REPEATED_MEMBER` | 한 목록에 같은 물건이 두 번 있어 한 번만 셌습니다. URN과 Digital Link처럼 표기가 달라도 같은 물건입니다. |
+| `IDENTIFIER_PREFIX_EXPANDED` | `ext:dock1`처럼 문서가 선언한 접두사로 적은 번호를 전체 주소로 읽었습니다. |
+| `IDENTIFIER_NOT_ENCODED` | 번호에 주소에 쓸 수 없는 글자(한글, 중괄호 등)가 있습니다. 거래처의 프로그램이 거절하거나 바꿀 수 있으므로 `%EA%B0%80`처럼 퍼센트 표기로 적으세요. |
+| `GS1_NAME_NOT_COMPARED` | `gs1:` 이름은 이 도구에 목록이 없어 맞는 이름인지 대조하지 않았습니다. |
+| `SENSOR_FIELD_REPEATED` | 같은 센서 필드가 `sensorMetadata`와 `sensorReport`에 같은 값으로 있습니다. 표준은 한 곳에만 적게 합니다. |
 | `OWN_SENSOR_TERM` | 회사가 만든 측정 종류입니다. 단위가 맞는지는 확인하지 않습니다. |
 | `MASTER_DATA_NOT_READ` | 문서에 든 기준 정보(`epcisMasterData`)는 읽지 않습니다. |
 | `NAMESPACE_WITHOUT_ENDING` | 접두사의 주소가 `/`나 `#`로 끝나지 않습니다. 이름이 주소 끝에 바로 붙습니다. |
 | `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
-
-주소에 쓸 수 없는 글자(한글, 중괄호 등)가 든 번호는 `notices`로 알리므로 퍼센트 표기로 바꿔 적으세요. (NACH) 문서가 선언한 접두사로 줄여 적은 번호는 전체 주소로 읽고 `notices`로 알립니다. (NACH)
-
-`cbvmda:` 이름이 CBV에 없거나 장소의 속성이 `ilmd`에 있으면 경고합니다. (NACH) `gs1:` 이름은 대조하지 않았다고 `notices`로 알립니다. (NACH)
-
-같은 센서 필드가 `sensorMetadata`와 `sensorReport`에 함께 있으면, 값이 다를 때는 경고이고 같을 때는 `notices`입니다. (NACH) 용기가 다른 표기로 자기 자신을 담고 있어도 경고합니다. (NACH)
 
 <a id="trace"></a>
 ### 출하 추적(`trace`, `statusBasis`)
@@ -129,7 +131,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `REVIEW_VOID_SHIPPING` | 출하 취소가 어느 출하를 취소하는지 확실하지 않습니다. 취소한 물건이 다른 단계, 용기, 출하 명세에 나간 것으로 남아 있을 때, 같은 출하를 한 번 더 취소한 것인지 그 뒤에 나간 물건의 일부를 취소한 것인지 모를 때도 나옵니다. | 취소 기록의 대상 목록 |
 | `LOT_AMOUNT_UNCERTAIN` | 한 기록에 용기와 로트 수량을 함께 적었는데 용기에 담은 수량과 다릅니다. 둘을 더해 셉니다. | 용기 밖에 따로 있던 수량인지 |
 | `CLASS_MEMBERSHIP_NOT_SERIALIZED` | 나가거나 도착한 용기에 로트가 들어 있는데 수량을 적지 않았습니다. | 포장 기록의 수량 |
-| `SERIAL_WITHOUT_LOT` | 대상 로트와 같은 품목인데 로트를 적지 않은 일련번호가 나갔거나 도착했거나 쓰였습니다. 대상 로트의 제품일 수 있습니다. 로트를 적은 것 같지만 읽지 못한 필드가 있으면 그 이름을 보여 줍니다. (NACH) | 일련번호의 로트 |
+| `SERIAL_WITHOUT_LOT` | 대상 로트와 같은 품목인데 로트를 알 수 없는 일련번호가 나갔거나 도착했거나 쓰였습니다. 대상 로트의 제품일 수 있습니다. `n/a`나 `-`처럼 모른다는 뜻의 값도 로트를 모르는 것으로 봅니다. 로트를 적은 것 같지만 읽지 못한 필드가 있으면 `lotField`에 사건과 이름이 나옵니다. | `lotField`의 필드 이름, 일련번호의 로트 |
 | `CONTENTS_USED_TWICE` | 용기를 채운 기록 없이 다시 써서, 일련번호 하나가 두 번 투입된 것으로 나옵니다. | 두 번째 투입 전의 포장 기록 |
 | `CLASS_ROOT_NOT_EXPANDED` | 품목 번호(GTIN)만으로 찾았습니다. 문서에 따로 있는 그 품목의 로트와 일련번호(`examples`)는 결과에 넣지 않았습니다. | 로트 번호나 일련번호로 다시 찾기 |
 | `PROCESS_WITHOUT_OUTPUT` | 대상 물건이 들어간 공정에 산출 기록이 없습니다. 무엇이 됐는지 문서로는 알 수 없습니다. 기준 시각에 아직 진행 중이던 공정이면 `notices`에 나옵니다. | 그 공정의 산출 기록 |
@@ -209,6 +211,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `ORDER_AT_SAME_TIME_UNKNOWN` | 용기를 비우거나 쓴 시각과 채운 시각이 똑같아 어느 것이 먼저인지 알 수 없습니다. | 실제 순서, 기록한 시계의 단위 |
 | `PACKING_NOT_RECORDED` | 용기에서 꺼냈거나 본 기록은 있는데 넣은 기록이 없습니다. | 빠진 포장 기록 |
 | `LOT_MAY_INCLUDE_SERIAL` | 영향받은 일련번호의 로트를 수량으로만 쓰거나 포장했습니다. 일련번호의 로트를 모르면 같은 품목이면서 생산 기록이 없는 로트도 나옵니다. | 그 수량에 든 일련번호, 일련번호의 로트 |
+| `SERIAL_WITHOUT_LOT` | 영향받은 로트(`lot`)와 같은 품목인데 로트를 알 수 없는 일련번호(`id`)가 있습니다. 그 로트의 제품이면 이 일련번호와 거기서 만든 것이 목록에 빠져 있습니다. 무엇으로 만들었는지 기록이 있는 일련번호는 묻지 않습니다. | `lotField`의 필드 이름, 일련번호의 로트 |
 | `CLASS_WITHOUT_LOT` | 같은 품목이 어디서는 로트 번호가 있고 어디서는 없습니다. 다른 원료로 만든 기록이 있는 로트와 일련번호는 빼고 봅니다. | 빠진 로트 번호 |
 | `UNREADABLE_IDENTIFIER` | 대상과 이어진 번호가 GS1 번호처럼 보이지만 읽을 수 없습니다. | 자릿수, 검증 숫자 |
 | `TRUNCATED` | `--budget`에서 잘렸습니다. 몇 개가 빠졌는지와 필요한 값이 함께 나옵니다. | 안내에 나온 값으로 다시 실행 |
@@ -252,7 +255,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|---|
 | `WINDOW_LIMITED` | 기간을 정했으므로 그 밖의 사건은 읽지 않았습니다. | 기간을 넓히거나 `--around` 사용 |
 | `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽은 것 말고 다른 사건이 너무 많아 살펴보지 못했습니다. 건수는 `count`에 있습니다. 대상 물건이 용기째 나간 기록이 거기 있을 수 없으면 `notices`에 나옵니다. | 기간을 나눠 확인([읽는 범위](epcis.md#database-window)) |
-| `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 읽지 못한 것이 있습니다. 답과 이어지는 사건이면 경고이고, 아니면 건수만 `notices`에 나옵니다. (NACH) | 그 `eventID`의 사건을 고쳐 정정하기 |
+| `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 읽지 못한 것이 있습니다. `examples`에 사건 ID와 이유가 있습니다. 답과 이어지거나 이어지는지 알 수 없는 사건이면 경고이고, 답과 관계가 없으면 `notices`에 나옵니다. | 그 사건의 원본에서 대상 물건이 움직였는지 확인 |
 
 데이터베이스를 읽지 못하면 한 줄로 이유를 내고 1로 끝납니다.
 
@@ -274,6 +277,26 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 접두사가 이 공장에 다른 주소로 저장돼 있습니다. | 이 문서에서는 다른 접두사를 씁니다. |
 | 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-016)를 실행하고 다시 저장합니다. |
 
+<a id="sql-kit"></a>
+### SQL 키트의 회수 질의
+
+결과의 `level`이 `ALERT`이면 답이 완전하지 않을 수 있습니다. `NOTICE`는 참고 사항입니다. Full 키트의 이유별 뜻과 할 일은 [q02가 보지 못한 것](upgrade-0.2.md#recall-gaps)에 있습니다.
+
+| Full 키트의 질의 | `reason` |
+|---|---|
+| q02의 다섯 번째 결과. q08의 두 번째 결과에는 그 가운데 `ALERT`만 | `SHIPPED_WITHOUT_SHIPMENT_LINE`, `SHIPPED_WITH_ITS_LOT`, `MAY_HAVE_LEFT_WITH_ITS_LOT`, `MAY_HAVE_LEFT_BEFORE`, `LOT_USE_NOT_RECORDED`, `LOT_USE_NOT_COMPARED`, `SCRAPPED_LOT`, `CROSS_PLANT_LINK`, `SHIPMENT_WITHOUT_LINE`, `EPCIS_DEPARTURES_NOT_READ` |
+| q01의 마지막 결과 | `CROSS_PLANT_LINK` |
+
+| Lite q01의 두 번째 결과 | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `SOURCE_LOT_NOT_FOUND` | 이 사업장에 그 로트가 없어 아무것도 찾지 않았습니다. | 사업장, 품목, 로트 번호 확인 |
+| `SHIPMENT_WITHOUT_CUSTOMER` | 출하 기록에 고객이 비어 있습니다. | 출하 기록에서 고객 찾기 |
+| `LOT_SHIPMENT_WITHOUT_AMOUNT` | 로트를 출하한 기록에 수량이나 단위가 없습니다. | 출하 기록에서 수량 찾기 |
+| `SHIPMENT_WITHOUT_OBJECT` | 시리얼도 로트도 적지 않은 `SHIP` 이벤트가 있습니다. 찾는 물품이 실렸을 수 있습니다. | 무엇이 나갔는지 확인 |
+| `SHIPPED_UNDER_ANOTHER_PART_NO` | 참고 사항입니다. `finished_part_no`와 다른 품목으로 나간 물품이라 목록에서 뺐습니다. | |
+| `LOOSE_INTERMEDIATE` | 참고 사항입니다. 이 물품을 쓴 기록이 모두 무효가 되어 공장에 남아 있습니다. | |
+| `SCRAPPED` | 참고 사항입니다. 폐기한 물품입니다. 로트이면 폐기한 양도 나옵니다. | |
+
 <a id="sensor"></a>
 ### 센서(`sensorTraceAnomaly`)
 
@@ -285,6 +308,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `exceeded` | 한계를 벗어난 값이 있습니다. | 2 |
 | `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. | 3 |
 | `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
+
+`limitCheck.appliedTo`에는 어느 측정과 단위를 한계와 비교했는지 나옵니다(예: `Temperature CEL`). 단위는 바꿔 계산하지 않으므로 먼저 보세요. `limitCheck.notCompared`는 비교하지 못한 건수입니다.
 
 한계를 주지 않으면 이상 후보만 찾고 0으로 끝납니다. 후보는 `anomalies`에 있습니다.
 
@@ -300,14 +325,15 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|---|
 | `ANOMALIES_FOUND` | 이상 후보가 있습니다. | `anomalies`의 값과 시각 |
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
-| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
+| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
 | `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
-| `SUMMARY_NOT_SCORED` | 최솟값, 최댓값, 백분위만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했으면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
+| `SUMMARY_NOT_SCORED` | 최솟값, 최댓값, 백분위만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했거나 한계를 준 측정이 아니면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
-| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건 |
+| `UNRESOLVED_CORRECTIONS` | 취소된 측정값을 대신할 새 기록이 파일에 없습니다. 한계를 주었으면 판정은 `within`이 되지 않습니다. | 빠진 파일 |
 | `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
 | `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
 | `REFERENCE_SENSOR_ALARM` | `--baseline-from`으로 준 기록에서 센서가 경보나 오류를 알렸습니다. | 정상일 때의 기록이 맞는지 |
@@ -320,6 +346,12 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `BASELINE_FROM_FIRST_SAMPLES` | 처음 값들을 정상으로 보고 비교했습니다. 처음부터 벗어나 있던 것은 찾지 못합니다. |
 | `TIME_GAPS_NOT_JUDGED` | 값이 네 개보다 적어 측정 간격을 판정하지 않았습니다. |
 | `EXTREMES_NOT_STATED` | 평균이나 백분위만 있는 요약입니다. 적힌 값은 한계 안이지만 하나하나의 값은 벗어났을 수 있습니다. |
+| `UNIT_NOT_STATED` | 측정값에 단위가 없어 한계나 목표값을 숫자 그대로 비교했습니다. |
+| `VALUE_NOT_READ` | 숫자 옆에 글자, 참·거짓, 바이트나 주소가 함께 적혀 있습니다. 숫자만 썼습니다. |
+| `READINGS_WITHDRAWN` | 오류 선언으로 취소된 사건의 측정값은 쓰지 않았습니다. |
+| `READINGS_OUTSIDE_WINDOW` | 정한 기간 안에 쟀지만 사건 시각이 기간 밖이라 쓰지 않은 측정값이 있습니다. 한계를 주었으면 이것 대신 `NOT_COMPARED`에 셉니다. |
+| `READINGS_OF_A_PLACE` | `--root`를 주었으므로, 물건을 적지 않은 장소의 측정값은 답에 넣지 않았습니다. 냉장고나 창고의 기록이면 `--root` 없이 다시 확인하세요. |
+| `PAUSES_TAKEN_AS_USUAL` | 전체로 보면 긴 공백이지만 그 앞의 간격도 길어서 `focus-online`이 이상으로 보지 않았습니다. |
 
 <a id="other"></a>
 ### 정정, 동시 출현, 옛 식별자
@@ -376,12 +408,16 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `MeasurementURI` | 회사가 만든 측정 종류는 웹 주소나 선언한 접두사로 적어야 합니다. | 오류 |
 | `PrivateTerm` | 회사가 만든 용어입니다. 뜻을 거래처와 확인하세요. 측정 종류는 두 기준 모두 경고입니다. | 오류 / 경고 |
 | `DeprecatedTerm` | 옛 메시지를 위해 남겨 둔 용어입니다. | 경고 |
+| `UnknownCbvAttribute` | `cbvmda:`를 붙인 이름이 CBV에 없습니다. 철자를 고치거나, 회사의 필드라면 회사의 접두사로 적으세요. | 오류 |
+| `LocationAttributeInIlmd` | 장소나 당사자의 속성을 `ilmd`에 적었습니다. | 오류 / 경고 |
 
 **번호와 사건 ID**
 
 | `code` | 무슨 일인가 | 결과 |
 |---|---|---|
-| `IdentifierSyntax` | GS1 번호의 자릿수, 글자, 검증 숫자가 틀렸습니다. | 오류 |
+| `IdentifierSyntax` | GS1 번호의 자릿수, 글자, 검증 숫자가 틀렸습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름은 `compatible`에서 경고입니다. | 오류 |
+| `IdentifierNotEncoded` | 번호에 주소에 쓸 수 없는 글자(한글 등)가 있습니다. 퍼센트 표기로 적으세요. | 경고 |
+| `ContainerInItself` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 오류 |
 | `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 장소 자리에 상자 번호를 적었습니다. | 오류 |
 | `DigitalLinkNotRead` | 다른 도메인의 GS1 Digital Link처럼 보이지만 번호를 읽을 수 없습니다. | 경고 |
 | `LegacyPartySGLN` | 당사자를 옛 방식대로 장소 번호로 적었습니다. 장소로 소유자를 짐작하지 마세요. | 경고 |
@@ -413,6 +449,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `SubstanceIdentifier`, `TaxonomyIdentifier` | 물질이나 미생물의 주소가 CBV가 정한 형식이 아닙니다. | 오류 / 경고 |
 | `AlertValue` | 경보(`exception`)에 `booleanValue`나 `uriValue` 하나가 필요합니다. | 오류 / 경고 |
 | `SensorTimeAfterEvent` | 센서 시각이 사건 시각보다 늦습니다. | 오류 / 경고 |
+| `SensorFieldTwice` | 같은 필드를 `sensorMetadata`와 `sensorReport`에 모두 적었습니다. 한 곳에만 남기세요. | 오류 / 경고 |
 
 **문서**
 
@@ -424,7 +461,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `NameWithoutPrefix`, `ContextNotRead`, `UnreadField` | [문서를 읽을 때](#document)의 `NAME_WITHOUT_PREFIX`, `CONTEXT_NOT_READ`, `UNREAD_FIELD`와 같습니다. | 경고 |
 | `AbsentOriginal`, `UnresolvedCorrection` | 오류 선언의 원래 사건이나 대체 사건이 파일에 없습니다. | 경고 |
 
-CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니다. (NACH) `ilmd`에 적은 장소 속성과 두 곳에 적은 센서 필드는 `compliant`에서 오류, `compatible`에서 경고입니다. (NACH) 주소에 쓸 수 없는 글자는 경고입니다. (NACH)
+`gs1:`을 붙인 이름은 이 도구에 목록이 없어 대조하지 않습니다. `cbv validate`는 이를 따로 알리지 않고, `validate`가 `GS1_NAME_NOT_COMPARED`로 알립니다. 지적은 200건까지 보여 줍니다. 그 뒤에 나온 오류는 경고 자리에 넣어 보여 줍니다.
 
 <a id="convert"></a>
 ## 변환과 연결
@@ -583,7 +620,7 @@ epcis: review required — 1 reason(s): ROOT_NOT_OBSERVED
 | `InvalidInput` | 표준이나 이 도구의 규칙에 맞지 않습니다. 어느 필드인지 함께 나옵니다. | 그 필드를 고칩니다. |
 | `Unsupported` | 표준은 허용하지만 이 도구가 처리하지 않습니다. 문서가 틀렸다는 뜻이 아닙니다. | [다른 도구](../README.md#scope)를 확인합니다. |
 | `TooLarge` | 크기나 건수 한도를 넘었습니다. | 안내에 나온 대로 기간이나 로트로 나눕니다. |
-| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 이미 있습니다. | 어느 쪽이 맞는지 확인하고, 틀린 쪽은 오류 선언으로 정정합니다. |
+| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 이미 있습니다. 파일을 읽을 때는 사건 ID와 다른 필드가 함께 나옵니다. 한 사건에 서로 다른 오류 선언이 둘 있을 때도 나옵니다. | 어느 쪽이 맞는지 확인하고, 틀린 쪽은 오류 선언으로 정정합니다. 서로 다른 사건이면 하나에 다른 `eventID`를 줍니다. |
 | `Unavailable` | 데이터베이스에 접속하지 못했거나, 권한이 없거나, 시간 안에 끝나지 않았습니다. | [데이터베이스에서 읽을 때](#database)를 봅니다. |
 
 `validate`는 이 코드를 `errors`에 냅니다. 다른 명령은 `자리 — 설명` 한 줄을 표준 오류에 내고 1로 끝납니다. HTTP 서버는 `Conflict`에 409, `TooLarge`에 413, `Unavailable`에 503, 나머지에 400을 돌려주며 같은 설명을 `detail`에 넣습니다.

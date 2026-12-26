@@ -82,4 +82,6 @@ psql -X -d mes_traceability -f sql/queries/q06_audit_integrity_verify.sql
 
 Superuser로 실행하세요. v0.2.0부터는 `BYPASSRLS`가 있고 `trace_owner`와 `trace_ri_guard`의 구성원인 역할로도 됩니다. 권한이 모자라면 스크립트가 시작할 때 멈추고 필요한 `GRANT`를 알려 줍니다.
 
+옮긴 뒤에는 회수 질의의 `ALERT`가 늘 수 있습니다. 로트째 출하하면 `mes.material_lots.remaining_qty`를 직접 줄여야 하고, 공정 손실을 기록하지 않으면 `LOT_USE_NOT_RECORDED`가 자주 나옵니다.
+
 버전을 확인하는 질의, 잠금 시간, 확인과 되돌리는 방법은 EPCIS & CBV 플러그인 폴더의 `docs/upgrade-0.2.md`에 있습니다.

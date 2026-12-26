@@ -86,8 +86,8 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | 옵션 | 뜻 | 처음부터 높은 온도 |
 |---|---|---|
 | `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`, `maxValue`, `meanValue`와 백분위 값 `percValue`도 봅니다. 최솟값만 있는 보고로는 `--max`를 확인할 수 없으므로 견주지 못한 보고로 셉니다. | 첫 표본부터 `LIMIT_EXCEEDED` |
-| `--baseline-from 정상기록.json` | 정상으로 확인한 다른 출하의 기록(같은 측정·단위 12점 이상)을 기준으로 삼습니다. | 첫 표본부터 경보 |
-| `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
+| `--baseline-from 정상기록.json` | 정상으로 확인한 다른 출하의 기록(같은 측정·단위 12점 이상)을 기준으로 삼습니다. `--method focus-online`에서만 됩니다. | 첫 표본부터 경보 |
+| `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. `--method focus-online`에서만 됩니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
 | 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `notices`에 `BASELINE_FROM_FIRST_SAMPLES`가 나옵니다. 뒤에 값이 내려가 경보가 나면 `alerts`에 `POSSIBLE_RECOVERY`도 나옵니다. 처음이 높았다가 정상으로 돌아온 것일 수 있다는 뜻입니다. |
 
 측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다.
@@ -101,9 +101,11 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | 3 | `incomplete` | 벗어난 값은 없지만 견주지 못한 보고가 있거나, 센서가 경보나 오류를 알렸습니다. |
 | 3 | `not-checked` | 견줄 보고가 하나도 없습니다. |
 
-결과에 나오는 이름의 뜻은 [결과 읽는 법](results.md#sensor)에 모았습니다. 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID와 이유를 다섯 개까지 알려 줍니다. 숫자가 없거나, 단위가 다르거나, 센서가 오류로 표시했거나, 최솟값이나 최댓값이 빠진 경우입니다. 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. `--measurement`를 적지 않으면 다른 측정의 경보도 `incomplete`로 만듭니다. 문서에 측정이 여럿이면 적으세요.
+결과에 나오는 이름의 뜻은 [결과 읽는 법](results.md#sensor)에 모았습니다. 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID와 이유를 다섯 개까지 알려 줍니다. 숫자가 없거나, 단위가 다르거나, 센서가 오류로 표시했거나, 최솟값이나 최댓값이 빠졌거나, 정한 기간 안에 쟀지만 사건 시각이 기간 밖인 경우입니다. 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. `--measurement`를 적지 않으면 다른 측정의 경보와, 숫자 없이 적힌 다른 표준 측정도 `incomplete`로 만듭니다. 문서에 측정이 여럿이면 적으세요.
 
 **측정하지 않은 시간은 종료 코드에 들어가지 않습니다.** 두 시간 동안 기록이 없어도 나머지 값이 범위 안이면 0입니다. 출하를 통과시키기 전에 `TIME_GAP`과 `reviewRequired`를 함께 보세요. `focus-online`은 처음 `warmup`개 표본 사이의 공백도 알려 줍니다.
+
+`--ge-event-time`과 `--lt-event-time`은 측정 시각이 아니라 사건 시각으로 고릅니다. 도착해서 한꺼번에 올린 기록이면 그 사건 시각이 들어가도록 기간을 잡으세요. 어느 측정과 단위에 범위를 적용했는지는 `limitCheck.appliedTo`에 있습니다. 단위는 바꿔 계산하지 않습니다.
 
 아래는 표본 36개짜리 합성 출하를 종류별로 100건씩 돌린 결과입니다. 정상은 4도, 높은 구간은 9도에서 12도 사이이며 짧게는 표본 1개, 길게는 20개 동안 이어집니다.
 
