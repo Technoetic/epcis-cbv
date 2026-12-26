@@ -9,8 +9,8 @@
 -- MOUNTED or UNMOUNTED_REWORK.
 --
 -- A unit without a shipment line of its own is not in the plant when its whole lot
--- was shipped as an amount. It counts as shipped, and the last result names the
--- shipments and customers of that lot.
+-- was shipped as an amount and the lot has no stock left. It counts as shipped, and
+-- the last result names the shipments and customers of that lot.
 \if :{?plant_id}
 \else
 \set plant_id 10
