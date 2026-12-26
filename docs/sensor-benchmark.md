@@ -101,7 +101,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | 3 | `incomplete` | 벗어난 값은 없지만 견주지 못한 보고가 있거나, 센서가 경보나 오류를 알렸습니다. (NACH) |
 | 3 | `not-checked` | 견줄 보고가 하나도 없습니다. |
 
-숫자가 없어 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID를 다섯 개까지 알려 줍니다. (NACH) 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. (NACH) 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. (NACH) `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. (NACH)
+결과에 나오는 이름의 뜻은 [결과 읽는 법](results.md#sensor)에 모았습니다. 숫자가 없어 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID를 다섯 개까지 알려 줍니다. (NACH) 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. (NACH) 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. (NACH) `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. (NACH)
 
 **측정하지 않은 시간은 종료 코드에 들어가지 않습니다.** 두 시간 동안 기록이 없어도 나머지 값이 범위 안이면 0입니다. 출하를 통과시키기 전에 `TIME_GAP`과 `reviewRequired`를 함께 보세요. `focus-online`은 처음 `warmup`개 표본 사이의 공백도 알려 줍니다. (NACH)
 
