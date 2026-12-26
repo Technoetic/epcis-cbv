@@ -10,6 +10,28 @@
 > [!IMPORTANT]
 > **경고와 함께 나온 0은 "없음"이 아닙니다.** `shipped: 0`에 `alerts`가 붙어 있으면 "출하되지 않았다"가 아니라 "출하됐는지 이 문서로는 알 수 없다"입니다.
 
+**모르는 이름이 나오면 이 페이지에서 Ctrl+F로 찾으세요.** 명령마다 모아 둔 표는 다음과 같습니다.
+
+| 명령 | 표 |
+|---|---|
+| `validate`, 파일을 읽는 모든 명령 | [문서를 읽을 때](#document) |
+| `trace`, `statusBasis` | [출하 추적](#trace) |
+| `lineageLeadTime`, `trace --lead-time` | [소요 시간](#lead-time) |
+| `blastRadius`, `weightedBlastRadius`, `judgmentProfile` | [회수 범위](#recall) |
+| `judgmentStaleness` | [저장한 판정 다시 확인하기](#judgment) |
+| `trace --db`, `query --db` | [데이터베이스에서 읽을 때](#database) |
+| `sensorTraceAnomaly` | [센서](#sensor) |
+| `fold`, `lotCooccurrence`, `identifierRetirementChain`, `--disclosure` | [정정, 동시 출현, 옛 식별자](#other) |
+| `cbv validate` | [CBV 검사 코드](#cbv-codes) |
+| `convertUnit`, `auditUnit`, `dl`, `cbv lookup`, `cbv party`, `tableReport` | [변환과 연결](#convert) |
+| `verifyReceipt`, `verifyArtifact`, `withdrawalImpact`, `dte` | [검증 기록과 서명](#signature) |
+| `transparencyLog`, `verifyTransparency` | [투명성 로그](#log) |
+| `check` | [파일 점검](#check) |
+| `hash` | [해시를 확인하는 방법](epcis.md#hash) |
+| 0이 아닌 종료 코드, 오류 메시지 | [종료 코드](#exit-codes), [오류](#errors) |
+
+SQL 키트의 질의가 내는 `ALERT`는 [회수 질의 안내](upgrade-0.2.md#recall)에 있습니다.
+
 <a id="review"></a>
 ## 검토가 필요하다는 표시
 
@@ -38,7 +60,46 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 출하가 0건인 것이 아니라 찾는 로트가 문서에 없습니다. `candidates`에 같은 품목의 R7이 나오므로 번호를 잘못 친 것을 알 수 있습니다.
 
-### 출하 추적(`trace`)에서 자주 보는 이유
+<a id="document"></a>
+### 문서를 읽을 때
+
+`validate`는 아래 이유를 모두 냅니다. 다른 명령은 그 답에 영향을 줄 수 있는 것만 냅니다.
+
+| `alerts`의 `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `NO_EVENTS` | 문서에 사건이 없습니다. 확인한 것이 없으므로 `validate`는 3으로 끝납니다. | 내보낸 프로그램의 기간과 조건 확인 |
+| `UNREAD_FIELD` | 사건 목록 옆에 이 도구가 읽지 않는 필드가 있습니다. | 사건이 그 안에 들어 있는지 확인 |
+| `UNREADABLE_IDENTIFIER` | GS1 번호처럼 보이지만 자릿수, 글자, 검증 숫자가 맞지 않습니다. 적힌 글자 그대로 비교하므로 같은 물건의 다른 표기와 이어지지 않습니다. | 번호의 자릿수와 검증 숫자 |
+| `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기 |
+| `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. (NACH) | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣기 |
+| `NAME_WITHOUT_PREFIX` | 확장 필드 안의 이름에 접두사가 없습니다. 다른 JSON-LD 프로그램은 그 필드를 버릴 수 있습니다. | `ext:` 같은 접두사 붙이기 |
+| `UNDECLARED_PREFIX` | 업무 단계나 상태에 쓴 접두사가 문서에 선언되지 않았습니다. 회사가 만든 값으로 읽습니다. | `@context`에 접두사 선언 |
+| `CONTEXT_NOT_READ` | 이 도구가 갖고 있지 않은 `@context` 주소입니다. 내려받지 않으므로 거기서 정한 이름의 뜻을 모릅니다. | 필요한 접두사를 문서에 직접 적기 |
+| `IDENTIFIER_PREFIX_NOT_READ` | 물건이나 장소의 번호를 줄인 이름으로 적었는데 그 접두사의 주소를 모릅니다. 적힌 글자 그대로 비교합니다. | 전체 주소로 적기 |
+| `UNKNOWN_SENSOR_TERM` | 센서 항목의 이름이나 값이 표준에 없습니다. | 측정 종류와 필드 이름의 철자 |
+| `SENSOR_TIME_AFTER_EVENT` | 센서 시각이 사건 시각보다 늦습니다. | 두 장치의 시계와 시간대 |
+
+| `notices`의 `reason` | 무슨 일인가 |
+|---|---|
+| `DERIVED_EVENT_ID` | `eventID`가 없어 사건의 내용으로 만든 번호를 붙였습니다. |
+| `EVENT_ID_FROM_SAME_CONTENT` | `eventID` 없는 사건의 내용이 번호가 있는 사건과 같아 한 건으로 셌습니다. |
+| `DUPLICATE_EVENT` | 같은 사건이 여러 번 들어 있어 한 건으로 셌습니다. |
+| `EVENT_IN_TWO_SPELLINGS` | 같은 `eventID`의 사건이 표기만 다르게 두 번 있어 한 건으로 셌습니다. (NACH) |
+| `DECLARATION_BEFORE_EVENT_TIME` | 오류 선언의 시각이 사건 시각보다 이릅니다. 사건 시각을 잘못 적어 정정한 것이면 정상입니다. (NACH) |
+| `REPEATED_MEMBER` | 한 목록에 같은 물건이 두 번 있어 한 번만 셌습니다. |
+| `OWN_SENSOR_TERM` | 회사가 만든 측정 종류입니다. 단위가 맞는지는 확인하지 않습니다. |
+| `MASTER_DATA_NOT_READ` | 문서에 든 기준 정보(`epcisMasterData`)는 읽지 않습니다. |
+| `NAMESPACE_WITHOUT_ENDING` | 접두사의 주소가 `/`나 `#`로 끝나지 않습니다. 이름이 주소 끝에 바로 붙습니다. |
+| `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
+
+주소에 쓸 수 없는 글자(한글, 중괄호 등)가 든 번호는 `notices`로 알리므로 퍼센트 표기로 바꿔 적으세요. (NACH) 문서가 선언한 접두사로 줄여 적은 번호는 전체 주소로 읽고 `notices`로 알립니다. (NACH)
+
+`cbvmda:` 이름이 CBV에 없거나 장소의 속성이 `ilmd`에 있으면 경고합니다. (NACH) `gs1:` 이름은 대조하지 않았다고 `notices`로 알립니다. (NACH)
+
+같은 센서 필드가 `sensorMetadata`와 `sensorReport`에 함께 있으면, 값이 다를 때는 경고이고 같을 때는 `notices`입니다. (NACH) 용기가 다른 표기로 자기 자신을 담고 있어도 경고합니다. (NACH)
+
+<a id="trace"></a>
+### 출하 추적(`trace`, `statusBasis`)
 
 | `reason` | 무슨 일인가 | 확인할 것 |
 |---|---|---|
@@ -68,7 +129,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `REVIEW_VOID_SHIPPING` | 출하 취소가 어느 출하를 취소하는지 확실하지 않습니다. 취소한 물건이 다른 단계, 용기, 출하 명세에 나간 것으로 남아 있을 때, 같은 출하를 한 번 더 취소한 것인지 그 뒤에 나간 물건의 일부를 취소한 것인지 모를 때도 나옵니다. | 취소 기록의 대상 목록 |
 | `LOT_AMOUNT_UNCERTAIN` | 한 기록에 용기와 로트 수량을 함께 적었는데 용기에 담은 수량과 다릅니다. 둘을 더해 셉니다. | 용기 밖에 따로 있던 수량인지 |
 | `CLASS_MEMBERSHIP_NOT_SERIALIZED` | 나가거나 도착한 용기에 로트가 들어 있는데 수량을 적지 않았습니다. | 포장 기록의 수량 |
-| `SERIAL_WITHOUT_LOT` | 대상 로트와 같은 품목인데 로트를 적지 않은 일련번호가 나갔거나 도착했거나 쓰였습니다. 대상 로트의 제품일 수 있습니다. | 일련번호의 로트 |
+| `SERIAL_WITHOUT_LOT` | 대상 로트와 같은 품목인데 로트를 적지 않은 일련번호가 나갔거나 도착했거나 쓰였습니다. 대상 로트의 제품일 수 있습니다. 로트를 적은 것 같지만 읽지 못한 필드가 있으면 그 이름을 보여 줍니다. (NACH) | 일련번호의 로트 |
+| `CONTENTS_USED_TWICE` | 용기를 채운 기록 없이 다시 써서, 일련번호 하나가 두 번 투입된 것으로 나옵니다. | 두 번째 투입 전의 포장 기록 |
 | `CLASS_ROOT_NOT_EXPANDED` | 품목 번호(GTIN)만으로 찾았습니다. 문서에 따로 있는 그 품목의 로트와 일련번호(`examples`)는 결과에 넣지 않았습니다. | 로트 번호나 일련번호로 다시 찾기 |
 | `PROCESS_WITHOUT_OUTPUT` | 대상 물건이 들어간 공정에 산출 기록이 없습니다. 무엇이 됐는지 문서로는 알 수 없습니다. 기준 시각에 아직 진행 중이던 공정이면 `notices`에 나옵니다. | 그 공정의 산출 기록 |
 | `PROCESS_WITHOUT_INPUT` | 공정에 산출 기록만 있고 투입 기록이 없습니다. 대상 물건이 들어갔을 수 있습니다. 그럴 수 없었다면 `notices`에 나옵니다. | 그 공정의 투입 기록 |
@@ -106,10 +168,35 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `MOVEMENT_ON_OTHER_EVENT` | 출하나 도착이 보통의 스캔(`ObjectEvent`, `OBSERVE`)이 아닌 기록에 적혀 있습니다. 출하나 도착으로 셌습니다. |
 | `LOT_NAMED_WITH_ITS_CONTAINER` | 용기와 그 안의 로트 수량을 한 기록에 함께 적었습니다. 한 번만 셌습니다. |
 | `LOT_AMOUNT_NOT_STATED` | 출하나 도착 기록에 로트는 있는데 수량이 없습니다. |
+| `LOT_UNITS_DIFFER` | 로트를 만든 단위와 내보낸 단위가 다릅니다. 만든 수량과 나간 수량을 비교하지 않았습니다. |
+
+`statusBasis`에는 두 가지가 더 있습니다.
+
+- `ONLY_RETRACTED_EVIDENCE`(`alerts`): 그 물건을 적은 기록이 모두 "잘못 적었다"고 취소됐습니다. 물건이 정말 없는지 확인하세요. 이미 확인했다면 `--no-retracted`로 뺍니다.
+- `STATE_WITHOUT_DIRECT_SCAN`(`notices`): 출하나 도착을 물건이 아니라 담은 용기의 기록에서 알아냈습니다.
 
 경고 없이 지나가는 경우도 있습니다. 로트를 수량으로만 적었다면 상차 8개와 출하 8개를 같은 물건으로 봅니다. 상차를 5개와 3개로 나눠 적었어도 합이 같으면 그렇습니다. 상차한 8개가 기록 없이 나가고 다른 8개가 나중에 출하됐어도 문서에는 똑같이 적히므로 구별할 수 없습니다.
 
-### 회수 범위(`blastRadius`, `weightedBlastRadius`, `judgmentProfile`)에서 자주 보는 이유
+오류 선언이 가리키는 새 기록이 파일에 없으면 `trace`는 답을 내지 않고 1로 끝납니다. `correctiveEventIDs — include the missing corrective events before a recall`이 나오면 빠진 파일을 `--file`로 함께 주세요.
+
+<a id="lead-time"></a>
+### 소요 시간(`lineageLeadTime`, `trace --lead-time`)
+
+`complete`가 `false`이면 시간을 계산하지 못한 것이고 `leadTimeMinutes`는 `null`입니다. 이유는 `missing`과 `alerts`에 있습니다. 종료 코드는 0이며 `--fail-on-review`를 붙이면 2입니다. 시간을 계산했어도 빠진 공정이 있을 수 있으면 [출하 추적](#trace)의 이유가 `alerts`에 나옵니다.
+
+| `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `ROOT_NOT_OBSERVED` | 찾는 번호가 문서에 없습니다. | 번호의 철자, 빠진 파일 |
+| `NO_TRANSFORMATION_PATH` | 찾는 물건이 들어간 공정 기록이 없습니다. | 빠진 공정의 파일 |
+| `PROCESS_WITHOUT_OUTPUT` | 투입 기록은 있는데 산출 기록이 없습니다. | 그 공정의 산출 기록 |
+| `UNKNOWN_RECORD_TIME`, `NOT_YET_RECORDED` | `--as-of-record-time`을 썼는데 기록의 저장 시각을 모르거나, 그 시각에는 아직 저장되지 않았습니다. | 저장소의 수신 시각, 기준 시각 |
+| `DECLARATION_AFTER_AS_OF` | 오류 선언이 기준 시각보다 늦습니다. | 기준 시각 |
+| `UNRESOLVED_CORRECTION`, `ORIGINAL_NOT_IN_INPUT` | 정정한 새 기록이나 원래 기록이 파일에 없습니다. | 빠진 파일 |
+| `CORRECTIVE_NOT_VISIBLE_AT_AS_OF`, `ORIGINAL_NOT_VISIBLE_AT_AS_OF` | 파일에는 있지만 기준 시각에는 아직 볼 수 없던 기록입니다. | 기준 시각 |
+| `CORRECTIVE_HAS_NO_ORIGINAL` | 정정한 새 기록을 다시 취소한 선언만 있고, 그 새 기록이 파일에 없습니다. | 빠진 파일 |
+
+<a id="recall"></a>
+### 회수 범위(`blastRadius`, `weightedBlastRadius`, `judgmentProfile`)
 
 | `reason` | 무슨 일인가 | 확인할 것 |
 |---|---|---|
@@ -126,18 +213,334 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `UNREADABLE_IDENTIFIER` | 대상과 이어진 번호가 GS1 번호처럼 보이지만 읽을 수 없습니다. | 자릿수, 검증 숫자 |
 | `TRUNCATED` | `--budget`에서 잘렸습니다. 몇 개가 빠졌는지와 필요한 값이 함께 나옵니다. | 안내에 나온 값으로 다시 실행 |
 
-회수 범위의 `notices`에는 `detail`에 설명이 함께 나옵니다. `--exclude`로 뺀 번호가 하나도 없으면 `EXCLUDE_MATCHED_NOTHING`, 대상이 문서에 있지만 다른 것과 이어지지 않으면 `NOTHING_LINKED`입니다. `LATE_TRANSFORMATION_INPUT`은 늦게 적은 것으로 본 공정이고, 그 제품으로 전에 만든 것까지 목록에 넣었습니다. `EARLIER_THAN_REWORK`은 반대로 재작업 전에 쓰인 것이라 목록에서 뺐습니다.
+회수 범위의 `notices`에는 `detail`에 설명이 함께 나옵니다. `--exclude`로 뺀 번호가 하나도 없으면 `EXCLUDE_MATCHED_NOTHING`, 대상이 문서에 있지만 다른 것과 이어지지 않으면 `NOTHING_LINKED`입니다. `LATE_TRANSFORMATION_INPUT`은 늦게 적은 것으로 본 공정이고, 그 제품으로 전에 만든 것까지 목록에 넣었습니다. `EARLIER_THAN_REWORK`은 반대로 재작업 전에 쓰인 것이라 목록에서 뺐습니다. 나머지는 다음과 같습니다.
 
-### 그 밖의 명령
+| `notices`의 `reason` | 무슨 일인가 |
+|---|---|
+| `DEPTH_LIMITED` | `--max-depth`나 판정 기준의 `graphDepth`에서 멈췄고, 그 뒤로도 이어지는 것이 있습니다. 전체 범위가 필요하면 제한을 빼세요. |
+| `CO_PACKED_CONTENTS_UNKNOWN` | 영향받은 물건과 같은 큰 용기에 실렸을 뿐인 용기인데, 그 안에 무엇이 들었는지 기록이 없습니다. |
+| `MISSING_ORIGINALS` | 잘못 적었다는 선언만 있고 원래 기록이 문서에 없습니다. |
+| `UNCAPTURED_INPUTS` | 투입한 원료가 문서의 다른 곳에 나오지 않습니다. 그 원료가 차지하는 비율은 알 수 없습니다. |
+| `SENSOR_THRESHOLD_NOT_EVALUATED` | `judgmentProfile`은 센서 기준값을 판정하지 않습니다. `sensorTraceAnomaly`에 `--min`과 `--max`를 주어 따로 확인하세요. |
 
-`statusBasis`는 `trace`의 이유에 두 가지를 더합니다.
+<a id="judgment"></a>
+### 저장한 판정 다시 확인하기(`judgmentStaleness`)
 
-- `ONLY_RETRACTED_EVIDENCE`: 그 물건을 적은 기록이 모두 "잘못 적었다"고 취소됐습니다. 물건이 정말 없는지 확인하세요. 이미 확인했다면 `--no-retracted`로 뺍니다.
-- `STATE_WITHOUT_DIRECT_SCAN`(`notices`): 출하나 도착을 물건이 아니라 담은 용기의 기록에서 알아냈습니다.
+`status`가 `current`이면 0, `stale`(바탕이 바뀜)이나 `differs`(내용이 다름)이면 2로 끝납니다. 이유는 `reasons`에 있습니다.
 
-`fold`는 짝이 없는 정정(`UNRESOLVED_CORRECTIONS`, `MISSING_ORIGINALS`)과 저장 시각을 몰라 뺀 기록(`UNKNOWN_RECORD_TIME`)을 이유로 적습니다.
+| `reasons` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `seal-mismatch` | 저장한 파일이 만들어진 뒤에 바뀌었습니다. | 원본을 다시 받기 |
+| `contents-differ` | 같은 입력으로 다시 계산한 결과가 저장한 판정과 다릅니다. 누가 고쳤거나 다른 버전이 만든 것입니다. | 저장한 숫자를 쓰지 말고 다시 판정 |
+| `inputs-changed` | 사건 파일이 판정할 때와 다릅니다. | 새 파일로 다시 판정 |
+| `profile-changed` | 판정 기준 파일이 바뀌었습니다. | 새 기준으로 다시 판정 |
+| `ruleset-changed`, `lineage-calculation-changed` | 도구의 규칙이나 계산 방법이 바뀌었습니다. 버전을 올린 뒤에 흔히 나옵니다. | 지금 버전으로 다시 판정 |
+| `signature-missing`, `signature-invalid`, `signature-out-of-date`, `signer-mismatch` | 서명이 없거나, 맞지 않거나, 유효 기간을 벗어났거나, 서명한 사람이 다릅니다. | [서명 확인](signing.md#verify) |
 
-`lotCooccurrence`, `sensorTraceAnomaly`, `identifierRetirementChain`에는 `alerts`가 없습니다. 이 명령들은 답이 아니라 사람이 판단할 후보를 내며, 후보는 `pairs`, `anomalies`, `steps`에 있습니다.
+| `reason` | 무슨 일인가 |
+|---|---|
+| `JUDGMENT_CONTENTS_DIFFER` | 저장한 내용과 다시 계산한 내용이 다릅니다. |
+| `JUDGMENT_NOT_RECALCULATED` | 사건 파일이나 기준 파일을 주지 않았거나 그 파일이 달라서 다시 계산하지 않았습니다. 이유는 `why`에 있습니다. 확인된 서명이 있으면 `notices`에 나옵니다. |
+| `JUDGMENT_HAS_ALERTS` | 저장한 판정에 검토할 이유가 남아 있습니다. |
+| `PROFILE_NAME_TAKEN` | 판정 기준의 이름은 기본 기준과 같은데 내용이 다릅니다. 숫자를 쓰기 전에 `decisions`를 읽으세요. |
+| `JUDGMENT_DEPTH_LIMITED`, `JUDGMENT_LEFT_THINGS_OUT` | 단계 수를 제한했거나 `--exclude`로 뺀 것이 있는 판정입니다. `notices`에 나옵니다. |
+
+<a id="database"></a>
+### 데이터베이스에서 읽을 때(`trace --db`, `query --db`)
+
+| `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `WINDOW_LIMITED` | 기간을 정했으므로 그 밖의 사건은 읽지 않았습니다. | 기간을 넓히거나 `--around` 사용 |
+| `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽은 것 말고 다른 사건이 너무 많아 살펴보지 못했습니다. 건수는 `count`에 있습니다. 대상 물건이 용기째 나간 기록이 거기 있을 수 없으면 `notices`에 나옵니다. | 기간을 나눠 확인([읽는 범위](epcis.md#database-window)) |
+| `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 읽지 못한 것이 있습니다. 답과 이어지는 사건이면 경고이고, 아니면 건수만 `notices`에 나옵니다. (NACH) | 그 `eventID`의 사건을 고쳐 정정하기 |
+
+데이터베이스를 읽지 못하면 한 줄로 이유를 내고 1로 끝납니다.
+
+| 메시지 | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `postgres — database unavailable` | 접속하지 못했습니다. | 주소, 포트, 접속 정보 |
+| `statement rejected (42501)` | 이 역할에 권한이 없습니다. | 조회는 `qa_recall_ro`, 저장은 `mes_app_rw` 역할 |
+| `statement stopped after its time limit (57014)` | 10초 안에 끝나지 않았습니다. | 기간이나 `--around`로 범위 줄이기 |
+| `expected the Full v0.3 schema and a visible plant on PostgreSQL 17` | 키트가 설치되지 않았거나, 그 공장이 없거나, 이 역할이 볼 수 없습니다. | 설치와 공장 번호 |
+| `TooLarge` | 사건이 10,000건을 넘습니다. | 안내에 나온 옵션으로 기간 나누기 |
+
+데이터베이스가 문서를 거절하면 이유와 고칠 방법이 함께 나옵니다. (NACH)
+
+<a id="sensor"></a>
+### 센서(`sensorTraceAnomaly`)
+
+`--min`이나 `--max`를 주면 `limitCheck.verdict`에 답이 있습니다.
+
+| `verdict` | 뜻 | 종료 코드 |
+|---|---|---:|
+| `within` | 그 측정의 보고를 모두 비교했고, 모두 한계 안이며, 센서도 경보나 오류를 알리지 않았습니다. (NACH) | 0 |
+| `exceeded` | 한계를 벗어난 값이 있습니다. | 2 |
+| `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. (NACH) | 3 |
+| `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
+
+한계를 주지 않으면 이상 후보만 찾고 0으로 끝납니다. 후보는 `anomalies`에 있습니다.
+
+| `anomalies`의 `reason` | 무슨 일인가 |
+|---|---|
+| `LIMIT_EXCEEDED` | 값이 `--min`과 `--max` 밖입니다. 가장 멀리 벗어난 값은 `extreme`에 있습니다. |
+| `KNN_DISTANCE` | 같은 측정의 다른 값들과 많이 떨어져 있습니다. |
+| `FOCUS_CHANGEPOINT` | 값의 평균이 바뀐 것으로 보입니다. |
+| `TIME_GAP` | 측정 간격이 평소보다 깁니다. |
+| `UNIT_GAP` | 한 장치가 같은 측정을 여러 단위로 보고했습니다. 값을 이어서 비교하지 않았습니다. |
+
+| `alerts`의 `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `ANOMALIES_FOUND` | 이상 후보가 있습니다. | `anomalies`의 값과 시각 |
+| `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
+| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
+| `REFERENCE_NOT_APPLIED` | `--target`이나 `--baseline-from`으로 준 기준을 쓰지 못했습니다. 단위나 측정 종류가 다르거나 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
+| `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
+| `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
+| `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
+| `SUMMARY_NOT_SCORED` | 최솟값이나 최댓값만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했으면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
+| `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. (NACH) | 단위, 값이 없는 보고 |
+| `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. (NACH) | 센서와 그 시각의 물건 |
+
+| `notices`의 `reason` | 무슨 일인가 |
+|---|---|
+| `NOT_A_NUMBER` | 숫자가 아닌 보고(글자, 참·거짓 등)라 쓰지 않았습니다. |
+| `OTHER_MEASUREMENT` | `--min`, `--max`를 준 측정이 아니라 한계와 비교하지 않았습니다. |
+| `COMPARED_WITH_ITSELF` | 기준을 주지 않아 같은 파일의 값끼리 비교했습니다. 처음부터 계속 벗어난 값은 찾지 못합니다. |
+| `BASELINE_FROM_FIRST_SAMPLES` | 처음 값들을 정상으로 보고 비교했습니다. 처음부터 벗어나 있던 것은 찾지 못합니다. |
+| `TIME_GAPS_NOT_JUDGED` | 값이 적어 측정 간격을 판정하지 않았습니다. (NACH) |
+
+<a id="other"></a>
+### 정정, 동시 출현, 옛 식별자
+
+**`fold`**는 정정한 기록을 반영합니다. 짝이 없는 정정이 있으면 2로 끝납니다.
+
+| `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `UNRESOLVED_CORRECTIONS` | 오류 선언이 가리키는 새 기록이 없습니다. 종료 코드 2 | 빠진 파일 |
+| `MISSING_ORIGINALS` | 잘못 적었다는 선언만 있고 원래 기록이 없습니다. 종료 코드 2 | 빠진 파일 |
+| `UNKNOWN_RECORD_TIME` | 저장 시각을 몰라 뺀 기록이 있습니다. 종료 코드 0 | 저장소의 수신 시각 |
+
+기록마다의 이유는 `ignored`, `unresolvedDetails`, `absentOriginalDetails`에 있습니다. `AFTER_EVENT_TIME`은 사건 시각이 기준 시각보다 늦은 것, `ABSENT`는 새 기록이 파일에 없는 것입니다. 나머지 이름은 [소요 시간](#lead-time) 표에 있습니다.
+
+**`lotCooccurrence`**는 답이 아니라 후보를 내므로 `reviewRequired`가 언제나 `true`입니다. `anomalies`의 이유는 셋입니다.
+
+- `RARE_COMBINATION`: 함께 나온 일이 드문 조합입니다.
+- `MIXED_SUPPLIER`: 한 공정이나 기록에 같은 역할의 거래처가 둘 이상입니다.
+- `UNMAPPED_RESOURCE`: 읽을 수 없는 번호입니다.
+
+`--adjust`를 썼을 때 `guard`의 `RANK_DROP`, `SCORE_DROP`은 조정하면 순위나 점수가 정한 폭보다 크게 떨어져 원래 점수를 그대로 두었다는 뜻입니다.
+
+**`identifierRetirementChain`**은 옛 식별자마다 `status`를 냅니다. `mapped`는 새 이름을 찾은 것, `ambiguous`는 후보가 여럿인 것, `unmapped`와 `fail-closed`는 바꾸지 않은 것입니다.
+
+| `reason` | 무슨 일인가 |
+|---|---|
+| `REMOVED_IN_CBV_2_0` | CBV 2.0에서 없어진 용어입니다. |
+| `UNKNOWN_TERM`, `WRONG_VOCABULARY`, `UNKNOWN_GROUP`, `INVALID_TERM_INPUT` | 표준에 없는 용어, 다른 종류의 용어, 모르는 어휘 이름, 읽을 수 없는 입력입니다. |
+| `UNRECOGNISED_IDENTIFIER`, `INVALID_IDENTIFIER` | 아는 형식의 번호가 아니거나 번호가 틀렸습니다. |
+| `EVENT_NOT_FOUND`, `NO_CORRECTION_HISTORY`, `NO_CORRECTIVE_EVENT` | 그 사건이 파일에 없거나, 정정한 적이 없거나, 정정한 새 기록이 없습니다. |
+| `MULTIPLE_CORRECTIVE_EVENTS`, `CORRECTION_CYCLE` | 새 기록이 여럿이거나 정정이 서로를 가리킵니다. 사람이 골라야 합니다. |
+
+`basis`는 근거입니다. `TDS_DIGITAL_LINK`는 GS1 번호의 변환 규칙, `CBV2_CROSSWALK`는 CBV의 옛 이름표, `ERROR_DECLARATION`은 문서의 오류 선언입니다. `ALREADY_DIGITAL_LINK`는 이미 새 형식이라는 뜻입니다.
+
+**`--disclosure`**를 붙이면 조회 조건과 함께 `warnings`가 나옵니다. `LIMIT_APPLIED`는 건수 제한이 걸린 결과라는 뜻이고, `FILTER_IGNORED_BY_SQL`은 그 조건을 데이터베이스에서 읽은 뒤에 적용했다는 뜻입니다. 결과에는 반영됐지만 읽는 양은 줄지 않습니다. `UNRESOLVED_CORRECTIONS`는 짝이 없는 정정이 있다는 뜻입니다.
+
+<a id="cbv-codes"></a>
+## CBV 검사 코드(`cbv validate`)
+
+`findings`의 `code`입니다. `compliant`는 보낼 때, `compatible`은 받을 때 쓰는 기준입니다. 오류가 하나라도 있으면 `valid`가 `false`이고 2로 끝납니다. 경고만 있으면 0입니다. 표에서 둘이 다르면 `compliant` / `compatible` 순서로 적었습니다.
+
+**용어**
+
+| `code` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `UnknownTerm` | 표준에 없는 이름입니다. 철자, 대소문자, 쓴 필드를 확인하세요. | 오류 |
+| `WrongVocabulary` | 다른 종류의 용어입니다. 예를 들어 업무 단계 자리에 상태를 적었습니다. | 오류 |
+| `RemovedTerm` | CBV 2.0에서 없어진 용어(`transforming`)입니다. 실제 업무 단계를 고르세요. | 오류 |
+| `ReservedNamespace` | GS1의 이름 공간에 GS1이 정하지 않은 용어를 적었습니다. 회사의 용어는 회사의 접두사로 적으세요. | 오류 |
+| `LegacyUrn` | 옛 URN 표기입니다. `cbv normalize`로 바꾸세요. | 오류 |
+| `CurieRequiresWeb` | 접두사로 줄인 표기입니다. `cbv normalize --to web`으로 바꾸세요. | 오류 |
+| `InvalidTerm` | 용어 자리가 비어 있거나 문자열이 아닙니다. | 오류 |
+| `UnboundPrefix` | 접두사가 `@context`에 선언되지 않았습니다. | 오류 |
+| `MeasurementURI` | 회사가 만든 측정 종류는 웹 주소나 선언한 접두사로 적어야 합니다. | 오류 |
+| `PrivateTerm` | 회사가 만든 용어입니다. 뜻을 거래처와 확인하세요. 측정 종류는 두 기준 모두 경고입니다. | 오류 / 경고 |
+| `DeprecatedTerm` | 옛 메시지를 위해 남겨 둔 용어입니다. | 경고 |
+
+**번호와 사건 ID**
+
+| `code` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `IdentifierSyntax` | GS1 번호의 자릿수, 글자, 검증 숫자가 틀렸습니다. | 오류 |
+| `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 장소 자리에 상자 번호를 적었습니다. | 오류 |
+| `DigitalLinkNotRead` | 다른 도메인의 GS1 Digital Link처럼 보이지만 번호를 읽을 수 없습니다. | 경고 |
+| `LegacyPartySGLN` | 당사자를 옛 방식대로 장소 번호로 적었습니다. 장소로 소유자를 짐작하지 마세요. | 경고 |
+| `NoEventID` | `eventID`가 없습니다. 나중에 이 사건을 정정할 수 없습니다. | 경고 / 없음 |
+| `EventIDShape` | `eventID`가 UUID URN도 CBV 해시 ID도 아닙니다. | 오류 / 경고 |
+| `EventHashNotRecomputed` | sha-256이 아닌 해시 ID라 다시 계산하지 않았습니다. | 경고 |
+
+**업무와 상태**
+
+| `code` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `MissingBizStep` | 업무 단계가 없습니다. | 오류 / 없음 |
+| `DidNotOccurWithCorrection` | 일어나지 않은 사건이라는 오류 선언에 대체 사건을 적었습니다. | 오류 / 경고 |
+| `ReceivingInTransit` | 도착한 물건의 상태가 운송 중입니다. | 경고 |
+| `CompletenessUse` | 완전성 상태를 맞지 않는 사건에 적었습니다. | 오류 / 경고 |
+| `VerifyByInspection` | `completeness_verified`는 검사(`inspecting`) 사건에서만 정합니다. | 오류 / 경고 |
+| `InferByObservation` | `completeness_inferred`는 `ObjectEvent`의 `OBSERVE`에서만 정합니다. | 오류 / 경고 |
+| `AggregationStateTarget` | 포장 사건에 지속 상태를 적었습니다. 용기와 물건 가운데 어느 것의 상태인지 알 수 없습니다. | 오류 |
+
+**센서**
+
+| `code` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `UnitMismatch` | 측정 종류와 단위가 맞지 않습니다. | 오류 |
+| `UnitNotChecked` | 검토한 단위표에 없는 조합이라 확인하지 못했습니다. | 경고 |
+| `UnitWithoutQuantity` | 수치 없이 단위만 있습니다. | 오류 |
+| `ComponentFields`, `MeanRequired`, `PercentilePair` | 함께 있어야 할 값이 없습니다. 차례로 `component`에는 숫자 값과 단위, `sDev`에는 `meanValue`, `percRank`에는 `percValue`가 필요합니다. | 오류 |
+| `ExclusiveSensorSubjects` | 한 보고에 미생물과 물질을 함께 적었습니다. | 오류 |
+| `SubstanceIdentifier`, `TaxonomyIdentifier` | 물질이나 미생물의 주소가 CBV가 정한 형식이 아닙니다. | 오류 / 경고 |
+| `AlertValue` | 경보(`exception`)에 `booleanValue`나 `uriValue` 하나가 필요합니다. | 오류 / 경고 |
+| `SensorTimeAfterEvent` | 센서 시각이 사건 시각보다 늦습니다. | 오류 / 경고 |
+
+**문서**
+
+| `code` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `EPCISProfile` | EPCIS 문서로 읽을 수 없습니다. 이유는 `message`에 있습니다. | 오류 |
+| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 있습니다. | 오류 |
+| `NoEvents` | 사건이 없어 검사한 것이 없습니다. 3으로 끝납니다. | 경고 |
+| `NameWithoutPrefix`, `ContextNotRead`, `UnreadField` | [문서를 읽을 때](#document)의 `NAME_WITHOUT_PREFIX`, `CONTEXT_NOT_READ`, `UNREAD_FIELD`와 같습니다. | 경고 |
+| `AbsentOriginal`, `UnresolvedCorrection` | 오류 선언의 원래 사건이나 대체 사건이 파일에 없습니다. | 경고 |
+
+CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니다. (NACH) `ilmd`에 적은 장소 속성과 두 곳에 적은 센서 필드는 `compliant`에서 오류, `compatible`에서 경고입니다. (NACH) 주소에 쓸 수 없는 글자는 경고입니다. (NACH)
+
+<a id="convert"></a>
+## 변환과 연결
+
+바꿀 수 없으면 값을 짐작하지 않고 2로 끝납니다.
+
+| 명령 | `code`나 `reason` | 무슨 일인가 |
+|---|---|---|
+| `convertUnit` | `UNKNOWN_UNIT` | [단위표](cbv.md#unit-table)에 없는 단위 코드입니다. |
+| `convertUnit` | `DEPRECATED_UNIT` | 폐지된 단위 코드입니다. |
+| `convertUnit` | `INCOMPATIBLE_DIMENSION`, `INCOMPATIBLE_MEASUREMENT` | 길이와 무게처럼 서로 다른 양이거나, 단위는 같아 보여도 재는 것이 다릅니다. |
+| `convertUnit` | `AFFINE_RATIO_DISALLOWED` | `--no-affine`을 주었는데 섭씨·화씨처럼 0의 자리가 다른 단위입니다. |
+| `convertUnit` | `BELOW_ABSOLUTE_ZERO` | 절대 영도보다 낮은 온도입니다. |
+| `dl` | `CheckDigitMismatch`, `InvalidIdentifier` | 검증 숫자가 틀렸거나 자릿수나 글자가 맞지 않습니다. |
+| `dl` | `GcpLengthRequired` | URN으로 바꾸려면 회사 코드의 길이가 필요합니다. |
+| `dl` | `UnsupportedScheme`, `UnsupportedDomain` | 이 도구가 바꾸지 않는 종류의 번호나 도메인입니다. |
+| `cbv lookup` | `UnknownTerm`, `WrongVocabulary` | 표준에 없거나 다른 종류의 용어입니다. |
+
+`auditUnit`의 `status`는 네 가지입니다. `active-reviewed`는 검토한 단위입니다. `deprecated`와 `marked-for-deletion`은 쓰지 말아야 할 코드이며 2로 끝납니다. `unreviewed`는 이 도구가 검토하지 않은 코드이며 0으로 끝나고 `reviewRequired`가 `true`입니다.
+
+`cbv party`는 조건이 하나라도 빠지면 연결을 보류하고 2로 끝납니다.
+
+| `reason` | 무슨 일인가 |
+|---|---|
+| `SingleShipmentRequired` | 출하 사건 하나만 든 파일이 아닙니다. |
+| `ShipmentReview` | 그 사건이 `cbv validate --profile compatible`을 통과하지 못합니다. |
+| `OwnerCount`, `OwnerKey` | 받는 소유자(`owning_party`)가 하나가 아니거나 번호를 읽을 수 없습니다. |
+| `NoActiveMapping`, `OverlappingMappings` | 사건 시각에 유효한 연결표의 줄이 없거나 둘 이상입니다. |
+| `ApprovalRequired` | 연결표의 줄을 아직 승인하지 않았습니다. |
+| `EntityContext`, `RegistrationRequired`, `RegistrationMismatch` | 법인 파일의 형식이 다르거나, 등록 번호가 없거나, 연결표와 다릅니다. |
+
+`tableReport`에 `DimensionConflict`나 `MissingLabel` 같은 코드가 나오면 설치된 표가 손상된 것입니다. 다시 설치하세요.
+
+<a id="signature"></a>
+## 검증 기록과 서명
+
+각 결과의 뜻과 사용 순서는 [서명 확인](signing.md#verify)에 있습니다. 아래는 이름으로 찾는 표입니다.
+
+| `code`나 `reason` | 무슨 일인가 | 종료 코드 |
+|---|---|---:|
+| `MISSING_PROOF`, `PROOF_MISSING` | 공개키를 주었는데 파일에 서명이 없습니다. | 2 |
+| `INVALID_SIGNATURE`, `PROOF_INVALID` | 서명이 맞지 않습니다. 파일이 바뀌었거나 다른 키입니다. | 2 |
+| `SIGNER_NOT_ISSUER` | 키의 주인과 발행자가 다릅니다. | 2 |
+| `EXPIRED`, `NOT_YET_VALID`, `PROOF_EXPIRED` | 문서나 서명의 유효 기간이 지났거나 아직 시작하지 않았습니다. | 2 |
+| `PROOF_FROM_FUTURE` | 서명한 시각이 확인하는 시각보다 늦습니다. 두 컴퓨터의 시계를 확인하세요. | 2 |
+| `VERIFICATION_METHOD_MISMATCH`, `VERIFICATION_METHOD_KEY_MISMATCH`, `PURPOSE_MISMATCH`, `CONTEXT_MISMATCH` | 서명에 적힌 키 이름, 용도, `@context`가 여러분이 준 값이나 문서와 다릅니다. | 2 |
+| `INVALID_DOCUMENT`, `INVALID_PROOF`, `INVALID_PROOF_VALUE`, `MISSING_PROOF_VALUE`, `INVALID_PROOF_PURPOSE`, `INVALID_VERIFICATION_METHOD`, `CANONICALIZATION_ERROR` | 문서나 서명의 형식이 잘못되어 확인할 수 없습니다. 보낸 쪽에 다시 요청하세요. | 2 |
+| `UNSUPPORTED_PROOF_TYPE`, `UNSUPPORTED_CRYPTOSUITE`, `UNSUPPORTED_PROOF_SET`, `UNSUPPORTED_PROOF_CHAIN`, `PROOF_NOT_SUPPORTED` | 이 도구가 읽지 않는 서명 방식입니다. 틀렸다는 뜻이 아니라 확인하지 못한 것입니다. | 3 |
+| `KEY_OWNER_NOT_STATED` | 서명은 맞지만 누구의 키인지 말하지 않았습니다. `--key-owner`를 주세요. | 0 |
+| `SIGNATURE_NOT_CHECKED`, `PROOF_NOT_VERIFIED` | 공개키를 주지 않아 서명을 확인하지 않았습니다. | 0 |
+| `CONTEXT_ADDED_AFTER_SIGNING` | 서명한 뒤에 누가 `@context`를 덧붙였습니다. 필드의 뜻이 달라질 수 있습니다. | 0 |
+| `CREDENTIAL_STATUS_NOT_CHECKED` | 폐지됐는지 확인하지 않았습니다. 이 도구는 폐지 목록을 내려받지 않습니다. | 0 |
+| `UNEXPECTED_PROOF_PURPOSE` | 다른 용도로 만든 서명입니다. 받아들이려면 `--proof-purpose`를 주세요. | 0 |
+| `VALIDITY_NOT_UNDERSTOOD` | 유효 기간의 시각을 읽을 수 없습니다. | 0 |
+
+`notices`에는 다음 이름이 나옵니다. `VALIDITY_NOT_STATED`와 `NO_ISSUER_STATED`는 유효 기간이나 발행자가 적혀 있지 않다는 뜻입니다. `OTHER_PROOFS_NOT_CHECKED`는 다른 서명이 더 있지만 보지 않았다는 뜻이고, `FIELDS_NOT_EVALUATED`는 이 도구가 판단하지 않는 필드가 있다는 뜻입니다. `CREDENTIAL_STATUS_STATED_BY_CALLER`는 폐지 여부를 여러분이 말한 대로 적었다는 뜻입니다.
+
+**증명서(`dte verify`)**의 `errors[].code`이며 모두 2로 끝납니다.
+
+| `code` | 무슨 일인가 |
+|---|---|
+| `ISSUER_ID`, `ISSUER_NAME`, `ISSUER_TYPE` | 발행자의 ID, 이름, 종류가 없거나 형식이 틀렸습니다. |
+| `VALID_FROM`, `VALID_UNTIL`, `VALIDITY_ORDER` | 유효 기간의 시각이 틀렸거나 끝이 시작보다 이릅니다. |
+| `INVALID_CREDENTIAL`, `EPCIS_PROFILE` | 봉투의 형식이 틀렸거나, 안에 든 사건을 EPCIS로 읽을 수 없습니다. |
+| `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | `--source`로 준 원본과 비교해 사건이 바뀌었거나, 원본에 없는 사건이 있거나, 전체가 다릅니다. |
+
+원본의 일부만 든 봉투는 `SOURCE_SUBSET`으로 경고하고 0으로 끝납니다. 서명이 없는 봉투는 `UNSIGNED_ENVELOPE`로 알립니다.
+
+**가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다.
+
+**검증 기록(`verifyReceipt`, `withdrawalImpact`)**
+
+| `code`나 `reason` | 무슨 일인가 | 종료 코드 |
+|---|---|---:|
+| `RECEIPT_MISMATCH` | 검증 기록이 문서나 자기 해시와 맞지 않습니다. 어느 부분인지는 `mismatches`에 있습니다([설명](cbv.md#receipt)). | 2 |
+| `RECEIPT_NOT_CONFIRMED` | 문서와 비교하지도, 서명을 확인하지도 않았습니다. `--file`이나 `--verify-key`를 주세요. | 0 |
+| `RECORDED_VERDICT_FAILED` | 검증 기록에 적힌 판정이 불합격입니다. `valid`는 검증 기록에 관한 값이고 문서에 관한 값이 아닙니다. | 0 |
+| `RECORDED_VERDICT_NOT_READABLE` | 검증 기록에서 합격 여부를 읽을 수 없습니다. | 0 |
+| `REPORT_NOT_COMPARED` | 검증 기록을 둘러싼 보고서의 일부를 비교하지 못했습니다. `receipt.verdict`를 읽으세요. | 0 |
+| `OLDER_MASK` | 옛 버전이 가린 파일이라 숨겨야 할 필드가 보일 수 있습니다. 남에게 주지 마세요. | 0 |
+| `DOCUMENTS_NOT_COMPARED` | 서명만 확인하고 원본과는 비교하지 않았습니다. `notices`에 나옵니다. | 0 |
+| `RECEIPT_INCONSISTENT`, `SIGNATURE_NOT_VALID` | `withdrawalImpact`에 준 검증 기록이 자기 해시나 서명과 맞지 않습니다. | 2 |
+
+`withdrawalImpact`의 `because`는 검증 기록을 다시 봐야 하는 이유입니다. 다시 볼 것이 있으면 2로 끝납니다.
+
+| `because` | 무슨 일인가 |
+|---|---|
+| `rule-reported` | 철회한 규칙이 이 문서에서 지적을 냈습니다. |
+| `rule-may-have-missed` | 철회한 규칙이 잘못을 놓쳤을 수 있습니다. |
+| `findings-not-named` | 검증 기록에 규칙 이름이 없어 그 규칙이 지적했는지 알 수 없습니다. |
+| `ruleset-not-listed` | 이 버전이 모르는 규칙 묶음으로 만든 검증 기록입니다. |
+| `receipt-inconsistent`, `signature-not-valid` | 검증 기록이 자기 해시나 서명과 맞지 않습니다. |
+
+<a id="log"></a>
+## 투명성 로그
+
+사용 순서는 [투명성 로그](signing.md#log)에 있습니다.
+
+| `code`나 `reason` | 무슨 일인가 | 종료 코드 |
+|---|---|---:|
+| `UNANCHORED_ROOT` | 계산은 맞지만 그 로그를 믿을 근거가 없습니다. `--verify-key`나, 따로 받아 둔 대표값을 `--root`로 주세요. | 3 |
+| `LOG_MISMATCH` | 로그의 항목이 옆에 적힌 해시와 맞지 않거나 모르는 필드가 있습니다. 자리는 `path`에 있습니다. | 2 |
+| `TREE_HEAD_MISMATCH`, `INVALID_TREE_HEAD_SIGNATURE` | 서명한 머리가 로그와 다르거나 그 서명이 맞지 않습니다. | 2 |
+| `MISSING_SIGNED_TREE_HEAD` | 공개키를 주었는데 서명한 머리가 없습니다. | 2 |
+| `ARTIFACT_DIGEST_MISMATCH`, `ARTIFACT_SCHEMA_MISMATCH`, `LEAF_HASH_MISMATCH` | 준 파일이나 기록 시각이 로그에 넣은 것과 다릅니다. | 2 |
+| `INCLUSION_PROOF_INVALID`, `ROOT_MISMATCH`, `TREE_SIZE_MISMATCH` | 항목이 그 로그에 들어 있다는 계산이 맞지 않거나, 대표값이나 항목 수가 여러분이 가진 것과 다릅니다. | 2 |
+| `CONSISTENCY_PROOF_INVALID`, `SIZE_MISMATCH` | 옛 로그가 지금 로그의 앞부분이 아니거나 항목 수가 다릅니다. | 2 |
+| `INVALID_RECEIPT`, `INVALID_ARTIFACT`, `INVALID_RECORDED_AT`, `INVALID_LEAF_HASH`, `INVALID_ROOT_HASH`, `INVALID_AUDIT_PATH`, `INVALID_CONSISTENCY_PROOF`, `INVALID_CONSISTENCY_PATH`, `INVALID_OLD_ROOT`, `INVALID_NEW_ROOT`, `UNSUPPORTED_HASH_ALGORITHM` | 증명 파일이나 준 값의 형식이 틀렸습니다. | 2 |
+| `TREE_HEAD_NOT_SIGNED` | 만든 로그에 서명이 없습니다. 받는 쪽은 믿을 근거를 따로 받아야 합니다. | 0 |
+| `EXISTING_LOG_NOT_SIGNED` | 서명한 적이 없는 로그에 처음 서명했습니다. 전에 든 항목이 바뀌지 않았는지는 알 수 없습니다. | 0 |
+
+`notices`는 여러분이 준 값에 기대는 부분을 알려 줍니다. `TREE_SIZE_NOT_STATED`는 항목 번호와 항목 수가 파일에 적힌 말일 뿐이라는 뜻입니다. `RECORDED_TIME_RESTS_ON_ROOT`와 `RECORDED_TIME_NOT_PROTECTED`는 기록 시각을 대표값의 출처만큼만 믿을 수 있거나, 옛 로그 형식이라 보호하지 않는다는 뜻입니다. `ENTRY_NOT_CHECKED`는 로그에 든 파일 자체의 서명이나 기간은 확인하지 않았다는 뜻입니다. `ROOTS_FROM_CALLER`는 두 대표값을 여러분이 준 그대로 믿었다는 뜻입니다.
+
+<a id="check"></a>
+## 파일 점검(`check`)
+
+읽지 못한 파일은 `skipped`에 이유와 함께 나옵니다. 그 파일은 점검하지 않은 것이므로 3으로 끝납니다. `--fail-on-finding`을 주었고 다른 파일에 지적이 있으면 2입니다. 점검 항목은 [점검 항목 설명](controls.md)에 있습니다.
+
+| `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `INVALID_UTF8` | UTF-8이 아닙니다. 한국어 Windows에서 만든 파일은 CP949인 경우가 많습니다. | UTF-8로 다시 저장 |
+| `BINARY_FILE` | 글자 파일이 아닙니다. 표시 없는 UTF-16도 여기에 들어갑니다. | UTF-8로 다시 저장 |
+| `OVERSIZED_FILE` | 4 MiB를 넘습니다. | `pg_dump --schema-only`로 구조만 저장 |
+| `BUDGET_EXCEEDED` | 파일이 너무 많거나 합쳐서 64 MiB를 넘습니다. | `--project`에 데이터베이스 폴더만 지정 |
+| `UNSUPPORTED_FORMAT` | 압축한 덤프나 템플릿처럼 읽지 않는 형식입니다. | 풀어서 `.sql`로 저장 |
+| `SYMLINK_OUTSIDE_ROOT` | 프로젝트 폴더 밖을 가리키는 링크입니다. | 그 폴더를 따로 점검 |
+| `UNREADABLE_FILE` | 열 수 없습니다. | 접근 권한 |
 
 <a id="exit-codes"></a>
 ## 종료 코드
@@ -145,13 +548,13 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 코드 | 뜻 | 예 |
 |---:|---|---|
 | 0 | 명령이 끝났습니다. **검토할 것이 남아 있을 수 있습니다.** | `trace`가 `reviewRequired: true`를 내도 0입니다. |
-| 1 | 입력이나 명령줄이 잘못됐거나 이 도구가 읽지 못하는 형식입니다. | 없는 파일, 잘못된 JSON, 모르는 옵션 |
-| 2 | 검사 결과가 "아니오"입니다. | 해시 불일치, 서명 불일치, CBV 오류, 보류된 연결 |
-| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | 읽은 파일이 없는 점검, 믿을 근거가 없는 로그 |
+| 1 | 입력이나 명령줄이 잘못됐거나, 이 도구가 읽지 못하는 형식이거나, 데이터베이스를 읽지 못했습니다. | 없는 파일, 잘못된 JSON, 모르는 옵션, `validate`가 찾은 오류 |
+| 2 | 검사 결과가 "아니오"입니다. | 해시 불일치, 서명 불일치, CBV 오류, 보류된 연결, 바꿀 수 없는 단위, 한계를 벗어난 센서 값, `fold`에서 짝이 없는 정정 |
+| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 비교할 값이 없는 센서 한계, 믿을 근거가 없는 로그 |
 
 종료 코드 3과 아래의 `--fail-on-review`는 v0.15.0에서 생겼습니다. 그 전 버전은 0, 1, 2만 썼습니다.
 
-자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`이 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
+자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`이 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
 
 ```sh
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R8 --fail-on-review  # 종료 코드 2
@@ -169,6 +572,10 @@ epcis: review required — 1 reason(s): ROOT_NOT_OBSERVED
 | `InvalidInput` | 표준이나 이 도구의 규칙에 맞지 않습니다. 어느 필드인지 함께 나옵니다. | 그 필드를 고칩니다. |
 | `Unsupported` | 표준은 허용하지만 이 도구가 처리하지 않습니다. 문서가 틀렸다는 뜻이 아닙니다. | [다른 도구](../README.md#scope)를 확인합니다. |
 | `TooLarge` | 크기나 건수 한도를 넘었습니다. | 안내에 나온 대로 기간이나 로트로 나눕니다. |
+| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 이미 있습니다. | 어느 쪽이 맞는지 확인하고, 틀린 쪽은 오류 선언으로 정정합니다. |
+| `Unavailable` | 데이터베이스에 접속하지 못했거나, 권한이 없거나, 시간 안에 끝나지 않았습니다. | [데이터베이스에서 읽을 때](#database)를 봅니다. |
+
+`validate`는 이 코드를 `errors`에 냅니다. 다른 명령은 `자리 — 설명` 한 줄을 표준 오류에 내고 1로 끝납니다. HTTP 서버는 `Conflict`에 409, `TooLarge`에 413, `Unavailable`에 503, 나머지에 400을 돌려주며 같은 설명을 `detail`에 넣습니다.
 
 <a id="limits"></a>
 ## 크기 한도
@@ -176,9 +583,11 @@ epcis: review required — 1 reason(s): ROOT_NOT_OBSERVED
 | 대상 | 한도 |
 |---|---|
 | 입력 파일 | `.json` 또는 `.jsonld`, 파일마다 4 MiB, 한 번에 16개 |
-| 수집 문서(`EPCISDocument`) | 사건 1,000건 |
+| 수집 문서(`EPCISDocument`) | 사건 1,000건. 넘으면 `eventList`를 나눠 파일마다 `--file`로 줍니다. |
 | 조회 결과 문서(`EPCISQueryDocument`) | 사건 10,000건 |
-| PostgreSQL 조회 | 사건 10,000건 |
+| 사건의 확장 필드 | 20단계, 사건마다 값 20,000개 |
+| 물건, 장소, 사건의 번호 | 1,000바이트 |
+| PostgreSQL 조회 | 사건 10,000건. 넘으면 `--ge-event-time`, `--lt-event-time`, `--around`로 줄입니다. |
 | 검증 기록, 판정, 투명성 로그, 서명하거나 가린 파일 | 64 MiB |
 
 <a id="save"></a>

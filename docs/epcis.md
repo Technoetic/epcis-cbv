@@ -100,13 +100,15 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7-review.json --ro
 
 | 시작 상태 | 실행 명령 |
 |---|---|
-| 기존 Full v0.3.x | [EPCIS로 플러그인 전환](rename.md) 후 실행합니다. 별도 SQL 실행이나 권한 변경이 필요 없습니다. |
 | 빈 Full DB | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/install.sql` |
 | 기본 Full v0.1.0 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_1_0.sql` |
 | 기본 Full v0.2.0 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_2_0.sql` |
+| 기본 Full v0.3.0부터 v0.15.x까지 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_3_0.sql` |
 | Lite | DB 변경이 없습니다. 파일 검사·조회·추적과 실습은 플러그인에서 실행합니다. |
 
-이전 스크립트는 v0.1.0 또는 v0.2.0에서 v0.3과 v0.4가 공유하는 스키마로 직접 이전합니다. 대상 서버가 수정된 스키마라면 역할·소유자·제약·정책을 먼저 비교합니다. 백업을 복구한 사본에서 기존 행, 매핑과 감사 이력을 확인하고 쓰기를 중단한 뒤 실행합니다. 실패 시 트랜잭션은 롤백됩니다. 커밋 후 원상 복구는 검증한 백업과 이전 애플리케이션으로 합니다. 스캐폴딩으로 기존 DB를 이전할 수는 없습니다.
+**기존 DB는 이전 스크립트를 실행해야 이 버전의 조회를 쓸 수 있습니다.** 플러그인만 새로 설치하면 DB의 함수와 테이블은 옛 버전 그대로입니다. `mes.shipment_lots`와 `trace.cross_plant_links`가 없어 q01, q02, q09 같은 질의가 오류로 멈춥니다. 세 스크립트는 모두 v0.16.0 스키마로 직접 이전합니다. Superuser로 실행하세요. [무엇이 바뀌고 다른 역할로도 되는지](upgrade-0.2.md#schema-016) 먼저 읽으세요. 플러그인의 옛 이름을 쓰던 분은 [전환 안내](rename.md)도 확인합니다.
+
+대상 서버가 수정된 스키마라면 역할·소유자·제약·정책을 먼저 비교합니다. 백업을 복구한 사본에서 기존 행, 매핑과 감사 이력을 확인하고 쓰기를 중단한 뒤 실행합니다. 실패 시 트랜잭션은 롤백됩니다. 커밋 후 원상 복구는 검증한 백업과 이전 애플리케이션으로 합니다. 스캐폴딩으로 기존 DB를 이전할 수는 없습니다.
 
 - 기존 `event_id`와 `node_id`, 원 사건 JSON, 정정과 매핑을 보존합니다. 과거 수신 시각을 알 수 없는 행의 `recorded_at`은 이전 작업에서 처음 노출된 시각이고 `migrated=true`입니다. 사전에 저장한 발생 시각은 바뀌지 않습니다.
 - [합성 시드](../kits/full/sql/07_demo_seed.sql)는 새로 만든 빈 실습 DB에만 따로 적용합니다. 기존 DB와 운영 데이터에 혼합하지 않습니다. 아래 예시의 공장은 10입니다.
@@ -116,7 +118,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7-review.json --ro
 
 ## 3. 수집, 조회와 MES 연결
 
-`psql` 17을 PATH에 넣거나 `--pg-bin`으로 실행 파일이 있는 폴더를 지정합니다. 실습 전용 `mes_app_rw` 계정의 인증은 관리자가 설정합니다. CLI는 `PGPASSWORD`로 비밀번호를 받습니다. 셸 기록, URL이나 명령 인자에 넣지 마세요. 아래 명령은 이미 Full 스키마와 공장 10이 있는 로컬 실습 DB를 가정합니다. PowerShell에서는 첫 줄을 `$DB = "postgresql://…"`로 바꾸고 비밀번호는 `$env:PGPASSWORD`에 넣습니다.
+`psql` 17이 있는 폴더를 PATH에 절대 경로로 넣거나 `--pg-bin`으로 지정합니다. 현재 폴더에 있는 `psql`은 PATH에 현재 폴더가 들어 있어도 실행하지 않습니다. 실습 전용 `mes_app_rw` 계정의 인증은 관리자가 설정합니다. CLI는 `PGPASSWORD`로 비밀번호를 받습니다. 셸 기록, URL이나 명령 인자에 넣지 마세요. 아래 명령은 이미 Full 스키마와 공장 10이 있는 로컬 실습 DB를 가정합니다. PowerShell에서는 첫 줄을 `$DB = "postgresql://…"`로 바꾸고 비밀번호는 `$env:PGPASSWORD`에 넣습니다.
 
 ```text
 DB=postgresql://mes_app_rw@127.0.0.1:5432/epcis_lab
@@ -127,6 +129,23 @@ node scripts/epcis.cjs trace --db "$DB" --plant 10 --root https://id.gs1.org/01/
 ```
 
 기준 문서 수집 결과는 `inserted=8`입니다. 같은 문서를 재전송하면 `replayed=8`이고 신규 행은 없습니다. 정정 문서는 새 사건 1건과 오류 선언 1건을 남깁니다. 원본을 포함한 일반 조회는 10건이고 `--effective` 조회는 8건입니다. `trace`는 유효 이력으로 계산합니다.
+
+<a id="database-window"></a>
+### 사건이 많은 공장에서 추적하기
+
+한 번에 읽는 사건은 10,000건까지입니다. 넘으면 추적하지 않고 `TooLarge`와 전체 건수를 알립니다. 찾는 식별자와 이어진 사건만 읽으려면 `trace`에 `--around`를 줍니다.
+
+```text
+node scripts/epcis.cjs trace --db "$DB" --plant 10 --root https://id.gs1.org/01/09520123456795/10/R7 --around https://id.gs1.org/01/09520123456795/10/R7
+```
+
+| 옵션이나 결과 | 뜻 |
+|---|---|
+| `--around <식별자>` | 그 식별자와 `--root`에서 시작해 같은 물건, 용기, 공정, 거래로 이어진 사건을 더 나오지 않을 때까지 따라갑니다. 보통은 `--root`와 같은 값을 줍니다. 이어진 사건도 10,000건까지입니다. |
+| `--ge-event-time`, `--lt-event-time` | 읽을 기간의 시작과 끝입니다. 끝 시각은 들어가지 않습니다. `query`에서도 씁니다. 기간 밖의 생산·포장·출하는 읽지 않으므로, 기간 밖에 사건이 있으면 추적 결과에 `WINDOW_LIMITED` 경고와 건수가 붙습니다. |
+| `databaseRead` | 실제로 읽은 사건 수(`eventsRead`)와 공장의 전체 사건 수(`eventsInPlant`)입니다. |
+| `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽은 것 말고 다른 사건이 너무 많아 살펴보지 못했습니다. 대상 물건이 이름 없이 용기째 나간 기록 따위가 빠졌을 수 있으면 경고입니다. |
+| `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 받아들이지 않는 것이 있어 빼고 계산했습니다. `examples`에 사건 ID와 이유가 있습니다. 답과 이어지지 않은 사건이면 경고 대신 `notices`에 건수가 나옵니다. (NACH) |
 
 ### 조회 전용 계정으로 확인하기
 
@@ -246,7 +265,7 @@ console.log(job.counts, count);
 
 ## 5. 수집 규칙과 조회 범위
 
-[GS1 EPCIS 2.0.1 배포 파일](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)을 기준으로 한 제조 실습용 하위 집합입니다. 문서의 `schemaVersion`은 문자열 `"2.0"`입니다. 기본 이벤트 모델의 선택 필드인 `eventID`를 이 프로파일에서는 재전송과 정정을 위해 요구합니다. 절대 URI를 허용하므로 이 검사만으로 CBV의 모든 발급 규칙을 검증할 수는 없습니다.
+[GS1 EPCIS 2.0.1 배포 파일](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)을 기준으로 한 제조 실습용 하위 집합입니다. 문서의 `schemaVersion`은 `"2.0"`이나 `"2.0.0"` 같은 문자열입니다. 1.2 문서는 먼저 2.0으로 바꿔야 합니다. `eventID`가 없는 사건도 읽습니다. 보고서에서는 내용으로 만든 ID(`urn:epcis-cbv:…`)로 구분하고 `DERIVED_EVENT_ID`로 알리며, `query`가 내는 문서에는 써넣지 않습니다. 내용이 같은 사건이 두 번 오면 한 건으로 셉니다. 한 문서에 수량까지 같은 사건이 둘이면 정말 두 번 있었던 일인지 알 수 없으므로 `EQUAL_EVENTS_WITHOUT_ID`로 검토를 요청합니다. (NACH) 데이터베이스에 저장하거나 나중에 정정할 사건에는 `eventID`가 있어야 합니다. 이 검사만으로 CBV의 모든 발급 규칙을 검증할 수는 없습니다.
 
 | 사건 | 지원하는 조건과 계산 |
 |---|---|
@@ -256,13 +275,16 @@ console.log(job.counts, count);
 | `TransactionEvent` | 비어 있지 않은 거래 목록이 필요합니다. 지정한 부모도 거래 대상에 포함합니다. 대상 목록을 모두 비우고 부모도 생략한 `DELETE`는 전체 연결을 해제합니다. |
 | `TransformationEvent` | `action`을 쓰지 않습니다. 입력과 출력이 있어야 합니다. 같은 `transformationID`로 나눠 기록할 때는 한쪽만 있는 사건도 처리합니다. 산출·출하 뒤에 투입이 기록되면 가능한 기여 관계를 표시하고 검토를 요청합니다. 이곳에 있던 제품이나 돌아온 제품이 대상 원료와 함께 다시 공정에 들어가 그대로 나오면(수리·재작업) 그 공정부터 대상으로 봅니다. 그 전의 출하와 그 전에 만든 제품은 넣지 않고 `EARLIER_THAN_REWORK`로 알립니다. 제품이 이미 나갔거나 다 쓰였는데 돌아온 기록이 없으면 공정을 늦게 적은 것으로 보고 처음부터 대상으로 셉니다(`LATE_TRANSFORMATION_INPUT`). 거래처가 자기 장소에서 받은 기록은 돌아온 기록이 아닙니다. |
 
-- `eventTime`은 명시적 시차와 최대 마이크로초 단위(소수점 아래 6자리)로 받습니다. 표준은 더 긴 자리와 중첩되거나 반복된 확장도 허용하지만 이 버전은 읽지 못합니다. GS1 접두사가 붙은 필드(`cbvmda:lotNumber`, `gs1:hasBatchLotNumber`)도 이 버전은 읽지 못합니다. 이때는 문서가 틀렸다고 하지 않고 `Unsupported`와 필드 이름을 알립니다. GS1 접두사 대신 자기 접두사로 `ext:lotNumber`처럼 적으면 읽습니다. `eventTimeZoneOffset`은 현장의 숫자 시차입니다. 센서 시각은 사건 시각을 넘을 수 없습니다. 구간의 시작은 끝보다 앞서야 합니다.
+- `eventTime`은 명시적 시차와 최대 마이크로초 단위(소수점 아래 6자리)로 받습니다. 표준은 더 긴 자리도 허용하지만 이 버전은 읽지 못하므로, 문서가 틀렸다고 하지 않고 `Unsupported`와 필드 이름을 알립니다. `eventTimeZoneOffset`은 현장의 숫자 시차입니다. 센서 시각이 사건 시각보다 늦으면 `SENSOR_TIME_AFTER_EVENT`로 검토를 요청하고, 발신 검사(`--cbv compliant`)에서는 오류입니다. 센서 구간의 시작은 끝보다 앞서야 합니다. 오류 선언의 시각은 사건 시각보다 이를 수 있습니다. 틀린 시각을 바로잡는 선언이 그렇습니다. 이때는 `DECLARATION_BEFORE_EVENT_TIME`으로 알립니다. (NACH)
+- 확장 필드는 접두사를 선언하고 씁니다. 객체와 목록도 담을 수 있고, 깊이 20단계와 사건마다 값 20,000개까지 읽습니다. `cbvmda:lotNumber`와 `gs1:hasBatchLotNumber`처럼 GS1 접두사가 붙은 필드는 선언 없이 읽습니다.
 - 수량만 있으면 양의 정수 개수, 단위가 있으면 양의 수입니다. 수량과 단위가 모두 빠지면 미상입니다. `childQuantityList`를 개별 시리얼로 환산하지 않습니다. 로트 수량은 단위별로 더해 `lots`에 보여 줍니다. 한 목록에 같은 로트가 두 줄이면 단위가 같은 줄끼리 더합니다. 데이터베이스는 로트마다 한 줄만 저장하므로 `epcis capture`와 `POST /capture`는 이런 사건을 `Unsupported`로 거절합니다. 수량을 한 줄로 더해 보내세요. 클래스 수량에 대한 잔량 원장이 필요하면 별도의 단위·감모 규칙을 확정합니다.
 - `persistentDisposition`의 `set`과 `unset`은 품질 상태를 갱신합니다. 이동 사실만으로 부적합을 해제하지 않습니다. 포장 관계는 추가 시각 포함·삭제 시각 제외로 계산합니다. 같은 시각에는 포장, 해체, 스캔 순서로 평가합니다. 이는 실습의 운영 규칙입니다. 분 단위 시계를 위한 예외가 셋 있습니다. 자식 목록 없는 `DELETE`는 그 시각 전부터 있던 것만 비우고, 같은 시각에 넣은 것은 남깁니다. 도착 스캔은 그 시각까지 들어 있던 것을 셉니다. 이미 채워진 용기를 같은 시각에 쓰고 다시 채웠다면 먼저 쓴 것으로 봅니다. 순서에 따라 답이 달라지면 `ORDER_AT_SAME_TIME_UNKNOWN`으로 검토를 요청합니다.
 - `void_shipping`(출하 취소)은 원료로 조회 범위를 좁히기 전의 **전체 출하 이력**을 확인합니다. 앞선 출하 한 건에서 스캔한 물건의 전부 또는 일부를 취소하면 그만큼만 뺍니다. 취소 근거는 `voided`에 남습니다. 어느 출하를 취소하는지 확실하지 않으면 출하를 그대로 두고 `REVIEW_VOID_SHIPPING`을 표시합니다. 한 출하를 두 번 적고(`shipping`과 `departing`, 수량과 그 수량이 든 용기, 출하 명세와 도크 스캔) 하나만 취소했을 때도 표시합니다. 이때는 취소한 기록만 빼고 나머지는 남겨 둡니다.
-- `@context`에는 GS1의 [고정 주소](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld) 또는 [표준 주소](https://ref.gs1.org/standards/epcis/epcis-context.jsonld)를 사용합니다. 두 번째 원소로 `ext` 또는 `x_name` 접두사를 HTTPS 네임스페이스에 연결할 수 있습니다. [센서 예제](../kits/full/examples/epcis/cold-chain.json)를 참고하세요. 중첩 컨텍스트를 읽거나 외부 자원을 내려받지 않습니다.
-- 파일·HTTP 입력은 한 건에 4 MiB, 수집 문서는 최대 1,000사건입니다. 파일은 16개까지 함께 읽습니다. CLI는 중복 JSON 키, 일부 숫자의 정밀도 손실, 잘못된 UTF-8을 거부합니다. SQL에 JSONB를 직접 넘기면 이미 변환된 값을 받으므로 원본에서 먼저 검사합니다.
-- `id.gs1.org`의 AI 00·01·414·417은 자리수와 검증 숫자를 별도로 확인합니다. 발급 주체나 소유권은 검증하지 않습니다. 리콜 계산은 [16개 스킴](#dl)의 URN과 회사 도메인 주소를 `https://id.gs1.org` 주소로 연결하고 `aliases`에 표시합니다. 회사 주소에 GS1 번호처럼 보이는 숫자가 여럿이면 끝에서부터 찾아 처음으로 형식이 맞는 식별자를 씁니다. `https://example.com/room/401/A1`처럼 회사 코드가 없는 주소는 GS1 식별자로 읽지 않고 그대로 둡니다. 옛 짧은 이름(`/gtin/…/lot/…/ser/…`)은 번호(`/01/…/10/…/21/…`)와 같게 읽습니다.
+- `@context`에는 GS1이 공개한 EPCIS 2.0 컨텍스트 주소를 씁니다. 판본을 고정한 주소([2.0.1](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld), 2.0.0), [표준 주소](https://ref.gs1.org/standards/epcis/epcis-context.jsonld), GS1의 GitHub 주소를 모두 받습니다. 그 뒤에 자기 접두사를 선언합니다. 이름은 자유롭고 주소는 `http`, `https`, `urn` 가운데 하나입니다. [센서 예제](../kits/full/examples/epcis/cold-chain.json)를 참고하세요.
+- 다른 컨텍스트 주소가 있으면 내려받지 않고 `CONTEXT_NOT_READ`로 알립니다. 그 주소가 뜻을 정한 이름은 이 도구가 모르므로, 필요한 접두사는 문서에 직접 선언하세요. `@vocab`이나 표준 이름의 뜻을 바꾸는 선언은 `Unsupported`로 거절합니다.
+- 데이터베이스 수집(`epcis capture`, `POST /capture`)도 같은 컨텍스트, 접두사, 확장 필드를 받습니다. (NACH) 컨텍스트와 접두사 선언만 하나로 정리해 보내고, 사건은 작성자가 쓴 그대로 저장합니다. (NACH) 한 공장에서 같은 접두사를 두 주소로 쓸 수는 없습니다. `eventID`가 없는 사건은 `Unsupported`로 거절하고 무엇을 적어야 하는지 알립니다.
+- 파일·HTTP 입력은 한 건에 4 MiB, 수집 문서는 최대 1,000사건입니다. 파일은 16개까지 함께 읽습니다. CLI는 중복 JSON 키, 읽으면 자릿수를 잃는 숫자, 잘못된 UTF-8을 거부합니다. 센서의 측정값은 `21.300000000000001`처럼 길게 적힌 것도 읽습니다. (NACH) SQL에 JSONB를 직접 넘기면 이미 변환된 값을 받으므로 원본에서 먼저 검사합니다.
+- GS1 번호는 종류마다 길이, 글자, 검증 숫자를 확인합니다. AI 00·01·414·417이 틀리면 `validate`가 오류로 거절합니다. 그 밖의 종류가 틀리면 글자 그대로 비교하고 `UNREADABLE_IDENTIFIER`로 검토를 요청하며, `cbv validate`에서는 오류(`IdentifierSyntax`)입니다. 발급 주체나 소유권은 검증하지 않습니다. 선언한 접두사로 줄여 쓴 식별자(`ext:dock1`)는 전체 주소로 읽습니다. (NACH) 리콜 계산은 [16개 스킴](#dl)의 URN과 회사 도메인 주소를 `https://id.gs1.org` 주소로 연결하고 `aliases`에 표시합니다. 회사 주소에 GS1 번호처럼 보이는 숫자가 여럿이면 끝에서부터 찾아 처음으로 형식이 맞는 식별자를 씁니다. `https://example.com/room/401/A1`처럼 회사 코드가 없는 주소는 GS1 식별자로 읽지 않고 그대로 둡니다. 옛 짧은 이름(`/gtin/…/lot/…/ser/…`)은 번호(`/01/…/10/…/21/…`)와 같게 읽습니다.
 - GS1 번호 뒤에 다른 숫자 쌍이 붙은 주소는 그 쌍이 무엇인지에 따라 다르게 읽습니다. 날짜(`/17/271231`), 중량·치수(`/3103/000195`), 제품 변형(`/22/2A`)은 빼고 읽습니다. 그 밖의 GS1 번호(AI)는 일련번호가 함께 있을 때만 빼고 읽습니다. `/01/<GTIN>/2026/1`처럼 GS1 번호가 아닌 숫자가 붙으면 주소 전체를 그 물건의 이름으로 씁니다. 그래서 `/2026/1`과 `/2026/2`는 서로 다른 물건입니다. 해시는 이런 주소를 이유와 함께 거절합니다.
 - 읽지 못한 번호는 `UNRESOLVED_EPC_SCHEME`으로 알립니다. 대상과 같은 사건에 있거나, 대상이 나간 기록이 없는데 그 번호가 출하·입고·포장·투입에 나오면 대상의 다른 표기일 수 있으므로 경고(`alerts`)입니다. 품목이 다르다고 읽히거나 이동하지 않은 번호는 참고(`notices`)입니다. 회사 도메인 주소도 GS1 번호를 적으려던 것으로 보이면 같은 규칙을 따릅니다. 검증 숫자가 틀린 `/01/<GTIN>/21/A1`이나 뒤에 다른 말이 붙은 `/01/<GTIN>/21/A1/info`가 그렇습니다. `/01/<GTIN>/units/17`처럼 맞는 GS1 번호 뒤에 회사가 정한 이름을 붙인 주소는 적힌 그대로 추적합니다. 그 물건이 나간 기록이 있으면 참고이고, 나간 기록이 없을 때만 경고입니다. 방·주문·공정 주소처럼 GS1 번호로 보이지 않는 주소와 `/machine/402/202612260001`처럼 날짜로 시작하는 번호는 알리지 않습니다.
 
@@ -280,7 +302,7 @@ console.log(job.counts, count);
 | `EQ_readPoint`, `EQ_bizLocation`, `EQ_transformationID`, `EXISTS_sensorElementList` | 판독 지점과 업무 위치를 구분합니다. `EXISTS`는 정수 플래그의 존재로 동작합니다. |
 | `EXISTS_errorDeclaration`, `EQ_errorReason`, `EQ_correctiveEventID` | 선언이 있는 사건에 적용합니다. 원본과 대체 사건 전체를 보려면 필터를 넓힙니다. |
 
-CLI와 HTTP는 추가로 `EQ_persistentDisposition_set`과 `EQ_persistentDisposition_unset`, `GE_errorDeclaration_Time`과 `LT_errorDeclaration_Time`, 거래·출발·도착 유형별 필터(예를 들어 `EQ_bizTransaction_prodorder`), `orderBy`, `orderDirection`, `eventCountLimit`, `maxEventCount`를 지원합니다. SQL 함수는 위 표의 조건을 처리합니다. PostgreSQL 기본 조회가 10,000건을 넘으면 더 좁은 구간을 요청해야 합니다. 추가 필터와 페이지 분할은 그 이후에 적용됩니다. 알 수 없는 조건과 EPC 패턴 질의는 거부합니다.
+CLI와 HTTP는 추가로 `EQ_persistentDisposition_set`과 `EQ_persistentDisposition_unset`, `GE_errorDeclaration_Time`과 `LT_errorDeclaration_Time`, 거래·출발·도착 유형별 필터(예를 들어 `EQ_bizTransaction_prodorder`), `orderBy`, `orderDirection`, `eventCountLimit`, `maxEventCount`를 지원합니다. SQL 함수는 위 표의 조건을 처리합니다. PostgreSQL 기본 조회가 10,000건을 넘으면 전체 건수를 알리고 멈춥니다. 조회 조건이나 `--ge-event-time`, `--lt-event-time`으로 기간을 줄이세요. 추가 필터와 페이지 분할은 그 이후에 적용됩니다. 알 수 없는 조건과 EPC 패턴 질의는 거부합니다.
 
 <a id="hash"></a>
 ### 해시를 확인하는 방법
@@ -347,27 +369,27 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 ```sh
 node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json
 node scripts/epcis.cjs contracts identifierRetirementChain --term-group BizStep --term shipping
-node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain.json --window-size 4 --k 2
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --min 2 --max 8  # 종료 코드 2
 node scripts/epcis.cjs query --file kits/full/examples/epcis/r7.json --where kits/full/examples/epcis/r7-query.json --disclosure
 ```
 
-예제 [cold-chain.json](../kits/full/examples/epcis/cold-chain.json)에는 측정값이 하나뿐이라 세 번째 명령은 점수를 매기지 않고 `insufficient: true`를 냅니다. 값이 여러 개인 파일로 바꿔 보세요.
+예제 [cold-chain-series.json](../kits/full/examples/epcis/cold-chain-series.json)에는 10분 간격으로 잰 온도 36개가 있고, 13시 10분부터 13시 40분까지 8도를 넘습니다(최고 9.1도). 세 번째 명령은 이 구간을 `LIMIT_EXCEEDED`로 알리고 종료 코드 2로 끝납니다. `--min`과 `--max`를 빼면 통계 신호만 내고 0으로 끝납니다.
 
 - `lotCooccurrence`: 같은 변환(`transformationID`)·집계 묶음 안의 원료·설비·공급사 동시 출현을 `pairs`로, 희귀 조합·혼입 의심(`MIXED_SUPPLIER`)·미매핑 자원(`UNMAPPED_RESOURCE`)을 `anomalies`로 반환합니다. `reviewRequired`는 항상 `true`이고 동시 출현은 인과·오염 증명이 아닙니다.
 - `identifierRetirementChain`: 구형 EPC URN→Digital Link, CBV 1.2.2 용어→CBV 2.0 웹 URI, `ErrorDeclaration` 정정 사건 ID→대체 사건 체인을 `steps`로 반환합니다. `transforming`처럼 CBV 2.0에서 제거된 용어, 잘못된 어휘군, 미지원 스킴은 `fail-closed`/`unmapped`이며 자동 적용하지 않습니다.
 - `queryWindowDisclosure`: `query --disclosure`와 `trace --disclosure`가 기존 응답 구조를 유지한 채 최상위 `disclosure` 객체를 추가합니다. 적용 필터, 정렬, 시간 창, `eventCountLimit` 절단·생략 수, 경고(`LIMIT_APPLIED` 등)를 기록합니다. 플래그를 생략하면 기존과 바이트 단위로 같은 출력입니다.
-- `sensorTraceAnomaly`: `sensorElementList`의 수치 시계열을 z-score 정규화한 슬라이딩 창으로 k-NN 거리(유클리드/DTW)를 계산합니다. `UNIT_GAP`, `TIME_GAP`, `KNN_DISTANCE` 구간을 점수화하고 표본이 부족하면 `insufficient: true`로 점수를 만들지 않습니다. 통계 신호이며 물리적 부적합 판정이 아닙니다.
+- `sensorTraceAnomaly`: `sensorElementList`의 수치 시계열을 z-score 정규화한 슬라이딩 창으로 k-NN 거리(유클리드/DTW)를 계산합니다. `UNIT_GAP`, `TIME_GAP`, `KNN_DISTANCE` 구간을 알리고 표본이 부족하면 `insufficient: true`로 점수를 만들지 않습니다. 이 신호는 물리적 부적합 판정이 아닙니다. **제품의 허용 범위를 알면 `--min`과 `--max`를 주세요.** 처음부터 온도가 높았던 출하는 통계만으로는 보이지 않습니다. 범위를 주면 표본 하나하나를 견주고 결과를 `limitCheck`에 적습니다([기준 정하기](sensor-benchmark.md#sensor-reference), [종료 코드와 이유](results.md#sensor)).
 - `statusBasis`: 제품마다 출하·도착 상태가 무엇에서 나왔는지 적습니다. 직접 스캔한 기록, 수량으로 적은 기록, 공정의 산출, 담은 용기의 기록, 취소된 기록 순으로 근거가 약해집니다. 종료 코드와 이유는 [결과 읽는 법](results.md#review)에 있습니다.
 
 <a id="v080"></a>
 #### 소요 시간, 결측 구분, 요약 봉투, 보조 점수
 
-옵션을 준 경우에만 결과에 추가됩니다. 센서 예제는 측정값이 하나뿐인 파일이라 점수 대신 `insufficient`가 나옵니다.
+옵션을 준 경우에만 결과에 추가됩니다. 센서 예제는 측정값이 36개인 파일입니다.
 
 ```sh
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7 --lead-time
 node scripts/epcis.cjs contracts lineageLeadTime --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7
-node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain.json --classify --score-axes --envelope
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --classify --score-axes --envelope
 node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json --adjust --adjust-max-rank-drop 1
 node scripts/epcis.cjs fold --file kits/full/examples/epcis/r7.json --content-key-order
 node scripts/epcis.cjs query --file kits/full/examples/epcis/r7.json --where kits/full/examples/epcis/r7-query.json --disclosure --budget-milestones --envelope
@@ -400,8 +422,8 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 | 재전송·정정·부정 입력 | 충돌과 순환 정정을 막고 원본·오류 선언·대체 사건을 분리했습니다. 잘못된 SSCC와 센서 시각도 별도로 검사했습니다. |
 | 조회 전용 로그인 | 임시 조회 계정으로 원료 질의·출하 추적과 수집 거부를 확인합니다. 검증 스크립트가 만드는 임시 로그인은 5분 뒤 암호가 만료되며 시험 직후 삭제합니다. |
 | 로컬 API | 동시 수집, 202 접수 후 최종 상태, 두 오류 정책, 조회 등록과 삭제, 같은 페이지 재요청, 만료, 다른 공장과 읽기 권한을 검사했습니다. |
-| 설치·이전 | 빈 DB와 공개 v0.1.0·v0.2.0에서 PG 17 이전과 실패 시 롤백을 시험했습니다. |
+| 설치·이전 | 빈 DB와 공개 v0.1.0·v0.2.0·v0.3.0에서 PG 17 이전과 실패 시 롤백을 시험했습니다. |
 
-[검증 명령](../README.md#commands)과 [표준 근거](references.md)를 참고하세요. `verify-standards.py --download`는 공개 스키마·사전·온톨로지 등 6개만 받아 지문을 확인합니다. 로컬 파일은 보내지 않습니다. `python -m pip install -r test/requirements.txt`로 URI와 날짜 형식 검사 의존성까지 설치하세요. 오프라인 실행은 동일한 파일을 스크립트의 `REFERENCES` 이름대로 저장한 뒤 `--local <폴더>`로 실행합니다.
+[검증 명령](../README.md#commands)과 [표준 근거](references.md)를 참고하세요. `verify-standards.py --download`는 공개 스키마·사전·온톨로지 등 6개를 받아 지문을 확인합니다. `--examples`를 더하면 GS1 예제 47개도 받아 확인합니다. 로컬 파일은 보내지 않습니다. `python -m pip install -r test/requirements.txt`로 URI와 날짜 형식 검사 의존성까지 설치하세요. 오프라인 실행은 동일한 파일을 스크립트의 `REFERENCES` 이름대로 저장한 뒤 `--local <폴더>`로 실행합니다.
 
 **운영 전에는** 거래처별 필드 공개 범위, 위임 인증, 전송 암호화, 작업 큐 복구, 동시성·성능·백업 복구를 실제 환경에서 시험해야 합니다. 이 도구는 외부 거래처 전송, WebSocket·웹훅 구독, SOAP, XML 읽기와 변환, 마스터데이터 교환과 GS1 적합성 인증을 제공하지 않습니다. [대신 쓸 도구](../README.md#scope)를 README에 적었습니다. 전체 JSON Schema·SHACL 검사와 현장별 필수 데이터 검사는 외부 교환 절차에 포함하세요. **서명은 여러분이 준 공개키로 오프라인에서 확인합니다**([사용법](signing.md)). 그 키가 누구 것인지 DID 문서나 폐지 목록에서 찾지 않으며, 회사 코드 등기도 조회하지 않습니다. 값을 숨긴 채 조건만 증명하는 영지식 증명도 없습니다. 관련 자료는 [참고문헌](references.md)에 정리했습니다.

@@ -1,6 +1,6 @@
 ---
 name: traceability
-description: Design, copy, review or test a PostgreSQL 17 database for manufacturing traceability. Use it when somebody builds or checks tables for lots, serial numbers, genealogy, shipments, audit trails or shop-floor collectors (MES 이력 DB, 계보, 회수 질의, 감사 기록), wants the ready Full kit (14 core tables, row-level security, audit chain) or Lite kit (3 tables), asks for the 24 controls (T01 to T24), or needs a storage estimate for years of production data. Includes example configs for pooling, backup, replication and monitoring.
+description: Design, copy, review or test a PostgreSQL 17 database for manufacturing traceability. Use it when somebody builds or checks tables for lots, serial numbers, genealogy, shipments, audit trails or shop-floor collectors (MES 이력 DB, 계보, 회수 질의, 감사 기록), wants the ready Full kit (15 core tables, row-level security, audit chain) or Lite kit (3 tables), asks for the 24 controls (T01 to T24), or needs a storage estimate for years of production data. Includes example configs for pooling, backup, replication and monitoring.
 ---
 
 # EPCIS & CBV
@@ -38,14 +38,23 @@ Start the report with `verdict` and `incompleteReasons`. Then give all 24 contro
 node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs" scaffold --project "<target-root>" --profile full --out traceability --json
 ```
 
-- **Full**: 14 core tables with monthly partitions and a calibration trigger, three ingestion/EPCIS tables, two SHA-256 audit chain tables, nine queries (`q01`–`q09`), a SQLite store-and-forward collector and example configs in `ops/`.
+- **Full**: 15 core tables with monthly partitions and a calibration trigger, three ingestion/EPCIS tables, two SHA-256 audit chain tables, nine queries (`q01`–`q09`), a SQLite store-and-forward collector, a daily partition job and example configs in `ops/`. Goods that leave without serial numbers go in `mes.shipment_lots`.
 - **Lite**: 3 core tables plus `trace.event_correction`, 4 queries (`q01`–`q04`) and a single-server backup config. `finished_part_no` can replace the default shipment rule.
 - The project folder must exist. Existing files stop the run; use `--force` only when the user asks for it. `manifestPath` points to `.pg-traceability/manifest.json` with the SHA-256 of each file. A second run keeps the earlier list and names it in `previousManifestPath`; a file whose SHA-256 differs from that list was changed on site.
-- Tell the user to replace `REPLACE_WITH_…` values, the example addresses `10.10.20.x` and `auth_pass` in `keepalived.conf`, and to create partitions for their own dates.
+- Tell the user to replace `REPLACE_WITH_…` values, the example addresses `10.10.20.x` and `auth_pass` in `keepalived.conf`. Tell them to run `ops/partition_maintenance.sql` every day: the installation makes partitions for the next 24 months, and they do not grow by themselves.
 - `README.md` in the new folder has the order of installation and the values to replace. Point the user to it.
-- Copying does not migrate a database. Use the [upgrade guide](../../docs/upgrade-0.2.md) for v0.1.0 or v0.2.0 and the [EPCIS guide](../../docs/epcis.md#upgrade) for the order. Keep the demo seed out of real data.
+- Copying does not migrate a database. The [upgrade guide](../../docs/upgrade-0.2.md#schema-016) names the one script for each Full schema since v0.1.0. Run it on a restored copy first, and replace the query files only after it: the new ones stop with an error on an old schema. A Lite database needs no script. Keep the demo seed out of real data.
 
-Recall queries: pick the supplier lot with q09 before q03 writes any hold. Separate historical exposure (q02) from membership at shipment (q08). Confirm that `parent_lot_id` means a physical split. Treat `IDEMPOTENCY_CONFLICT` and SQLite `measurement_conflicts` as discrepancies to reconcile, and preserve original IDs and timestamps.
+Recall queries:
+
+- Pick the supplier lot with q09 before q03 writes any hold. Separate historical exposure (q02) from membership at shipment (q08).
+- **Read the last result of q02 first, and in the Lite kit the second result of q01.** An `ALERT` row means that the list of customers may be incomplete. [What each reason means](../../docs/upgrade-0.2.md#recall-gaps)
+- q04 removes one part. When a position holds several, it lists them and changes nothing until `old_serial_no`, `old_lot_no` or `old_edge_id` names one. Ask the user which part was taken out.
+- Confirm that `parent_lot_id` means a physical split. Treat `IDEMPOTENCY_CONFLICT` and SQLite `measurement_conflicts` as discrepancies to reconcile, and preserve original IDs and timestamps.
+
+Collector: `edge_store_and_forward.py status` counts the rows that wait and the rows that were refused, and `rejected` lists the reasons. `requeue` sends a refused row again: use it only after the cause is repaired. `EDGE_SQLITE_PATH` has to name the file that the running collector writes, otherwise the answer is about another store. Without `sslmode=verify-full` or `verify-ca` in `EDGE_PG_DSN` it does not start with a server on another computer. Never suggest `--allow-plaintext` as the repair.
+
+Stop and ask the user before `install.sql`, an upgrade script, `scaffold --force`, q03, q04 or `requeue`: they change data or files.
 
 ## 3. Estimate storage
 

@@ -18,7 +18,7 @@ python -m unittest discover -s test
 | `npm test` | 단위·통합 시험 전체 | 2분 안팎, 느린 Windows PC에서는 5분 |
 | `npm run parity` | 버전, 문서의 개수, 매니페스트가 서로 맞는지 | 1초 |
 | `node scripts/verify-docs.cjs` | 문서에 적힌 명령의 종료 코드와 저장소 안 링크 | 1분 |
-| `python -m unittest discover -s test` | 엣지 수집기(Python 3.11 이상) | 몇 초 |
+| `python -m unittest discover -s test` | 현장 수집기(Python 3.11 이상) | 몇 초 |
 
 고치는 동안에는 관련된 시험 파일 하나만 돌리면 됩니다.
 

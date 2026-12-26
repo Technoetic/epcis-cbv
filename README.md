@@ -4,7 +4,7 @@
   <a href="https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.15.0"><img src="docs/art/badge-release.svg" alt="릴리스 v0.15.0"></a>
   <a href="docs/pg17-adaptation.md"><img src="docs/art/badge-pg17.svg" alt="PostgreSQL 17 네이티브"></a>
   <a href="docs/controls.md"><img src="docs/art/badge-controls.svg" alt="24개 정적 통제 항목"></a>
-  <a href="#profiles"><img src="docs/art/badge-profiles.svg" alt="Full 14개 및 Lite 3개 핵심 테이블 프로파일"></a>
+  <a href="#profiles"><img src="docs/art/badge-profiles.svg" alt="Full 15개 및 Lite 3개 핵심 테이블 프로파일"></a>
   <a href="LICENSE"><img src="docs/art/badge-license.svg" alt="MIT 라이선스"></a>
 </div>
 
@@ -12,7 +12,13 @@
   <img src="docs/art/hero.svg" alt="EPCIS &amp; CBV 제조 이력 추적 플러그인">
 </p>
 
-거래처가 "EPCIS로 이력을 보내 달라"고 했을 때 쓰는 도구입니다. 만들고, 포장하고, 출하한 기록 파일이 GS1 표준 어휘에 맞는지 검사하고, 문제가 생긴 원료 로트가 어느 제품에 들어가 어디로 나갔는지 찾습니다. 파일은 내 컴퓨터 안에서만 읽고 밖으로 보내지 않습니다.
+거래처가 "EPCIS로 이력을 보내 달라"고 했을 때 쓰는 명령줄 도구입니다. 이력 파일을 만들거나 받는 엔지니어와 품질 담당자를 위해 만들었습니다. 만들고, 포장하고, 출하한 기록 파일이 GS1 표준 어휘에 맞는지 검사하고, 문제가 생긴 원료 로트가 어느 제품에 들어가 어디로 나갔는지 찾습니다. 파일은 내 컴퓨터 안에서만 읽고 밖으로 보내지 않습니다.
+
+처음이면 [저장소를 받은 뒤](#install) 이 명령을 실행하세요. 원료 로트 하나를 출하까지 따라가는 예제가 `r7.html`로 만들어지고, 브라우저로 열어 볼 수 있습니다.
+
+```sh
+node scripts/epcis.cjs demo --out r7.html
+```
 
 **EPCIS**는 언제 어디서 무엇이 일어났는지 적는 형식이고, **CBV**는 거기에 쓰는 낱말(출하, 수령, 운송 중 등)의 표준입니다. 둘 다 국제 표준 기구 GS1이 정했습니다.
 
@@ -89,13 +95,18 @@ node scripts/install.cjs --host claude --project ../my-mes-db --scaffold --profi
 
 내장된 예제입니다. 원료 로트 R7로 제품 두 개(1001, 1002)를 만들어 팔레트에 함께 실었다가 1002를 꺼내고, 출하 도크에서는 팔레트만 스캔했습니다. **나간 제품은 무엇일까요?**
 
+[맨 위의 명령](#epcis--cbv)으로 만든 `r7.html`이 이 예제의 실습 파일입니다. 파일을 두 번 누르거나 `start r7.html`(Windows), `open r7.html`(macOS), `xdg-open r7.html`(Linux)로 엽니다. 이미 있는 파일은 덮어쓰지 않으므로 같은 명령을 다시 실행하면 `EEXIST`로 멈춥니다.
+
+이번에는 같은 답을 명령으로 확인합니다.
+
 ```sh
-node scripts/epcis.cjs demo --out r7.html
 node scripts/epcis.cjs validate --file kits/full/examples/epcis/r7.json
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7
 ```
 
-첫 줄은 브라우저로 여는 실습 파일을 만듭니다. 둘째 줄은 파일을 읽을 수 있는지 확인하고, 셋째 줄은 R7에서 출발해 출하까지 따라갑니다. 셋째 줄의 결과에서 중요한 부분만 옮기면 이렇습니다.
+명령은 Windows PowerShell, macOS, Linux에서 같습니다. 저장소 폴더에서 실행하세요.
+
+첫 줄은 파일을 읽을 수 있는지 확인하고, 둘째 줄은 R7에서 출발해 출하까지 따라갑니다. 둘째 줄의 결과에서 중요한 부분만 옮기면 이렇습니다.
 
 ```text
 "observed": true,                 ← R7이 문서에 나옵니다
@@ -106,15 +117,41 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 "alerts": []
 ```
 
-제품 두 개를 만들었고 1001만 나갔습니다. 팔레트만 스캔했지만 포장과 해체 기록으로 알아냈습니다. 근거가 된 사건 번호는 `shipments`에 있습니다. 이름이 `Lots`로 끝나는 것은 일련번호 없이 수량으로만 적은 로트의 수입니다.
+제품 두 개를 만들었고 1001만 나갔습니다. 팔레트만 스캔했지만 포장과 해체 기록으로 알아냈습니다. 근거가 된 사건 번호는 `shipments`에 있습니다. 이름이 `Lots`로 끝나는 것은 일련번호 없이 수량으로만 적은 로트의 수입니다. 실제 결과의 `notices`에는 1002가 나갔다는 기록이 없다는 참고 사항도 있습니다.
 
-**내 파일로** 할 때는 `내-문서.json`과 찾을 로트의 번호를 바꿉니다. 번호는 파일에 적힌 그대로 복사하세요. 포장·해체·정정 기록이 다른 파일에 있으면 `--file`을 여러 번 써서 함께 넣습니다.
+<a name="own-file"></a>
+
+### 내 파일로 하기
+
+파일 이름과 찾을 로트의 번호를 바꿔 차례로 실행합니다. 첫 명령은 파일을 읽을 수 있는지, 둘째는 낱말이 표준에 맞는지, 셋째는 로트가 어디로 갔는지 답합니다. 번호는 파일에 적힌 그대로 복사해 큰따옴표로 감쌉니다.
 
 ```text
 node scripts/epcis.cjs validate --file 내-문서.json
 node scripts/epcis.cjs cbv validate --file 내-문서.json --profile compatible
-node scripts/epcis.cjs trace --file 내-문서.json --file 정정-문서.json --root <로트나 제품의 번호>
+node scripts/epcis.cjs trace --file 내-문서.json --root "https://id.gs1.org/01/09520123456795/10/R7"
 ```
+
+포장·해체·정정 기록이 다른 파일에 있으면 `--file 다른-문서.json`을 여러 번 붙여 함께 넣습니다. 거래처에 보낼 파일은 `--profile compliant`로도 검사하세요. [두 검사의 차이](docs/cbv.md)
+
+파일에는 다음이 있어야 합니다. 예제 [r7.json](kits/full/examples/epcis/r7.json)을 복사해 값을 바꾸는 것이 가장 쉽습니다.
+
+| 있어야 하는 것 | 없으면 |
+|---|---|
+| 문서의 `@context`, `type`, `schemaVersion`(`"2.0"`), `creationDate`, `epcisBody.eventList` | `validate`가 종료 코드 1로 끝나고 빠진 항목의 위치를 알려 줍니다. |
+| 사건마다 `type`, `eventTime`, `eventTimeZoneOffset`. 변환이 아닌 사건은 `action`도 | 위와 같습니다. `eventTime`에는 `Z`나 `+09:00` 같은 시간대가 있어야 합니다. |
+| 물건과 로트의 번호. `https://…`나 `urn:…`으로 시작하는 주소로 적습니다. 사내 번호는 `https://example.com/lot/A100`처럼 회사 도메인 뒤에 붙입니다. | 종료 코드 1과 함께 `expected an absolute URI`가 나옵니다. |
+| 원료와 제품을 잇는 `TransformationEvent`(투입과 산출) | 추적이 원료에서 멈춥니다. 찾는 로트가 다른 사건에도 없으면 `ROOT_NOT_OBSERVED`가 나옵니다. |
+| 상자나 팔레트만 스캔했다면 포장과 해체의 `AggregationEvent` | 출하가 0이 되고 `NO_KNOWN_CONTENTS`가 나옵니다. |
+| 출하 사건의 `bizStep`(`shipping`)과 수령 사건의 `bizStep`(`receiving`) | 출하로 세지 않고 `POSSIBLE_SHIPMENT`나 `OBSERVED_WITHOUT_STEP`으로 알립니다. |
+| `eventID` (권장) | 읽을 수는 있지만, 내용이 똑같은 사건 둘을 하나로 세고, 나중에 그 사건을 정정할 수 없습니다. |
+
+빠진 것이 있으면 이렇게 나옵니다. 앞부분이 고칠 자리이고, 번호는 0부터 셉니다. 모든 오류는 결과의 `errors`에 있습니다.
+
+```text
+eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
+```
+
+표준에 없는 사내 필드는 `ext:machine`처럼 접두사를 붙이고 그 접두사를 `@context`에 적어야 읽습니다. `--root`의 번호가 파일에 없으면 `ROOT_NOT_OBSERVED`가 나오고, 비슷한 번호가 있으면 `candidates`에 보여 줍니다.
 
 <a name="results"></a>
 
@@ -125,13 +162,13 @@ node scripts/epcis.cjs trace --file 내-문서.json --file 정정-문서.json --
 | 보이는 것 | 뜻 |
 |---|---|
 | `reviewRequired: true` | 답이 틀렸거나 빠졌을 수 있습니다. `alerts`에 적힌 이유를 사람이 확인합니다. |
-| `notices` | 알아 두면 좋은 정상적인 사실입니다. |
+| `notices` | 참고 사항입니다. 답이 틀렸다는 뜻은 아닙니다. |
 | 종료 코드 0 | 명령이 끝났습니다. 검토할 것이 남아 있을 수 있습니다. |
 | 종료 코드 1 | 파일이나 명령이 잘못됐거나, 이 도구가 읽지 못하는 형식입니다. |
-| 종료 코드 2 | 검사 결과가 "아니오"입니다. 해시나 서명이 맞지 않는 경우입니다. |
-| 종료 코드 3 | 확인한 것이 없거나 너무 적어 판단하지 않았습니다. |
+| 종료 코드 2 | 검사 결과가 "아니오"입니다. 낱말이 표준에 맞지 않거나, 해시·서명이 맞지 않거나, 측정값이 정해 준 범위를 벗어난 경우입니다. |
+| 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서도 3입니다. |
 
-자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
+자동화에서는 `validate`, `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
 
 > [!TIP]
 > Windows PowerShell 5.1에서 결과를 파일로 저장할 때 `>`를 쓰면 다음 명령이 그 파일을 읽지 못합니다. [저장하는 법](docs/results.md#save)
@@ -143,7 +180,7 @@ node scripts/epcis.cjs trace --file 내-문서.json --file 정정-문서.json --
 | 읽습니다 | 범위 |
 |---|---|
 | EPCIS 2.0 파일 | JSON과 JSON-LD. 파일마다 4 MiB, 한 번에 16개. 사건은 일반 문서 1,000건, 조회 결과 문서 10,000건까지 |
-| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. |
+| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`, 회사 도메인으로 쓴 것 포함)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. 사내 번호 주소는 적힌 그대로 비교합니다. |
 | 데이터베이스 | 같은 컴퓨터의 PostgreSQL 17 |
 
 | 하지 않습니다 | 대신 쓸 것 |
@@ -171,7 +208,7 @@ node scripts/epcis.cjs trace --file 내-문서.json --file 정정-문서.json --
 | EPCIS | 다섯 사건 유형을 DB에 저장·조회 | 파일 검사와 추적은 같은 명령으로 |
 | 설비 교정 | 교정 기간이 겹치거나 작업 시간을 덮지 못하면 거부 | 없음 |
 | 공장 격리·감사 | 행 단위 권한(RLS)과 SHA-256으로 이어 붙인 기록 | 소유·쓰기·읽기 역할 분리 |
-| 현장 수집 | 연결이 끊기면 현장 PC의 SQLite에 쌓았다가 보내는 파이썬 프로그램 | 없음 |
+| 현장 수집 | 연결이 끊기면 현장 PC의 SQLite에 쌓았다가 보내는 파이썬 프로그램. 서버가 거절한 행은 이유와 함께 따로 두고 나머지를 계속 보냅니다. | 없음 |
 | 운영 설정 예시 | Patroni, HAProxy, Keepalived, PgBouncer, pgBackRest, Prometheus | 단일 서버 설정 |
 
 ```sh
@@ -180,12 +217,12 @@ node scripts/epcis.cjs scaffold --project ../my-mes-db --profile full --out trac
 node scripts/epcis.cjs check --project ../my-mes-db --profile full --fail-on-finding
 ```
 
-설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
+설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. Full은 월별 파티션을 [매일 준비하는 작업](docs/upgrade-0.2.md#partitions)을 등록해야 합니다. 이미 쓰고 있는 데이터베이스는 파일만 바꾸면 안 되고 [이전 스크립트](docs/upgrade-0.2.md#schema-016)를 실행해야 합니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
 
 > [!WARNING]
 > `ops/`의 설정은 예시입니다. `REPLACE_WITH_…`로 적힌 비밀번호와 키, 예시 주소 `10.10.20.x`, `keepalived.conf`의 `auth_pass`를 현장 값으로 바꾸기 전에는 쓰지 마세요.
 
-[설치와 이전, 기존 MES 계보에 연결하기](docs/upgrade-0.2.md) · [DB에 사건 넣고 찾기](docs/epcis.md#postgres) · [PG 17에서 달라진 점](docs/pg17-adaptation.md)
+[설치와 이전, 기존 MES 계보에 연결하기](docs/upgrade-0.2.md) · [Superuser 없이 설치하기](docs/upgrade-0.2.md#managed) · [DB에 사건 넣고 찾기](docs/epcis.md#postgres) · [PG 17에서 달라진 점](docs/pg17-adaptation.md)
 
 <a name="capacity"></a>
 
@@ -243,7 +280,7 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 | 식별자·조회 | `identifierRetirementChain` | 옛 표기에 대응하는 새 표기 제안 | 연구 |
 | | `queryWindowDisclosure` | 조회에 적용한 조건과 잘린 건수 표시 | 연구 |
 | 분석 | `lotCooccurrence` | 함께 쓰인 원료·설비 찾기. 원인이라는 증거는 아닙니다. | 연구 |
-| | `sensorTraceAnomaly` | 온도 등 측정값에서 튀는 구간 찾기 ([한계](docs/sensor-benchmark.md)) | 연구 |
+| | `sensorTraceAnomaly` | 온도 등 측정값이 허용 범위를 벗어난 구간과 튀는 구간 찾기 ([쓰는 법과 한계](docs/sensor-benchmark.md#sensor-reference)) | 연구 |
 | 도구 자체 점검 | `conformanceSuite`, `evidenceCoverage`, `tableReport` | 검사 규칙과 어휘·단위표가 온전한지 확인 | 연구 |
 
 옵션은 `node scripts/epcis.cjs contracts <이름> --help`로 봅니다. `<이름>`을 빼면 목록이 나옵니다.
@@ -266,13 +303,13 @@ node scripts/epcis.cjs contracts auditUnit --code KGM --code 84  # 종료 코드
 node scripts/epcis.cjs contracts identifierRetirementChain --term-group BizStep --term shipping
 node scripts/epcis.cjs contracts queryWindowDisclosure --file kits/full/examples/epcis/r7.json --where kits/full/examples/epcis/r7-query.json
 node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json
-node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain.json
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --min 2 --max 8  # 종료 코드 2
 node scripts/epcis.cjs contracts conformanceSuite
 node scripts/epcis.cjs contracts evidenceCoverage
 node scripts/epcis.cjs contracts tableReport
 ```
 
-`auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예는 측정값이 하나뿐이라 점수를 매기지 않고 `insufficient: true`를 냅니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에 있습니다.
+`>`가 있는 예는 결과를 파일로 저장합니다. Windows PowerShell 5.1에서는 [다른 방법으로 저장](docs/results.md#save)하세요. `auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예가 2로 끝나는 것은 13시 10분부터 13시 40분까지의 온도가 `--max 8`을 넘었기 때문입니다. `--min`과 `--max`에는 제품의 허용 범위를 적습니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에 있습니다.
 
 </details>
 
@@ -314,7 +351,7 @@ flowchart LR
         DOC["EPCISDocument 2.0<br/>다섯 사건 유형 · CBV 180개 어휘"]:::cyan
     end
 
-    subgraph CORE["2. PostgreSQL 17 (Full 14 + Lite 3 핵심 테이블)"]
+    subgraph CORE["2. PostgreSQL 17 (Full 15 + Lite 3 핵심 테이블)"]
         POOL["PgBouncer 1.26.1+<br/>transaction 풀"]:::sky
         PART["월별 파티션 · 교정 트리거<br/>인터락 · 재작업 조회"]:::lime
         POOL --> PART
@@ -362,7 +399,7 @@ flowchart LR
 <summary>분류별 항목 수와 데이터 흐름 그림</summary>
 
 <p align="center">
-  <img src="docs/art/kpi-overview.svg" alt="정적 통제 24건, Full 핵심 14개와 Lite 핵심 3개 테이블, 확장 데이터베이스 시험 45개, 외부 npm 의존성 0개">
+  <img src="docs/art/kpi-overview.svg" alt="정적 통제 24건, Full 핵심 15개와 Lite 핵심 3개 테이블, 확장 데이터베이스 시험 54개, 외부 npm 의존성 0개">
 </p>
 
 | 24개 항목의 분류 | 데이터가 지나는 순서 |
@@ -378,12 +415,12 @@ flowchart LR
 | 무엇을 | 어떻게 확인했나 | 확인하지 않은 것 |
 |---|---|---|
 | PostgreSQL 17 키트 | GitHub Actions에서 실제 데이터베이스로 실행합니다. 확장 시험은 Full 45건 + Lite 9건입니다. | 대용량 성능, 여러 서버의 장애 전환 |
-| 검사 규칙과 추적 | `npm test`와 합성 예제로 확인합니다. 규칙 코드에 [오류를 심어](docs/cbv.md#planted-errors) 시험이 알아채는지도 봅니다. | 실제 거래처 자료에서의 정확도. 시험을 통과해도 규칙이 표준과 똑같다는 뜻은 아닙니다. |
+| 검사 규칙과 추적 | `npm test`와 합성 예제로 확인합니다. Ubuntu와 Windows는 Node.js 22.16.0과 24, macOS는 24로 실행합니다. 규칙 코드에 [오류를 심어](docs/cbv.md#planted-errors) 시험이 알아채는지도 봅니다. | 실제 거래처 자료에서의 정확도. 시험을 통과해도 규칙이 표준과 똑같다는 뜻은 아닙니다. |
 | 표준 어휘와 단위 | GS1과 QUDT의 고정한 파일과 대조합니다. | 그 뒤에 바뀐 표준 |
 | Patroni, HAProxy, Keepalived, PgBouncer, pgBackRest, Prometheus 설정 | [공식 문서](docs/references.md)와 대조한 정적 점검뿐입니다. | 실제 구성에서의 동작. 현장에서 따로 시험하세요. |
 | IATF 16949, ISO 13485, EU 배터리 규정, FDA 21 CFR Part 11 | 기록을 남기고 지키는 데 도움이 됩니다. | 규제 준수. 이 도구로 인증을 받은 것이 되지 않습니다. 절차, 권한 검토, 밸리데이션은 회사가 해야 합니다. |
 
-보안 문제는 [SECURITY.md](SECURITY.md)의 방법으로 알려 주세요.
+보안 문제는 [SECURITY.md](SECURITY.md)의 방법으로 알려 주세요. 고칠 것을 보내는 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에, 함께 들어 있는 다른 저작물의 출처와 라이선스는 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다. 받은 릴리스 파일이 이 저장소에서 만든 것인지는 [이 방법](docs/releasing.md#verify)으로 확인합니다.
 
 <a name="repo-tree"></a>
 
@@ -422,6 +459,7 @@ EPCIS-CBV/
 │   ├── install.cjs                ← 플러그인 등록과 키트 복사
 │   ├── install-host.cjs           ← 호스트별 등록 명령
 │   ├── check-doc-parity.cjs       ← 문서와 코드의 숫자·버전 대조
+│   ├── verify-docs.cjs            ← 문서의 명령 실행과 링크 확인
 │   ├── release.cjs                ← 릴리스 파일 만들기와 대조
 │   ├── benchmark-sensor.cjs       ← 센서 탐지 방식 비교
 │   ├── verify-cbv.cjs             ← CBV 판정 40건 재현
@@ -434,8 +472,10 @@ EPCIS-CBV/
 │   └── verify-unit-table.py       ← 단위표를 UN/CEFACT·QUDT와 대조
 ├── skills/                        ← 에이전트 스킬 세 개(cbv, epcis, traceability)
 ├── test/                          ← 자동 시험
+├── CONTRIBUTING.md                ← 고칠 것을 보내는 방법
 ├── LICENSE                        ← MIT
 ├── SECURITY.md                    ← 보안 범위와 신고 방법
+├── THIRD-PARTY-NOTICES.md         ← 다른 저작물의 출처와 라이선스
 ├── package.json                   ← 버전과 npm 명령
 └── plugin.json                    ← Antigravity CLI 플러그인 정보
 ```
