@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ENGINE, FILES, KINDS, plant, allErrors, verify } = require('../scripts/verify-planted.cjs');
+const { ENGINE, FILES, KINDS, plant, allErrors, verify, LIST, plantModule, choose, testsFor, verifyModules } = require('../scripts/verify-planted.cjs');
 const { conformanceCases } = require('../kits/full/epcis/assurance.cjs');
 
 const root = path.resolve(__dirname, '..');
@@ -72,4 +72,46 @@ test('the full run reports each planted error once and rejects unknown options',
   const usage = spawnSync(process.execPath, [path.join(root, 'scripts/verify-planted.cjs'), '--kind', 'other'], { encoding: 'utf8' });
   assert.equal(usage.status, 1);
   assert.match(usage.stderr, /Usage/);
+});
+
+test('errors for the other modules avoid text, close what they open and still compile', () => {
+  const source = ["if (a === 1) return b(a);", "const say = 'a && b';", "throw new Error(a || b);", "if (!c) alerts.push(c);", ''].join('\n');
+  const errors = plantModule(source, 'x.cjs');
+  assert.deepEqual(errors.map(e => e.line + ' ' + e.kind).sort(), ['1 compare', '1 never', '1 result', '4 negate', '4 never', '4 report']);
+  const made = kind => errors.find(e => e.kind === kind && e.line === 1).source.split('\n')[0];
+  assert.equal(made('never'), 'if (false && (a === 1)) return b(a);');
+  assert.equal(made('result'), 'if (a === 1) return null;');
+  assert.equal(choose(errors, Infinity).length, errors.length);
+});
+
+test('the same sample is chosen again, also after lines are added elsewhere', () => {
+  const file = 'kits/full/epcis/joins.cjs';
+  const source = fs.readFileSync(path.join(root, file), 'utf8');
+  const pick = text => choose(plantModule(text, file), 5).map(e => e.kind + e.text);
+  const first = pick(source);
+  assert.equal(first.length, 5);
+  assert.deepEqual(pick(source), first);
+  assert.deepEqual(pick("'use strict';\n\n" + source), first);
+  assert.notDeepEqual(choose(plantModule(source, file), 5, 1).map(e => e.kind + e.text), first);
+  const lines = choose(plantModule(source, file), 5).map(e => e.line);
+  assert.equal(new Set(lines).size, lines.length);
+});
+
+test('every module in the list has tests that reach it', () => {
+  for (const file of LIST.modules.filter(rel => fs.existsSync(path.join(root, rel)))) {
+    const { near, far } = testsFor(file);
+    assert.ok(near.length + far.length > 0, file);
+    assert.ok(![...near, ...far].some(rel => /planted-errors|release|repository/.test(rel)), file);
+  }
+  assert.ok(testsFor('kits/full/epcis/joins.cjs').near.includes('test/joins.test.cjs'));
+});
+
+test('the module run counts caught and missed errors and fails below the share', async () => {
+  const result = await verifyModules({ files: ['kits/full/epcis/joins.cjs'], sample: 2, workers: 2 });
+  assert.equal(result.planted, 2);
+  assert.equal(result.caught + result.missed.length, 2);
+  assert.equal(result.ok, result.share >= LIST.minimumShare);
+  await assert.rejects(verifyModules({ files: ['lib/none.cjs'] }), /absent lib\/none\.cjs/);
+  const usage = args => spawnSync(process.execPath, [path.join(root, 'scripts/verify-planted.cjs'), ...args], { encoding: 'utf8' }).status;
+  assert.deepEqual([usage(['--modules', '--kind', 'logic']), usage(['--sample', '2']), usage(['--modules', '--file', 'README.md'])], [1, 1, 1]);
 });
