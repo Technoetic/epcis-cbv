@@ -54,7 +54,33 @@ test('every address under which GS1 published the EPCIS 2.0 context is read, and
   // Another address may define names, but only the ones in use matter.
   const remote = [CONTEXT, 'https://example.org/context.jsonld'];
   assert.deepEqual(reasons(history([document([event()], remote)]).alerts), ['CONTEXT_NOT_READ']);
-  refused(document([event({ 'acme:colour': 'red' })], remote), 'Unsupported', /acme:colour.*fetches none/);
+  assert.deepEqual(reasons(history([document([event({ 'acme:colour': 'red' })], remote)]).alerts), ['CONTEXT_NOT_READ', 'UNDECLARED_PREFIX']);
+});
+
+test('a hash that depends on the draft of the context is not called agreed', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'draft-context-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const DRAFT = 'https://gs1.github.io/EPCIS/epcis-context.jsonld';
+  const measured = report => event({ sensorElementList: [{ sensorReport: [{ value: 4, uom: 'CEL', type: 'gs1:Temperature', ...report }] }] });
+  const row = (one, context) => {
+    const file = path.join(dir, 'events.json');
+    fs.writeFileSync(file, JSON.stringify(document([one], context)));
+    const r = spawnSync(process.execPath, [path.join(__dirname, '../kits/full/epcis/cli.cjs'), 'hash', '--file', file], { encoding: 'utf8' });
+    return [r.status, [].concat(JSON.parse(r.stdout))[0]];
+  };
+  const short = measured({ type: 'Temperature' });
+  for (const [one, field] of [[short, 'type'], [measured({ exception: 'ALARM_CONDITION' }), 'exception'],
+    [{ ...short, eventID: 'ni:///sha-256;' + 'a'.repeat(64) + '?ver=CBV2.0' }, 'type']]) {
+    const [status, said] = row(one, [DRAFT, { ext: NS }]);
+    assert.deepEqual([status, said.status, said.path, said.eventID], [3, 'unsupported', 'sensorElementList[0].sensorReport[0].' + field, undefined]);
+    assert.match(said.reason, /draft context.*Name https:\/\/ref\.gs1\.org/);
+  }
+  // Without such a name, and next to a published address, both compute the same.
+  for (const [one, context] of [[short, CONTEXT], [short, [CONTEXT, { ext: NS }]], [measured(), DRAFT], [event(), DRAFT]]) {
+    assert.deepEqual([row(one, context)[0], row(one, context)[1].status], [0, 'no-hash-id'], JSON.stringify(context));
+  }
+  // The ID of the published context is still recognized.
+  assert.equal(row({ ...short, eventID: eventHash(short).eventID }, DRAFT)[1].status, 'match');
 });
 
 test('any declared prefix is read, and a name of the standard keeps its meaning', () => {

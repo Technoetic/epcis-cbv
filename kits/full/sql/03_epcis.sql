@@ -5,11 +5,12 @@ SET ROLE trace_owner;
 CREATE OR REPLACE FUNCTION trace.epcis_instant(value text)
 RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
 BEGIN
-    IF value IS NULL OR value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,6})?(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$' THEN
-        RAISE EXCEPTION 'Expected a timestamp with explicit zone, up to microsecond precision'
+    IF value IS NULL OR value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))$' THEN
+        RAISE EXCEPTION 'Expected a timestamp with explicit zone'
             USING ERRCODE = '22023';
     END IF;
-    RETURN value::timestamptz;
+    -- PostgreSQL would round digits below the microsecond. The client cuts them off.
+    RETURN regexp_replace(value, '(\.[0-9]{6})[0-9]+', '\1')::timestamptz;
 END;
 $$;
 

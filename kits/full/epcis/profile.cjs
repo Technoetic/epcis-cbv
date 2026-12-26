@@ -76,8 +76,11 @@ function instant(value, path = 'time') {
   check(m && !value.startsWith('0000') && (m[6] === 'Z' || OFFSET.test(m[6])) &&
     Number.isFinite(Date.parse(value)) && new Date(m[1]).toISOString().slice(0, 10) === m[1],
   path, 'expected a real date and time with an explicit offset');
-  check(!(m[5]?.length > 6), path, 'the standard allows any number of fraction digits, but this version reads up to 6. If you write the document, use 6 or fewer', 'Unsupported');
-  return BigInt(Date.parse(value)) * 1000n + BigInt((m[5] || '').padEnd(6, '0').slice(3));
+  // The standard allows any number of fraction digits, and .NET writes seven.
+  // Those below the microsecond are cut off, as in trace.epcis_instant: that
+  // never turns an order around, and events of one microsecond count as events
+  // at the same time.
+  return BigInt(Date.parse(value)) * 1000n + BigInt((m[5] || '').padEnd(6, '0').slice(3, 6));
 }
 
 function byTime(a, b) {
@@ -185,6 +188,7 @@ const TERM_KEYS = ['@id', '@type', '@prefix', '@container', '@language', '@direc
  *   remote  addresses of contexts that are not read, because nothing is fetched
  *   types   entries like { "ext:when": { "@type": "xsd:date" } }
  *   open    prefixes whose namespace has no "/", "#" or ":" at its end
+ *   draft   the only GS1 context is the draft on gs1.github.io
  */
 function context(value) {
   const unsupported = (ok, path, reason) => check(ok, path, reason, 'Unsupported');
@@ -238,7 +242,8 @@ function context(value) {
   });
   check(parts.length > remote.length + parts.filter(p => typeof p !== 'string').length, '@context',
     'no GS1 EPCIS 2.0 context among the addresses. This tool reads EPCIS 2.0 in JSON only. Use ' + CANONICAL, 'Unsupported');
-  return Object.defineProperty(ext, CONTEXT, { value: { remote, types, open } });
+  const draft = parts.every(p => typeof p !== 'string' || remote.includes(p) || p.includes('//gs1.github.io/'));
+  return Object.defineProperty(ext, CONTEXT, { value: { remote, types, open, draft } });
 }
 
 module.exports = { PINNED, CANONICAL, GS1_CONTEXT, PREDECLARED, NAMES, CONTEXT, CBV, OFFSET, TYPES, TERMS, ProfileError, check, sameContent, object,
