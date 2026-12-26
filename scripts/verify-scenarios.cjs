@@ -420,17 +420,53 @@ function verifyRecallGaps({ run, query, checks }) {
       VALUES ('${id(900)}',10,'SHP-9','CUST-L','Demo Customer L','2026-12-21 10:00Z');\n`;
   const amount = (n, qty, uom) => `INSERT INTO mes.shipment_lots(shipment_id,lot_id,plant_id,shipped_qty,uom) VALUES ('${id(900)}','${id(n)}',10,${qty},'${uom}');\n`;
   const line = "INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id) VALUES ('" + id(900) + "','" + id(101) + "',10);\n";
-  for (const [name, sql, lot, expected, reasons, holds] of [
+  const stock = (no, left) => `UPDATE mes.material_lots SET remaining_qty=${left} WHERE lot_no='${no}';\n`;
+  const scrapped = left => "UPDATE mes.serialized_units SET unit_status='SCRAPPED' WHERE serial_no='SN-01';\n" + stock('FGL-1', left);
+  const marked = "UPDATE mes.serialized_units SET unit_status='SHIPPED' WHERE serial_no BETWEEN 'SN-07' AND 'SN-10';\n";
+  // A second lot of the product: FGL-1 was split from it, or it was split from FGL-1.
+  const kin = (no, got, left, sql) => `INSERT INTO mes.material_lots(lot_id,plant_id,item_id,lot_no,received_qty,remaining_qty,uom)
+    SELECT '${id(3)}',10,item_id,'${no}',${got},${left},'EA' FROM master.items WHERE item_code='FG-MOD-01';\n${sql}`;
+  const parent = (left, qty) => kin('FGL-0', 20, left, `UPDATE mes.material_lots SET parent_lot_id='${id(3)}' WHERE lot_no='FGL-1';\n${amount(3, qty, 'EA')}`);
+  const childOf = `UPDATE mes.material_lots SET parent_lot_id='${id(2)}' WHERE lot_no='FGL-2';\n`;
+  const child = kin('FGL-2', 4, 0, childOf + amount(3, 4, 'EA')) + stock('FGL-1', 6);
+  const other = kin('FGL-0', 11, 0, `UPDATE mes.material_lots SET parent_lot_id='${id(3)}' WHERE lot_no='FGL-1';
+    INSERT INTO mes.serialized_units(plant_id,item_id,lot_id,serial_no,unit_status,work_date,shift_code)
+      SELECT 10,item_id,'${id(3)}','SN-00','SHIPPED','2026-12-20','DAY' FROM master.items WHERE item_code='FG-MOD-01';\n${amount(3, 1, 'EA')}`);
+  const serials = `INSERT INTO mes.serialized_units(plant_id,item_id,lot_id,serial_no,unit_status,work_date,shift_code)
+    SELECT 10,item_id,'${id(3)}','SN-2'||n,'PASS','2026-12-20','DAY' FROM master.items, generate_series(1,4) n WHERE item_code='FG-MOD-01';\n`;
+  for (const [name, sql, lot, expected, reasons, holds, from = 'FGL-1'] of [
     ['the whole lot left', amount(2, 10, 'EA'), 'GL-1', [1, 1, 0], ['ALERT SHIPPED_WITH_ITS_LOT 1'], 0],
     ['the whole lot left, asked by the lot', amount(2, 10, 'EA'), 'FGL-1', [10, 10, 0], ['NOTICE SHIPPED_WITH_ITS_LOT 10'], 0],
     ['a part left', amount(2, 4, 'EA'), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1],
     ['a part left, asked by the lot', amount(2, 4, 'EA'), 'FGL-1', [10, 0, 10], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 10'], 10],
     ['one has a line of its own, nine are an amount', line + amount(2, 9, 'EA'), 'GL-1', [1, 1, 0], [], 0],
     ['a line of its own and in the plant', line.replace(id(101), id(102)), 'GL-1', [1, 0, 1], [], 1],
+    ['the whole lot left and three came back', amount(2, 10, 'EA') + stock('FGL-1', 3), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1],
+    ['the whole lot left and three came back, asked by the lot', amount(2, 10, 'EA') + stock('FGL-1', 3), 'FGL-1', [10, 0, 10], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 10'], 10],
+    ['all came back, then one left by serial', amount(2, 10, 'EA') + line + stock('FGL-1', 9), 'GL-1', [1, 1, 0], ['ALERT MAY_HAVE_LEFT_BEFORE 1'], 0],
+    ['one by serial, four as an amount, five here', amount(2, 4, 'EA') + line + stock('FGL-1', 5), 'GL-1', [1, 1, 0], [], 0],
+    ['split from a lot of which the rest left', parent(0, 10) + stock('FGL-1', 10), 'GL-1', [1, 0, 1], [], 1],
+    ['split from a lot of which more than the rest left', parent(0, 15) + stock('FGL-1', 5), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1, 'FGL-0'],
+    ['more of that lot left than its stock went down by, and pieces are missing here', parent(8, 5) + stock('FGL-1', 7), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1, 'FGL-0'],
+    ['more of that lot left than its stock went down by, and all pieces are here', parent(8, 5) + stock('FGL-1', 10), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_BEFORE 1'], 1, 'FGL-0'],
+    ['that lot has the stock that its records leave, and all pieces are here', parent(5, 5) + stock('FGL-1', 10), 'GL-1', [1, 0, 1], [], 1],
+    ['one left by serial and came back, four left as an amount, one was scrapped', amount(2, 4, 'EA') + line.replace(id(101), id(102)) + scrapped(5), 'GL-1', [1, 0, 0], [], 0],
+    ['four left as an amount and came back, then one was scrapped', amount(2, 4, 'EA') + scrapped(9), 'GL-1', [1, 0, 0], ['ALERT MAY_HAVE_LEFT_BEFORE 1'], 0],
+    ['the same, asked by the lot', amount(2, 4, 'EA') + scrapped(9), 'FGL-1', [10, 0, 9],
+      ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 9', 'NOTICE MAY_HAVE_LEFT_BEFORE 1'], 9],
+    ['four are an amount and are marked, and six are in stock', amount(2, 4, 'EA') + marked + stock('FGL-1', 6), 'GL-1', [1, 0, 1], [], 1],
+    ['four are an amount, four others are marked, and only two are in stock', amount(2, 4, 'EA') + marked + stock('FGL-1', 2), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1],
+    ['the same, and two are in a split lot without their serials', amount(2, 4, 'EA') + marked + kin('FGL-2', 2, 2, childOf) + stock('FGL-1', 4), 'GL-1', [1, 0, 1], [], 1],
+    ['split from a lot whose one shipped piece is marked, and one is missing here', other + stock('FGL-1', 9), 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1, 'FGL-0'],
+    ['split from a lot whose one shipped piece is marked, and all are here', other + stock('FGL-1', 10), 'GL-1', [1, 0, 1], [], 1],
+    ['the whole lot left, and more of the lot above it than it had', parent(0, 15) + amount(2, 10, 'EA'), 'FGL-1', [10, 10, 0], ['ALERT SHIPPED_WITH_ITS_LOT 10'], 0],
+    ['the whole lot left, and the rest of the lot above it', parent(0, 10) + amount(2, 10, 'EA'), 'FGL-1', [10, 10, 0], ['NOTICE SHIPPED_WITH_ITS_LOT 10'], 0],
+    ['a split lot left, and nobody wrote which serials are in it', child, 'GL-1', [1, 0, 1], ['ALERT MAY_HAVE_LEFT_WITH_ITS_LOT 1'], 1, 'FGL-2'],
+    ['a split lot left with serials of its own', child + serials, 'GL-1', [1, 0, 1], [], 1],
   ]) {
     const rows = run(ten + sql + app + q2, { supplier_lot_no: lot });
     assert.deepEqual([counts(rows), said(rows)], [expected, reasons], name + '\n' + rows.join('\n'));
-    if (reasons.length) assert.match(rows.at(-1), /lot FGL-1 \(root_lot_id [0-9a-f-]{36}\) in SHP-9 to CUST-L$/);
+    if (reasons.length) assert.match(rows.at(-1), new RegExp(`lot ${from} \\(root_lot_id [0-9a-f-]{36}\\) in SHP-9 to CUST-L$`), name);
     assert.equal(run(ten + sql + app + q3, { supplier_lot_no: lot }).length, holds, name);
   }
   assert.deepEqual(said(run(ten + amount(2, 10, 'EA') + app + q8, { supplier_lot_no: 'GL-1' })), ['ALERT SHIPPED_WITH_ITS_LOT 1']);
@@ -452,6 +488,10 @@ function verifyRecallGaps({ run, query, checks }) {
   assert.deepEqual(glue(2, 1, 0.6667, part(0.3333, 'KG', 'RAW-SOLDER-01')), []);
   assert.deepEqual(glue(2, 1, 0.66, part(0.33, 'KG', 'RAW-SOLDER-01')), ['ALERT|LOT_USE_NOT_RECORDED|1|GL-1 0.01 KG']);
   assert.deepEqual(glue(100, 20, 10, amount(1, 3, 'DRUM')), ['NOTICE|LOT_USE_NOT_COMPARED|1|GL-1 70 KG']);
+  // 40 KG were shipped and 30 KG of them came back: a use could hide behind them.
+  assert.deepEqual(glue(100, 60, 30, amount(1, 40, 'KG')), ['NOTICE|LOT_USE_NOT_COMPARED|1|GL-1 30 KG']);
+  assert.deepEqual(glue(100, 30, 30, amount(1, 40, 'KG')), []);
+  assert.deepEqual(glue(2, 1, 0.6667, part(0.3334, 'KG', 'RAW-SOLDER-01')), []);
   assert.deepEqual(glue(100, 0, 10, "UPDATE mes.material_lots SET qc_status='SCRAPPED' WHERE lot_no='GL-1';\n"), ['NOTICE|SCRAPPED_LOT|1|GL-1 90 KG']);
   assert.deepEqual(glue(10, 0, 10, 'SELECT 1 FROM mes.shipments WHERE false;\n'), ['NOTICE|SHIPMENT_WITHOUT_LINE|1|SHP-9']);
   checks.push('full.51_stock_without_a_record_is_an_amount');
@@ -605,12 +645,15 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
   const scrap = `INSERT INTO trace.trace_event(site_code,source_system,source_event_id,event_type,subject_object_id,occurred_at,location_code,attributes)
     SELECT 'L1','T','scrap-'||trace_code,'SCRAP',object_id,'2026-12-05 08:00Z','X',CASE trace_code WHEN 'ML' THEN '{"quantity":2,"uom":"KGM"}' ELSE '{}' END::jsonb
     FROM trace.trace_object WHERE site_code='L1' AND trace_code IN ('F8','ML');\n`;
+  const again = `INSERT INTO trace.trace_event(site_code,source_system,source_event_id,event_type,subject_object_id,occurred_at,location_code)
+    SELECT 'L1','T','scrap-again','SCRAP',object_id,'2026-12-05 10:00Z','X' FROM trace.trace_object WHERE site_code='L1' AND trace_code='ML';\n`;
   const undo = `INSERT INTO trace.event_correction(site_code,source_system,source_correction_id,target_event_id,action,reason,occurred_at)
     SELECT 'L1','T','undo',event_id,'VOID','wrong item','2026-12-05 09:00Z' FROM trace.trace_event WHERE source_event_id='scrap-F8';\n`;
   const scrapped = sql => run(lots + sql + forward, from).filter(r => r.startsWith('NOTICE|'));
   assert.deepEqual(scrapped(''), []);
   assert.deepEqual(scrapped(scrap).map(r => r.replace(/\|[^|]*: /, '|')), ['NOTICE|SCRAPPED|2|FG-SER F8, SEMI-M ML (2 KGM)']);
   assert.deepEqual(scrapped(scrap + undo).map(r => r.replace(/\|[^|]*: /, '|')), ['NOTICE|SCRAPPED|1|SEMI-M ML (2 KGM)']);
+  assert.deepEqual(scrapped(scrap + undo + again).map(r => r.replace(/\|[^|]*: /, '|')), ['NOTICE|SCRAPPED|1|SEMI-M ML (2 KGM + no amount recorded)']);
   assert.ok(run(lots + scrap + forward, from).includes('SERIAL|FG-SER|F8||||||'));
   checks.push('lite.10_scrapped_items_are_not_in_the_plant');
 }

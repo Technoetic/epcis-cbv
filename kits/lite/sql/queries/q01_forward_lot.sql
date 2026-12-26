@@ -142,9 +142,9 @@ FROM (VALUES
         ORDER BY 1)),
     ('NOTICE', 'SCRAPPED',
      'has a SCRAP event, so it is not in the plant any more; for a lot, the amount that was scrapped', ARRAY(
-        SELECT o.part_no || ' ' || o.trace_code || CASE WHEN o.object_type = 'LOT' THEN coalesce(' (' || string_agg(
-                   btrim((x.attributes ->> 'quantity') || ' ' || coalesce(x.attributes ->> 'uom', '')), ' + '
-                   ORDER BY x.occurred_at, x.event_id) || ')', ' (no amount recorded)') ELSE '' END
+        SELECT o.part_no || ' ' || o.trace_code || CASE WHEN o.object_type = 'LOT' THEN ' (' || string_agg(
+                   coalesce(btrim((x.attributes ->> 'quantity') || ' ' || coalesce(x.attributes ->> 'uom', '')), 'no amount recorded'), ' + '
+                   ORDER BY x.occurred_at, x.event_id) || ')' ELSE '' END
         FROM descendants d
         JOIN trace.trace_object o ON o.site_code = :'site_code' AND o.object_id = d.object_id
         JOIN trace.v_effective_event x ON x.site_code = o.site_code AND x.subject_object_id = o.object_id AND x.event_type = 'SCRAP'

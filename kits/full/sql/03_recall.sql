@@ -261,12 +261,34 @@ LANGUAGE sql STABLE AS $$
     ) d
 $$;
 
--- Lots of which an amount left that no serial accounts for. whole: the amounts
--- and the serials whose own records say where they are make up all of the lot, so
--- none of it can be here. A serial that is marked as shipped and has no line is
--- one of the pieces in an amount.
+-- Pieces that were split from a lot into lots of their own while nobody wrote which
+-- serials went with them. Those serials are still on this lot.
+CREATE OR REPLACE FUNCTION trace.split_without_serials(p_plant int, p_lot uuid) RETURNS numeric
+LANGUAGE sql STABLE AS $$
+    SELECT coalesce(sum(greatest(c.received_qty - (
+               SELECT count(*) FROM mes.serialized_units u
+               WHERE u.plant_id = p_plant AND u.lot_id = c.lot_id AND u.item_id = c.item_id), 0)), 0)
+    FROM mes.material_lots l
+    JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = l.lot_id AND c.item_id = l.item_id
+    WHERE l.plant_id = p_plant AND l.lot_id = p_lot AND trace.uom_name(c.uom) = trace.uom_name(l.uom)
+$$;
+
+-- Lots of which an amount left.
+-- loose: no serial accounts for some of it. A serial that is marked as shipped and
+-- has no line is one of the pieces in an amount, unless the stock is lower than the
+-- number of serials here: then others were in it. amount: the pieces that no
+-- marked serial accounts for.
+-- whole: the amounts and the serials whose own records say where they are make up
+-- all of the lot and its stock is 0, so none of it can be here. With stock left,
+-- goods came back, or nobody books the stock: then nobody can tell.
+-- numbered: every piece has a serial in this lot, so no other unit is in it.
+-- more: more left than the stock went down by. Pieces came back, or pieces of a
+-- lot split from this one left under this number. A serial that came back is not
+-- one of them: its line and its status say so.
+-- beyond: more left than there was after the splits, so some were of such a lot.
 CREATE OR REPLACE FUNCTION trace.lot_departures(p_plant int, p_lots uuid[])
-RETURNS TABLE (lot_id uuid, lot_no text, whole boolean, shipment_nos text[], recipients text)
+RETURNS TABLE (lot_id uuid, lot_no text, loose boolean, amount numeric, whole boolean, numbered boolean,
+               more boolean, beyond boolean, shipment_nos text[], recipients text)
 LANGUAGE sql STABLE AS $$
     WITH loose AS MATERIALIZED (
         SELECT x.* FROM trace.loose_lot_lines(p_plant, p_lots) x WHERE x.loose > 0 OR x.other_uom
@@ -278,7 +300,11 @@ LANGUAGE sql STABLE AS $$
         GROUP BY x.lot_id
     ), pieces AS (
         SELECT l.lot_id, count(*) AS made, count(*) FILTER (WHERE v.marked) AS marked,
-               count(*) FILTER (WHERE NOT v.marked AND NOT trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at)) AS placed
+               count(*) FILTER (WHERE NOT v.marked AND NOT trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at)) AS placed,
+               count(*) FILTER (WHERE u.unit_status NOT IN ('SHIPPED', 'SCRAPPED')
+                                  AND EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id)
+                                  AND NOT EXISTS (SELECT FROM trace.flow_edges f WHERE f.plant_id = p_plant AND f.src_type = 'U' AND f.src_id = u.unit_id
+                                                  AND trace.link_visible(f.state, f.started_at, f.ended_at, 'current', NULL))) AS back
         FROM amounts a
         JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = a.lot_id AND trace.uom_name(l.uom) = 'EA'
         JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.lot_id = l.lot_id AND u.item_id = l.item_id
@@ -287,21 +313,36 @@ LANGUAGE sql STABLE AS $$
         GROUP BY l.lot_id
     )
     SELECT l.lot_id, l.lot_no::text,
-           a.qty > 0 AND greatest(a.qty, coalesce(p.marked, 0)) + coalesce(p.placed, 0)
-                         >= greatest(l.received_qty, coalesce(p.made, 0)),
+           a.other_uom OR a.qty > coalesce(p.marked, 0)
+               OR coalesce(p.made - p.marked - p.placed > l.remaining_qty + trace.split_without_serials(p_plant, l.lot_id), false),
+           greatest(a.qty - coalesce(p.marked, 0), 0),
+           a.qty > 0 AND l.remaining_qty = 0 AND v.gone >= v.size,
+           coalesce(p.made, 0) >= l.received_qty,
+           -- Stock that never went down is not kept. It proves nothing.
+           v.gone - coalesce(p.back, 0) + v.split > v.size - CASE WHEN l.remaining_qty < l.received_qty THEN l.remaining_qty ELSE 0 END,
+           a.qty + v.split > v.size,
            a.shipment_nos, a.recipients
     FROM amounts a
     JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = a.lot_id
     LEFT JOIN pieces p ON p.lot_id = a.lot_id
-    WHERE a.other_uom OR a.qty > coalesce(p.marked, 0)
+    CROSS JOIN LATERAL (
+        SELECT greatest(a.qty, coalesce(p.marked, 0)) + coalesce(p.placed, 0) AS gone,
+               greatest(l.received_qty, coalesce(p.made, 0)) AS size,
+               (SELECT coalesce(sum(c.received_qty), 0) FROM mes.material_lots c
+                WHERE c.plant_id = p_plant AND c.parent_lot_id = l.lot_id AND c.item_id = l.item_id
+                  AND trace.uom_name(c.uom) = trace.uom_name(l.uom)) AS split
+    ) v
 $$;
 
 -- Units that are here by their own records although their lot, or a lot split from
 -- it, left as an amount. whole: they left with it. Otherwise nobody can tell.
+-- A lot that this one was split from counts when more left under its number than
+-- it had, or when this lot has fewer pieces in stock than serials here and its own
+-- amounts do not explain the difference.
 -- Only a lot of the same item counts: a unit made from a lot of material is not
 -- in a shipment of that material.
 CREATE OR REPLACE FUNCTION trace.unit_departures(p_plant int, p_units uuid[])
-RETURNS TABLE (unit_id uuid, serial_no text, lot_id uuid, whole boolean, shipment_nos text[], detail text)
+RETURNS TABLE (unit_id uuid, serial_no text, lot_id uuid, whole boolean, shipment_nos text[], detail text, lot_ids uuid[])
 LANGUAGE sql STABLE AS $$
     WITH RECURSIVE units AS MATERIALIZED (
         SELECT u.unit_id, u.serial_no::text AS serial_no, u.unit_status, u.shipped_at, u.lot_id
@@ -314,18 +355,36 @@ LANGUAGE sql STABLE AS $$
         SELECT f.lot_id, c.lot_id FROM family f
         JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = f.part_id
         JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = p.lot_id AND c.item_id = p.item_id
+    ), above(lot_id, part_id) AS (
+        SELECT DISTINCT u.lot_id, u.lot_id FROM units u
+        UNION
+        SELECT a.lot_id, p.lot_id FROM above a
+        JOIN mes.material_lots c ON c.plant_id = p_plant AND c.lot_id = a.part_id
+        JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = c.parent_lot_id AND p.item_id = c.item_id
     ), gone AS MATERIALIZED (
-        SELECT d.* FROM trace.lot_departures(p_plant, ARRAY(SELECT DISTINCT f.part_id FROM family f)) d
-    ), lots AS MATERIALIZED (
-        SELECT f.lot_id, bool_or(g.whole AND f.part_id = f.lot_id) AS whole,
-               string_agg('lot ' || g.lot_no || ' (root_lot_id ' || g.lot_id || ') in ' || g.recipients, ', '
-                          ORDER BY g.lot_no, g.lot_id) AS detail,
-               ARRAY(SELECT DISTINCT s.no FROM family f2 JOIN gone g2 ON g2.lot_id = f2.part_id
-                     CROSS JOIN LATERAL unnest(g2.shipment_nos) AS s(no) WHERE f2.lot_id = f.lot_id ORDER BY s.no) AS shipment_nos
+        SELECT d.* FROM trace.lot_departures(p_plant, ARRAY(SELECT f.part_id FROM family f UNION SELECT a.part_id FROM above a)) d
+    ), found AS MATERIALIZED (
+        SELECT f.lot_id, g.lot_id AS part_id, g.lot_no, g.shipment_nos, g.recipients, g.whole AND f.part_id = f.lot_id AS whole
         FROM family f JOIN gone g ON g.lot_id = f.part_id
-        GROUP BY f.lot_id
+        WHERE g.loose AND (f.part_id = f.lot_id OR NOT g.numbered)
+        UNION
+        SELECT a.lot_id, g.lot_id, g.lot_no, g.shipment_nos, g.recipients, false
+        FROM above a JOIN gone g ON g.lot_id = a.part_id AND a.part_id <> a.lot_id
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = a.lot_id
+        LEFT JOIN gone own ON own.lot_id = a.lot_id
+        WHERE g.beyond OR l.remaining_qty + coalesce(own.amount, 0) + trace.split_without_serials(p_plant, l.lot_id) < (
+            SELECT count(*) FROM mes.serialized_units u
+            WHERE u.plant_id = p_plant AND u.lot_id = l.lot_id AND u.item_id = l.item_id
+              AND trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at))
+    ), lots AS MATERIALIZED (
+        SELECT f.lot_id, bool_or(f.whole) AS whole, array_agg(f.part_id) AS lot_ids,
+               string_agg('lot ' || f.lot_no || ' (root_lot_id ' || f.part_id || ') in ' || f.recipients, ', '
+                          ORDER BY f.lot_no, f.part_id) AS detail,
+               ARRAY(SELECT DISTINCT s.no FROM found f2 CROSS JOIN LATERAL unnest(f2.shipment_nos) AS s(no)
+                     WHERE f2.lot_id = f.lot_id ORDER BY s.no) AS shipment_nos
+        FROM found f GROUP BY f.lot_id
     )
-    SELECT u.unit_id, u.serial_no, u.lot_id, l.whole, l.shipment_nos, l.detail
+    SELECT u.unit_id, u.serial_no, u.lot_id, l.whole, l.shipment_nos, l.detail, l.lot_ids
     FROM units u JOIN lots l ON l.lot_id = u.lot_id
     WHERE trace.unit_at_hand(p_plant, u.unit_id, u.unit_status, u.shipped_at)
 $$;
@@ -342,7 +401,9 @@ $$;
 -- Lots whose stock went down by more than all records together explain, each in
 -- the unit of the lot. missing is the amount without a record. comparable is
 -- false when a record in another unit, a product with its own yield or serials
--- still in the plant could be the reason: then nobody can tell from here.
+-- still in the plant could be the reason: then nobody can tell from here. A
+-- negative amount says that the records explain more than the stock went down by:
+-- goods came back, and a use without a record would hide behind them.
 CREATE OR REPLACE FUNCTION trace.lot_use_gaps(p_plant int, p_lots uuid[])
 RETURNS TABLE (lot_id uuid, missing numeric, uom text, comparable boolean)
 LANGUAGE sql STABLE AS $$
@@ -422,7 +483,8 @@ LANGUAGE sql STABLE AS $$
                                + greatest(coalesce(s.here, 0) - l.remaining_qty, 0)
                           ELSE coalesce(h.qty, 0) END AS missing,
                CASE WHEN l.uom = 'EA' THEN least(coalesce(s.here, 0), l.remaining_qty) ELSE 0 END AS perhaps,
-               coalesce(k.exact, true) AND coalesce(e.exact, true) AND coalesce(h.exact, true) AND coalesce(s.exact, true) AS exact
+               coalesce(k.exact, true) AND coalesce(e.exact, true) AND coalesce(h.exact, true) AND coalesce(s.exact, true) AS exact,
+               s.lot_id IS NOT NULL AS serials
         FROM lots l
         JOIN rounding r ON r.lot_id = l.lot_id
         LEFT JOIN linked k ON k.lot_id = l.lot_id
@@ -431,7 +493,7 @@ LANGUAGE sql STABLE AS $$
         LEFT JOIN serials s ON s.lot_id = l.lot_id
     )
     SELECT t.lot_id, trim_scale(t.missing), t.written, t.exact AND t.missing > t.perhaps + t.allowed
-    FROM totals t WHERE t.missing > t.allowed
+    FROM totals t WHERE t.missing > t.allowed OR (t.missing < -t.allowed AND t.exact AND NOT t.serials)
 $$;
 
 -- What a recall from this lot could not see, one row per reason. No row means
@@ -440,7 +502,30 @@ $$;
 CREATE OR REPLACE FUNCTION trace.recall_gaps(p_plant int, p_root uuid)
 RETURNS TABLE (level text, reason text, count bigint, detail text)
 LANGUAGE sql STABLE AS $$
-    WITH items AS MATERIALIZED (SELECT a.* FROM trace.recall_items(p_plant, p_root) a),
+    WITH RECURSIVE items AS MATERIALIZED (SELECT a.* FROM trace.recall_items(p_plant, p_root) a),
+    departures AS MATERIALIZED (
+        SELECT d.* FROM trace.unit_departures(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'U')) d
+    ), numbers(unit_id, item_no, lot_id) AS (
+        -- The lot of a unit and the lots of the same item that it was split from.
+        SELECT a.node_id, a.item_no, l.lot_id
+        FROM items a JOIN mes.serialized_units u ON a.node_type = 'U' AND u.plant_id = p_plant AND u.unit_id = a.node_id
+        JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = u.lot_id AND l.item_id = u.item_id
+        UNION
+        SELECT n.unit_id, n.item_no, p.lot_id
+        FROM numbers n JOIN mes.material_lots c ON c.plant_id = p_plant AND c.lot_id = n.lot_id
+        JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = c.parent_lot_id AND p.item_id = c.item_id
+    ), earlier AS (
+        -- Told by another row: units that may have left by now, and those marked as shipped.
+        SELECT n.item_no, bool_and(EXISTS (SELECT FROM items a WHERE a.node_type = 'L' AND a.node_id = n.lot_id)) AS reached,
+               array_agg('lot ' || d.lot_no || ' (root_lot_id ' || d.lot_id || ') in ' || d.recipients) AS lots
+        FROM numbers n
+        JOIN trace.lot_departures(p_plant, ARRAY(SELECT DISTINCT n2.lot_id FROM numbers n2)) d ON d.lot_id = n.lot_id AND d.loose AND d.more
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.unit_id = n.unit_id
+        WHERE NOT EXISTS (SELECT FROM departures x WHERE x.unit_id = n.unit_id)
+          AND (u.unit_status <> 'SHIPPED' AND u.shipped_at IS NULL
+               OR EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id))
+        GROUP BY n.unit_id, n.item_no
+    ),
     gaps(level, reason, meaning, n, examples, more) AS (
         SELECT 'ALERT', 'SHIPPED_WITHOUT_SHIPMENT_LINE',
                'marked as shipped, but in no shipment, so the customer is unknown', count(*),
@@ -460,9 +545,10 @@ LANGUAGE sql STABLE AS $$
         UNION ALL
         SELECT v.level, v.reason, v.meaning, count(*), array_agg(d.serial_no ORDER BY d.serial_no),
                '; ' || trace.first_five(array_agg(DISTINCT d.detail))
-        FROM trace.unit_departures(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'U')) d
+        FROM departures d
         CROSS JOIN LATERAL (
-            SELECT CASE WHEN d.whole AND EXISTS (SELECT FROM items a WHERE a.node_type = 'L' AND a.node_id = d.lot_id)
+            -- Every lot named here has a row with its customers, or nobody listed them.
+            SELECT CASE WHEN d.whole AND d.lot_ids <@ ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'L')
                         THEN 'NOTICE' ELSE 'ALERT' END AS level,
                    CASE WHEN d.whole THEN 'SHIPPED_WITH_ITS_LOT' ELSE 'MAY_HAVE_LEFT_WITH_ITS_LOT' END AS reason
         ) k
@@ -474,10 +560,21 @@ LANGUAGE sql STABLE AS $$
         ) v
         GROUP BY v.level, v.reason, v.meaning
         UNION ALL
-        SELECT v.level, v.reason, v.meaning, count(*), array_agg(a.item_no || ' ' || g.missing || ' ' || g.uom ORDER BY a.item_no), ''
+        SELECT CASE WHEN e.reached THEN 'NOTICE' ELSE 'ALERT' END, 'MAY_HAVE_LEFT_BEFORE',
+               'more of the lot left than its stock went down by, so pieces came back and these may have been among them; '
+               || CASE WHEN e.reached THEN 'they are not counted as shipped for that, but the customers have a row for the lot'
+                       ELSE 'ask again with this root_lot_id' END,
+               count(*), array_agg(e.item_no ORDER BY e.item_no),
+               '; ' || trace.first_five(array_agg(DISTINCT v.lot))
+        FROM earlier e CROSS JOIN LATERAL (SELECT array_to_string(ARRAY(SELECT x FROM unnest(e.lots) x ORDER BY x), ', ') AS lot) v
+        GROUP BY e.reached
+        UNION ALL
+        SELECT v.level, v.reason, v.meaning, count(*), array_agg(a.item_no || ' ' || abs(g.missing) || ' ' || g.uom ORDER BY a.item_no), ''
         FROM trace.lot_use_gaps(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'L')) g
         JOIN items a ON a.node_type = 'L' AND a.node_id = g.lot_id
         CROSS JOIN LATERAL (SELECT * FROM (VALUES
+            (0, g.missing < 0, 'NOTICE', 'LOT_USE_NOT_COMPARED',
+             'the records say that more left than the stock went down by, because goods came back or the stock was not booked, so a use without a record cannot be seen'),
             (1, a.item_status = 'SCRAPPED', 'NOTICE', 'SCRAPPED_LOT',
              'the lot is scrapped, so the amount without a record is taken as scrapped'),
             (2, NOT g.comparable, 'NOTICE', 'LOT_USE_NOT_COMPARED',
