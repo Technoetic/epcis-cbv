@@ -1,5 +1,5 @@
 -- ==============================================================================
--- [Full Query 07] PostgreSQL 17 Day-2 DBA Diagnostics (4 Queries)
+-- [Full Query 07] PostgreSQL 17 Day-2 DBA Diagnostics (5 Queries)
 -- Verified against PostgreSQL 17 system views (pg_stat_io, pg_stat_checkpointer).
 -- ==============================================================================
 
@@ -58,3 +58,11 @@ JOIN pg_class c ON c.oid = i.relid
 WHERE pg_relation_size(i.indexrelid) > 100 * 1024 * 1024
 ORDER BY pg_relation_size(i.indexrelid) DESC
 LIMIT 15;
+
+-- [Diag 5] How long the monthly partitions last (run as superuser or trace_owner)
+-- warning is empty when nobody has to act. READY_PARTITIONS_END_SOON: fewer than
+-- 60 days left, run ops/partition_maintenance.sql. DEFAULT_PARTITION_HOLDS_ROWS:
+-- facts arrived for a month without a partition, run
+-- SELECT * FROM trace.drain_default_partitions();
+SELECT table_name, ready_until, days_left, default_rows, warning
+FROM trace.partition_health(60);

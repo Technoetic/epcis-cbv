@@ -1,4 +1,6 @@
 -- [Full Query 03] Only current, in-plant top-level units can receive this hold.
+-- Lots made from the source lot get none here. Result 3 of q02 lists them: set
+-- their qc_status or insert a hold with target_type LOT.
 \if :{?plant_id}
 \else
 \set plant_id 10

@@ -1,4 +1,4 @@
--- Full 0.1.0 -> 0.3.0. Run as installation administrator in a maintenance
+-- Full 0.1.0 -> database schema 0.16. Run as installation administrator in a maintenance
 -- window after backup, testing on a restored copy, and pausing writers.
 -- This targets the stock v0.1.0 schema. No demo rows are added or deleted.
 \set ON_ERROR_STOP on
@@ -10,7 +10,8 @@ LOCK TABLE trace.operation_executions, trace.test_measurements,
 DO $check$
 BEGIN
     IF to_regclass('trace.ingest_receipts') IS NOT NULL THEN
-        RAISE EXCEPTION 'Upgrade already applied or incompatible target schema';
+        RAISE EXCEPTION 'Upgrade already applied or incompatible target schema'
+            USING HINT = 'Use from_0_2_0.sql for a 0.2.0 database and from_0_3_0.sql for a later one.';
     END IF;
     IF EXISTS (SELECT 1 FROM trace.operation_executions
                GROUP BY plant_id, idempotency_key HAVING count(*) > 1)
@@ -61,5 +62,5 @@ ALTER FUNCTION trace.protect_referenced_calibration() OWNER TO trace_owner;
 \ir ../sql/03_epcis.sql
 \ir ../sql/03_epcis_capture.sql
 \ir ../sql/03_epcis_query.sql
-\ir ../sql/05_rls_and_grants.sql
+\ir steps_0_16_0.sql
 COMMIT;

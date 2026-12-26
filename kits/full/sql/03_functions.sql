@@ -413,12 +413,16 @@ $$;
 RESET ROLE;
 
 -- Transfer PG 17 calibration RI triggers to dedicated NOLOGIN BYPASSRLS role so
--- FORCE ROW LEVEL SECURITY on business tables never blocks RI calibration checks
+-- FORCE ROW LEVEL SECURITY on business tables never blocks RI calibration checks.
+-- An installer without superuser rights may only hand a function to a role that
+-- could have created it, so the guard holds CREATE for these three statements.
+GRANT USAGE, CREATE ON SCHEMA trace TO trace_ri_guard;
 ALTER FUNCTION trace.register_fact() OWNER TO trace_ri_guard;
 REVOKE EXECUTE ON FUNCTION trace.register_fact() FROM PUBLIC;
 GRANT INSERT ON trace.ingest_receipts TO trace_ri_guard;
 ALTER FUNCTION trace.enforce_equipment_calibration() OWNER TO trace_ri_guard;
 ALTER FUNCTION trace.protect_referenced_calibration() OWNER TO trace_ri_guard;
+REVOKE CREATE ON SCHEMA trace FROM trace_ri_guard;
 REVOKE EXECUTE ON FUNCTION trace.enforce_equipment_calibration() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION trace.protect_referenced_calibration() FROM PUBLIC;
 GRANT USAGE ON SCHEMA master, trace TO trace_ri_guard;
@@ -450,3 +454,10 @@ REVOKE ALL ON SCHEMA pgbouncer FROM PUBLIC;
 REVOKE ALL ON FUNCTION pgbouncer.user_lookup(TEXT) FROM PUBLIC;
 GRANT USAGE ON SCHEMA pgbouncer TO pgbouncer_auth;
 GRANT EXECUTE ON FUNCTION pgbouncer.user_lookup(TEXT) TO pgbouncer_auth;
+
+DO $lookup$
+BEGIN
+    IF NOT has_table_privilege(current_user, 'pg_catalog.pg_authid', 'SELECT') THEN
+        RAISE WARNING 'pgbouncer.user_lookup() cannot read passwords without a superuser. Use the connection pool of the provider, or an auth_file';
+    END IF;
+END $lookup$;

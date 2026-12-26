@@ -3,10 +3,13 @@
 BEGIN;
 \ir sql/00_database_roles.sql
 \ir sql/01_schema_core.sql
+\ir sql/02_partition_functions.sql
 \ir sql/02_partitions_native.sql
 \ir sql/02_integrity.sql
+\ir sql/02_shipment_lots.sql
 \ir sql/03_functions.sql
 \ir sql/03_flow.sql
+\ir sql/03_recall.sql
 \ir sql/03_epcis_store.sql
 \ir sql/03_epcis.sql
 \ir sql/03_epcis_capture.sql
@@ -15,4 +18,5 @@ BEGIN;
 \ir sql/05_rls_and_grants.sql
 \ir sql/06_autovacuum.sql
 ALTER TABLE master.items VALIDATE CONSTRAINT ck_items_gtin14_check_digit;
+COMMENT ON SCHEMA trace IS 'EPCIS & CBV Full kit, database schema 0.16';
 COMMIT;
