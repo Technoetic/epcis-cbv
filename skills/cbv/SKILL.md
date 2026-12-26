@@ -9,12 +9,13 @@ Below, `epcis` stands for `node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs"`: put 
 
 ## Exit codes and results
 
-0: finished. 1: wrong input or command line, or a format this tool does not read, such as EPCIS XML. 2: a finding needs review, or a link is on hold. 3: too little could be checked. Read `alerts` and `reviewRequired` before the counts; `notices` are normal facts. [Details](../../docs/results.md)
+0: finished. 1: wrong input or command line, or a format this tool does not read, such as EPCIS XML. 2: a finding needs review, or a link is on hold. 3: too little could be checked, for example a document without events. Read `alerts` and `reviewRequired` before the counts; `notices` are normal facts. [Details](../../docs/results.md)
 
 Do not conclude:
 
-- "Valid" means that the vocabulary, roles and units fit the chosen profile. It is no certification and does not show that a movement happened.
+- "Valid" means that the document, its terms, roles, identifiers and units fit the chosen profile. It is no certification and does not show that a movement happened. Warnings can remain: report them.
 - `UnitNotChecked` is not a pass. The pair is not in the reviewed table.
+- Names under `gs1:` belong to the GS1 Web Vocabulary, which this tool does not have. They were not compared, only noted. (NACH)
 - A receipt without a signature is only self-consistent. Without the original documents, never report that its verdict is confirmed.
 
 ## Commands
@@ -33,17 +34,18 @@ Do not conclude:
 
 - If the purpose is unclear, run both profiles and compare. Repeat `--file` for originals and corrections.
 - Terms are case-sensitive. Preserve exact identifiers, leading zeroes, case and units. A private term needs the partner's definition. Never fill in an omitted step or disposition by inference.
-- `normalize` writes to stdout: save to a separate file, keep the original bytes and validate again. Never apply a suggested replacement without the user.
+- `normalize` writes to stdout: save to a separate file, keep the original bytes and validate again.
+- Stop and ask the user before you change a document: a suggested term, a corrected check digit, an added `eventID` or date is a statement about what happened. For a document of a partner, report the finding so that the partner repairs it.
 - A party link needs an approved mapping that covers the event time. Report a hold and its reason. Never derive ownership from a location, name or possessor. An EU SEMIC legal entity is not the same thing as a GS1 party.
 
 ## Units
 
-`unitChecks` counts matched, conflicting and unverified pairs. `UnitMismatch` blocks validation and capture. Keep the original value and unit, and ask the partner. Conversion works only inside one measurement type: a shared dimension is not enough. [Reviewed pairs](../../docs/cbv.md#unit-table)
+`unitChecks` counts matched, conflicting and unverified pairs. `UnitMismatch` blocks validation and capture. Keep the original value and unit, and ask the partner. Conversion works only inside one measurement type: a shared dimension is not enough. A count becomes a percentage only with `--measurement Dimensionless`; add it only when the value is a ratio. [Reviewed pairs](../../docs/cbv.md#unit-table)
 
 ## Receipts, only when asked for
 
 - Make one with `epcis cbv validate --file … --receipt`; sign one with `epcis contracts validationReceipt --file … --sign-key …` ([keys and signing](../../docs/signing.md)).
-- Check it against the originals: `epcis contracts verifyReceipt --receipt "<receipt.json>" --file "<document.json>"`. Add `--verify-key` for a signature, and state whose key it is with `--key-owner`.
+- Check it against the originals: `epcis contracts verifyReceipt --receipt "<receipt.json>" --file "<document.json>"`. Add `--verify-key` for a signature, and state whose key it is with `--key-owner`. A receipt from an older version ends with exit 2 because the rules changed. If the originals were given and `checks.verdict` is `reproduced`, the verdict is the same today.
 - Do not add `--allow-legacy` unless the user accepts that a v0.10.0 receipt binds no document or code, or that identifiers in a receipt masked before v0.15.0 can be guessed.
 - When a rule turns out to be wrong: `epcis contracts withdrawalImpact --receipt "<receipt.json>" --withdrawals "<withdrawals.json>"`. Report `estimated` receipts as candidates. Never write a withdrawal record on your own judgement; reason and scope come from the user or the maintainer.
 
