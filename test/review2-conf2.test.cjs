@@ -347,3 +347,26 @@ test('tables: names that JPA and SQLAlchemy write in other ways, SQLite buffers,
     Peewee: { 'app/m.py': 'db.create_tables([Scrap])\n' },
   })) assert.equal(add(files).verdict, 'incomplete', label);
 });
+
+test('test files by other names: a Compose file for the integration tests, and pgTAP in t/', () => {
+  const password = 'services:\n  db:\n    image: postgres:17\n    environment:\n      POSTGRES_PASSWORD: postgres\n';
+  for (const name of ['docker-compose.integration.yml', 'compose.integration-tests.yaml', 'docker-compose.test.yml']) passwords(false, [F(name, password)]);
+  for (const name of ['docker-compose.line2.yml', 'docker-compose.yml', 'docker-compose.integrations.yml']) passwords(true, [F(name, password)]);
+  const off = 'ALTER TABLE serialized_units DISABLE ROW LEVEL SECURITY;\n';
+  const tap = add({ 't/001_units.sql': `BEGIN;\nSELECT plan(1);\n${off}SELECT ok(true);\nSELECT * FROM finish();\nROLLBACK;\n` });
+  assert.deepEqual([tap.verdict, tap.notJudged], ['pass', ['t/001_units.sql']]);
+  // The folder alone says nothing: this one changes the database.
+  assert.equal(add({ 't/001_units.sql': off }).verdict, 'fail');
+});
+
+test('tables: the schema that a SQLAlchemy class names is part of the name', () => {
+  const sql = 'CREATE SCHEMA mes;\nCREATE TABLE mes.machine_log (id bigint PRIMARY KEY);\n';
+  const model = (args) => `from sqlalchemy.orm import DeclarativeBase\nclass Base(DeclarativeBase): pass\nclass Log(Base):\n    __tablename__ = "machine_log"\n    ${args}\n    id = mapped_column(primary_key=True)\n\nclass Other(Base):\n    __tablename__ = "serialized_units"\n`;
+  const asked = (table, args) => told(add({ 'db/900_log.sql': table, 'app/models.py': model(args) })).includes('app/models.py');
+  assert.equal(asked(sql, "__table_args__ = {'schema': 'mes'}"), false);
+  assert.equal(asked(sql, "__table_args__ = (Index('i', 'id'), {'schema': 'mes'})"), false);
+  assert.equal(asked(sql, ''), false);
+  assert.equal(asked(sql, "__table_args__ = {'schema': 'erp'}"), true);
+  // A table without a schema in the SQL may be in any of them.
+  assert.equal(asked('SET search_path TO mes;\nCREATE TABLE machine_log (id bigint PRIMARY KEY);\n', "__table_args__ = {'schema': 'mes'}"), false);
+});

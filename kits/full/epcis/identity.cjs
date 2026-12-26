@@ -113,6 +113,12 @@ function describe(value) {
 
 const keyOf = value => describe(value).key;
 
+// An item number or a lot stands for many units, so it belongs in a list with quantities.
+function namesMany(value) {
+  const { scheme, level } = describe(value);
+  return level !== 'instance' && ['gtin', 'lgtin', 'itip', 'cpi'].includes(scheme);
+}
+
 /**
  * Why an identifier is not the GS1 identifier that it looks like, or null.
  * { reason, sure, own }: sure is false for an address on a private domain, which
@@ -136,4 +142,4 @@ function flaw(value) {
   return near ? { reason: near.reason, sure: false, own: near.own } : null;
 }
 
-module.exports = { describe, keyOf, flaw, PRIMARY };
+module.exports = { describe, keyOf, namesMany, flaw, PRIMARY };

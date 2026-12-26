@@ -182,3 +182,33 @@ test('the command says on stderr that a review is needed, and can fail on it', t
   assert.equal(cli(open, '--fail-on-review')[0], 2);
   assert.deepEqual(cli([made, scan(2, 'shipping', some(amount(lot('F1'), 5)))], '--fail-on-review').slice(0, 2), [0, '']);
 });
+
+test('a lot in a list of single units is a lot of unknown amount, not one unit', () => {
+  const left = scan(3, 'shipping', [lot('F1')]);
+  const out = run([make(1, [amount(lot('F1'), 40)]), left]);
+  assert.deepEqual([out.counts.produced, out.counts.producedLots, out.counts.shipped, out.counts.shippedLots], [0, 1, 0, 1]);
+  assert.deepEqual([entry(out).unknownQuantity, entry(out).notLeft], [true, null]);
+  assert.deepEqual([alerts(out), out.alerts[0].examples], [['LOT_IN_LIST_OF_UNITS'], [{ eventID: left.eventID, path: 'eventList[1].epcList[0]' }]]);
+  // The same slip in the other lists: made, packed, used. An item number without a lot is no unit either.
+  const made = run([event('TransformationEvent', 1, { inputEPCList: [RAW], outputEPCList: [lot('F1')], bizStep: 'commissioning' }), pack(2, 'ADD', BOX, { childEPCs: [lot('F1')] }), scan(3, 'shipping', [BOX])]);
+  assert.deepEqual([made.counts.produced, made.counts.producedLots, made.counts.shippedLots, made.alerts.find(a => a.reason === 'LOT_IN_LIST_OF_UNITS').count], [0, 1, 1, 3]);
+  assert.ok(alerts(run([make(1, [amount(lot('F1'), 40)]), scan(3, 'shipping', [lot('F1'), ITEM])])).includes('LOT_IN_LIST_OF_UNITS'));
+  // With its amount beside it, the amount counts and is not doubted.
+  const both = run([make(1, [amount(lot('F1'), 40)]), scan(3, 'shipping', { epcList: [lot('F1')], ...some(amount(lot('F1'), 25)) })]);
+  assert.deepEqual([entry(both).shipped, entry(both).notLeft, alerts(both)], [[{ quantity: 25, uom: null }], [{ quantity: 15, uom: null }], ['LOT_IN_LIST_OF_UNITS']]);
+  // Units, boxes and returnable crates belong there, and somebody else's slip does not matter to this answer.
+  const sound = [make(1, null, { inputQuantityList: [amount(RAW, 5, 'KGM')], outputEPCList: [unit(1)] }), pack(2, 'ADD', CRATE, { childEPCs: [unit(1)] }), scan(3, 'shipping', [CRATE])];
+  assert.deepEqual(alerts(run(sound)), []);
+  assert.deepEqual(alerts(run([...sound, scan(4, 'inspecting', ['https://id.gs1.org/01/09521000000018/10/SCREW'])])), []);
+});
+
+test('a lot that was made in one unit and left in another is said to have no known rest', () => {
+  const told = events => { const out = run(events); return [entry(out).notLeft, alerts(out), out.notices.filter(n => n.reason === 'LOT_UNITS_DIFFER').map(({ reason, id, ...more }) => more)]; };
+  const made = make(1, [amount(lot('F1'), 100, 'H87')]);
+  assert.deepEqual(told([made, scan(3, 'shipping', some(amount(lot('F1'), 5, 'CS')))]), [null, [], [{ made: ['H87'], gone: ['CS'] }]]);
+  assert.deepEqual(told([make(1, [amount(lot('F1'), 100)]), scan(3, 'shipping', some(amount(lot('F1'), 100, 'EA')))]), [null, [], [{ made: [null], gone: ['EA'] }]]);
+  // Used in a process counts as gone too; an arrival in another unit takes nothing away.
+  assert.deepEqual(told([made, make(3, [amount(lot('F2'), 1)], { inputQuantityList: [amount(lot('F1'), 2, 'KGM')] })])[2], [{ made: ['H87'], gone: ['KGM'] }]);
+  assert.deepEqual(told([made, scan(3, 'shipping', some(amount(lot('F1'), 60, 'H87')))]), [[{ quantity: 40, uom: 'H87' }], [], []]);
+  assert.deepEqual(told([made]), [[{ quantity: 100, uom: 'H87' }], [], []]);
+});

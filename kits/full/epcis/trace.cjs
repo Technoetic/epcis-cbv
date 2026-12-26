@@ -782,7 +782,7 @@ function trace(h, root, at, options = {}) {
   const left = id => shipped.has(id) || shippedLots.has(id);
 
   // What processes made and used of each lot, and what a first scan brought in.
-  const made = new Map(), used = new Map(), births = new Map(), books = new Map(), rests = new Map(), doubles = new Map();
+  const made = new Map(), used = new Map(), births = new Map(), books = new Map(), rests = new Map(), doubles = new Map(), otherUnits = new Map();
   for (const p of processes.values()) {
     for (const x of p.outputs) if (!x.serial && affected(x.key)) push(made, x.key, x);
     for (const x of [...p.inputs, ...p.contents]) if (!x.serial && affected(x.key)) push(used, x.key, x);
@@ -882,7 +882,9 @@ function trace(h, root, at, options = {}) {
       const told = lines.filter(x => x.eventID === eventID && x.uom === null && x.way !== 'in').reduce((sum, x) => sum + (x.quantity ?? n), 0);
       if (n > told) lines.push({ way: 'serials', time: events[0].time, eventID, quantity: n - told, uom: null });
     }
-    if (lines.some(x => x.way !== 'in' && (x.quantity === null || !units.has(x.uom)))) return null;
+    const strange = [...new Set(lines.filter(x => x.way !== 'in' && x.quantity !== null && !units.has(x.uom)).map(x => x.uom))];
+    if (strange.length) otherUnits.set(id, { made: [...units], gone: strange });
+    if (strange.length || lines.some(x => x.way !== 'in' && x.quantity === null)) return null;
     const out = [];
     for (const { quantity, uom } of perUnit(origin)) {
       const left = balanceAt(quantity, origin.filter(x => x.uom === uom), lines.filter(x => x.uom === uom && x.quantity !== null));
@@ -1483,7 +1485,10 @@ function trace(h, root, at, options = {}) {
     return { id, ...(id === root ? { isRoot: true } : {}), produced: perUnit(p), shipped: perUnit(s), received: perUnit(r),
       unknownQuantity: [...p, ...s, ...r].some(q => q.quantity === null), notLeft: p.length ? restOf(id) : null };
   });
-  for (const lot of lots) checkAmounts(lot.id);
+  for (const { id } of lots) {
+    checkAmounts(id);
+    if (otherUnits.has(id)) notices.push({ id, reason: 'LOT_UNITS_DIFFER', ...otherUnits.get(id) });
+  }
   // Read as written down late, although no scan of it lies in between.
   const askedLate = new Set(alerts.filter(a => a.reason === 'LATE_TRANSFORMATION_INPUT').map(a => a.id));
   for (const p of all) {

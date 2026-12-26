@@ -3,7 +3,7 @@
 const { CONTEXT, PREDECLARED, TYPES, OFFSET, ProfileError, check, object, list, distinct, instant, uri, expand,
   classify, term, context } = require('./profile.cjs');
 const { ignore } = require('./notes.cjs');
-const { flaw } = require('./identity.cjs');
+const { flaw, namesMany } = require('./identity.cjs');
 
 const COMMON = 'type eventID eventTime eventTimeZoneOffset recordTime errorDeclaration certificationInfo bizStep disposition readPoint bizLocation bizTransactionList sourceList destinationList sensorElementList';
 const EXTRA = {
@@ -262,7 +262,13 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   }
 
   const unique = ev.type === 'ObjectEvent' || ev.type === 'TransformationEvent';
-  const ids = (key, qty) => [...uris(ev[key], name(key), at, unique), ...quantities(ev[qty], name(qty), at)];
+  const ids = (key, qty) => {
+    const single = uris(ev[key], name(key), at, unique);
+    single.forEach((id, i) => {
+      if (namesMany(id)) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot or an item number stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity', name(key) + '[' + i + ']');
+    });
+    return [...single, ...quantities(ev[qty], name(qty), at)];
+  };
   if (ev.type === 'TransformationEvent') {
     const input = ids('inputEPCList', 'inputQuantityList');
     const output = ids('outputEPCList', 'outputQuantityList');
