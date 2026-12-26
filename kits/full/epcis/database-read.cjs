@@ -12,8 +12,9 @@
 // A pallet of which nobody recorded the contents is linked to nothing, and
 // still the goods may be on it. The trace of a file asks about it. So the other
 // events of the plant go to the trace as well, as they were read for the links.
-const { PINNED, check, uri, ProfileError } = require('./profile.cjs');
-const { describe, keyOf } = require('./identity.cjs');
+const { PINNED, PREDECLARED, NAMES, TYPES, check, uri, expand, ProfileError } = require('./profile.cjs');
+const { describe, keyOf, flaw } = require('./identity.cjs');
+const { inFull } = require('./eventid.cjs');
 const { things, processID, lotNumbers } = require('./joins.cjs');
 const { queryDocument } = require('./query.cjs');
 const { documentErrors } = require('./validate.cjs');
@@ -59,27 +60,62 @@ async function smaller(size, request) {
   }
 }
 
+// Events by the names that they share. They keep the ID under which they are
+// stored; ext has the prefixes of the documents they came with.
+function network() {
+  const index = new Map(), events = new Map(), prefixes = {}, withLot = new Set();
+  // Single units with a trade item, and whether the event states their lot.
+  const units = ev => ['epc', 'child', 'input', 'output'].flatMap(role => things(ev, role)).map(x => describe(x.id))
+    .filter(d => d.item && d.level === 'instance').map(d => ({ ...d, stated: !!d.lot || lotNumbers(ev).length > 0 }));
+  function add(ev, ext = {}) {
+    Object.assign(prefixes, ext);
+    const full = inFull(ev, ext), keys = keysOf(full);
+    for (const d of units(full)) if (d.stated) withLot.add(d.key);
+    if (!events.has(ev.eventID)) events.set(ev.eventID, { rows: 0, items: new Set(), names: new Set() });
+    const entry = events.get(ev.eventID);
+    entry.rows++;
+    for (const k of keys.items) entry.items.add(k);
+    for (const k of keys.names) {
+      if (entry.names.has(k)) continue;
+      entry.names.add(k);
+      if (!index.has(k)) index.set(k, []);
+      index.get(k).push(ev.eventID);
+    }
+  }
+  // Everything that hangs together with these identifiers, from name to event
+  // to name: { ids, rows, keys }. mayBelong tells whether an event names a unit
+  // that nobody states the lot of, while one of these lots is of the same item.
+  function reach(seeds) {
+    const seen = new Set(), found = new Set(), queue = [];
+    const visit = key => { if (!seen.has(key)) { seen.add(key); queue.push(key); } };
+    for (const id of seeds) {
+      const d = describe(expand(id, prefixes));
+      for (const key of [d.key, d.lot, d.item]) if (key) visit(key);
+    }
+    let rows = 0;
+    for (const key of queue) {
+      for (const id of index.get(key) || []) {
+        if (found.has(id)) continue;
+        found.add(id);
+        const entry = events.get(id);
+        rows += entry.rows;
+        for (const k of [...entry.names, ...entry.items]) visit(k);
+      }
+    }
+    const lots = new Set([...seen].map(describe).filter(d => d.item && d.level === 'lot').map(d => d.item));
+    return { ids: found, rows, keys: seen, mayBelong: (ev, ext) => units(inFull(ev, ext)).some(d => lots.has(d.item) && !withLot.has(d.key)) };
+  }
+  return { add, reach };
+}
+
 async function linked(db, window, seeds, most) {
-  const index = new Map(), found = new Set(), queue = [];
-  const events = new Map();
+  const net = network();
   let rows = 0, after = null, until = null, size = 5000, pages = [];
   for (;;) {
     const page = await smaller(size, n => db.links(window, { after, until, size: n }));
     size = page.n;
     until = page.answer.until;
-    for (const [, , ev] of page.answer.rows) {
-      const keys = keysOf(ev), known = events.get(ev.eventID);
-      if (known) known.rows++;
-      else events.set(ev.eventID, { rows: 1, items: new Set(), names: new Set() });
-      const entry = events.get(ev.eventID);
-      for (const k of keys.items) entry.items.add(k);
-      for (const k of keys.names) {
-        if (entry.names.has(k)) continue;
-        entry.names.add(k);
-        if (!index.has(k)) index.set(k, []);
-        index.get(k).push(ev.eventID);
-      }
-    }
+    for (const [, , ev] of page.answer.rows) net.add(ev, page.answer.prefixes || {});
     rows += page.answer.rows.length;
     check(rows <= MAX_LINKS, 'around', 'the window has more than ' + MAX_LINKS + ' events. ' + HINT, 'TooLarge');
     if (rows > most) pages = null;
@@ -88,31 +124,17 @@ async function linked(db, window, seeds, most) {
     const [at, declaration, last] = page.answer.rows.at(-1);
     after = [at, last.eventID, declaration];
   }
-  const seen = new Set();
-  const visit = key => { if (!seen.has(key)) { seen.add(key); queue.push(key); } };
-  for (const id of seeds) {
-    const d = describe(id);
-    for (const key of [d.key, d.lot, d.item]) if (key) visit(key);
-  }
-  let wanted = 0;
-  for (const key of queue) {
-    for (const id of index.get(key) || []) {
-      if (found.has(id)) continue;
-      found.add(id);
-      const entry = events.get(id);
-      wanted += entry.rows;
-      for (const k of [...entry.names, ...entry.items]) visit(k);
-    }
-  }
+  const { ids, rows: wanted, keys, mayBelong } = net.reach(seeds);
   const others = (pages || []).map(page => queryDocument(page.prefixes ? [PINNED, page.prefixes] : [PINNED],
-    page.events.filter(ev => !found.has(ev.eventID)).map(withoutValues).filter(Boolean))).filter(doc => eventsOf(doc).length);
-  return { ids: [...found], wanted, rows, keys: seen, others, notChecked: pages ? 0 : rows - wanted };
+    page.events.filter(ev => !ids.has(ev.eventID)).map(withoutValues).filter(Boolean))).filter(doc => eventsOf(doc).length);
+  return { ids: [...ids], wanted, rows, keys, mayBelong, others, notChecked: pages ? 0 : rows - wanted };
 }
 
 // No trace needs what a sensor measured. A reading of a room names no goods
 // either, but it can say that a door belongs to a hall: it keeps an empty report.
+const strange = ev => Object.keys(ev).some(k => !k.includes(':') && !NAMES.includes(k)); // a field that nobody knows may name goods
 function withoutValues({ sensorElementList, certificationInfo, ...ev }) {
-  if (ev.type !== 'ObjectEvent' || ev.epcList?.length || ev.quantityList?.length) return ev;
+  if (ev.type !== 'ObjectEvent' || ev.epcList?.length || ev.quantityList?.length || strange(ev)) return ev;
   return ev.readPoint && ev.bizLocation ? { ...ev, sensorElementList: [{ sensorReport: [{ type: 'Temperature' }] }] } : null;
 }
 
@@ -177,7 +199,7 @@ async function readForTrace(db, { root, around, window = {}, mostOthers = MAX_OT
   }
   const read = count(documents);
   const total = limited || links ? await db.count({}) : read;
-  return { documents, others, notChecked: links?.notChecked ?? 0, refused: [], limited, window, around, links, read, total: Math.max(total, read) };
+  return { root, documents, others, notChecked: links?.notChecked ?? 0, refused: { near: [], elsewhere: [] }, limited, window, around, links, read, total: Math.max(total, read) };
 }
 
 // The database can keep events that this version refuses, for example from an
@@ -188,21 +210,45 @@ function leaveOutRefused(documents) {
   const refused = new Map();
   for (const doc of documents) {
     for (const { path, reason } of documentErrors(doc, true)) {
-      const at = /^eventList\[(\d+)\]\.?(.*)$/.exec(path), eventID = at && eventsOf(doc)[at[1]].eventID;
-      if (at && !refused.has(eventID)) refused.set(eventID, { eventID, path: at[2], detail: reason });
+      const at = /^eventList\[(\d+)\]\.?(.*)$/.exec(path), event = at && eventsOf(doc)[at[1]];
+      if (at && !refused.has(event.eventID)) refused.set(event.eventID, { eventID: event.eventID, path: at[2], detail: reason, event, ext: prefixesOf(doc) });
     }
   }
   return { refused: [...refused.values()],
     documents: documents.map(doc => queryDocument(doc['@context'], eventsOf(doc).filter(ev => !refused.has(ev.eventID)))) };
 }
-const storedRefused = refused => ({ reason: 'STORED_EVENT_REFUSED', count: refused.length, examples: refused.slice(0, 5),
-  detail: 'the database holds events that this version does not accept. No conclusion was drawn from them' });
+const ALERT = 'the database holds events that this version does not accept. No conclusion was drawn from them';
+const ELSEWHERE = 'the database holds events that this version does not accept. Nothing in them names what this answer is about';
+const storedRefused = (refused, detail = ALERT) => ({ reason: 'STORED_EVENT_REFUSED', count: refused.length,
+  examples: refused.slice(0, 5).map(({ event, ext, ...shown }) => shown), detail });
+// The documents of a database have one object of prefixes, or none.
+const prefixesOf = doc => doc['@context'][1] || {};
+
+// Whether all names in a refused event can be compared with others. A field
+// that nobody knows, or a text that is no identifier, may stand for anything.
+function legible({ event, ext }) {
+  const ids = ev => [ev.parentID, ev.transformationID, ...['epc', 'child', 'input', 'output'].flatMap(role => things(ev, role).map(x => x.id)),
+    ...(ev.type === 'TransactionEvent' ? (ev.bizTransactionList || []).map(t => t.bizTransaction) : [])].filter(x => x !== undefined);
+  const readable = id => {
+    try { return !!uri(id) && !flaw(id)?.sure; }
+    catch (e) {
+      if (!(e instanceof ProfileError)) throw e;
+      return false;
+    }
+  };
+  if (!TYPES.includes(event.type) || strange(event)) return false;
+  const written = ids(event), full = ids(inFull(event, ext));
+  return (full.length > 0 || !!event.sensorElementList) && full.every(readable) && !written.some(id => Object.hasOwn(PREDECLARED, String(id).split(':')[0]));
+}
 
 /**
- * The history of everything that was read; load is history() or a fold.
+ * The history of everything that was read; load is history() or a fold. An
+ * event that is refused can be the replacement in a correction: the correction
+ * holds, and the replacement is known but not read.
  */
 function historyOf(read, load) {
-  const attempt = () => load([...read.documents, ...read.others]);
+  let refused;
+  const attempt = () => load([...read.documents, ...read.others], { refused });
   const keep = others => {
     read.notChecked += count(read.others) - count(others);
     read.others = others;
@@ -210,10 +256,22 @@ function historyOf(read, load) {
   try { return attempt(); }
   catch (e) {
     if (!(e instanceof ProfileError)) throw e;
-    const near = leaveOutRefused(read.documents.map(doc => queryDocument(doc['@context'], eventsOf(doc).map(withoutValues).filter(Boolean))));
-    read.refused = near.refused;
+    const before = read.documents.map(doc => queryDocument(doc['@context'], eventsOf(doc).map(withoutValues).filter(Boolean)));
+    const near = leaveOutRefused(before), far = leaveOutRefused(read.others);
+    // Without --around the whole plant was read, and here is the first question
+    // which of it belongs to the goods.
+    let connected = new Set(near.refused.map(x => x.eventID)), mayBelong = read.links?.mayBelong;
+    if (!read.links && connected.size) {
+      const net = network(), out = connected;
+      for (const doc of before) for (const ev of eventsOf(doc)) net.add(ev, prefixesOf(doc));
+      ({ ids: connected, mayBelong } = net.reach([read.root]));
+      read.notChecked += before.flatMap(eventsOf).filter(ev => out.has(ev.eventID) && !connected.has(ev.eventID)).length;
+    }
+    const all = [...near.refused, ...far.refused], asks = x => connected.has(x.eventID) || !legible(x) || mayBelong(x.event, x.ext);
+    read.refused = { near: all.filter(asks), elsewhere: all.filter(x => !asks(x)) };
+    refused = new Set(all.map(({ eventID, ext }) => expand(eventID, ext)));
     read.documents = near.documents;
-    keep(leaveOutRefused(read.others).documents);
+    keep(far.documents);
   }
   try { return attempt(); }
   catch (e) {
@@ -251,7 +309,8 @@ function limitedRead(result, { limited, window, around, links, read, total, refu
     result.alerts.push({ reason: 'WINDOW_LIMITED', geEventTime: window.ge ?? null, ltEventTime: window.lt ?? null, count: outside,
       detail: 'events outside the window were not read; production, packing or shipments there are missing from this answer' });
   }
-  if (refused.length) result.alerts.push(storedRefused(refused));
+  if (refused.near.length) result.alerts.push(storedRefused(refused.near));
+  if (refused.elsewhere.length) result.notices.push(storedRefused(refused.elsewhere, ELSEWHERE));
   result.reviewRequired = result.alerts.length > 0;
   return result;
 }
