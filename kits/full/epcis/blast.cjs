@@ -517,9 +517,9 @@ function review(r) {
   notice('LOT_MAY_INCLUDE_SERIAL', 'A serial that only shared a container with affected goods belongs to this lot, and the lot was used or packed by amount.', lotsOf(beside));
 
   // The other way round: nothing says to which lot a serial belongs, or what it
-  // was made or put together of, and an affected lot of its item is recorded by amount.
+  // was made or put together of, and there is an affected lot of its item.
   const amounts = new Map(), lotless = [];
-  for (const key of affected) if (describe(key).level === 'lot' && (key === root || J.seen.has(key))) push(amounts, describe(key).item, key);
+  for (const key of affected) if (describe(key).level === 'lot') push(amounts, describe(key).item, key);
   for (const id of amounts.size ? J.seen : []) {
     const { level, item } = describe(id);
     if (level !== 'instance' || !amounts.has(item) || affected.has(id) || excluded(id) || made.has(id) || parents.has(id) || J.lotOf.has(id)) continue;

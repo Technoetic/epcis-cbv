@@ -121,5 +121,12 @@ test('the recall scope names a serial that may be of an affected lot, and what w
   assert.deepEqual(said([made(), event(2, { type: 'AssociationEvent', action: 'ADD', bizStep: 'assembling', parentID: unit(1), childEPCs: [next] }), event(3, { epcList: [unit(1)] })]), []);
   assert.deepEqual([said([born({}, 1), made(2)]), said([born({}, 1), made(2), event(3, { epcList: [unit(1)] })])], [[], doubt()]);
   assert.deepEqual(said([made(), born({ epcList: [next] })]), []);
+  // Another lot is no serial. The lot asked about may be known from its serials only.
+  assert.deepEqual(said([made(), event(2, { quantityList: [amount(lot('L8'), 5)] })]), []);
+  assert.deepEqual(said([born({ epcList: [unit(2)], ilmd: { 'ext:lotNumber': 'L7' } }), event(3, { epcList: [unit(1)] })]), doubt());
+  // On one pallet with the lot it is on the list. Beside the pallet, and gone before the lot was packed, it does not matter.
+  const pallet = 'https://id.gs1.org/00/095200000000000011', pack = childEPCs => event(4, { type: 'AggregationEvent', action: 'ADD', bizStep: 'packing', parentID: pallet, childEPCs, childQuantityList: [amount(lot('L7'), 9)] });
+  assert.deepEqual([said([made(), born({}), pack([unit(1)])], pallet), said([made(), born({}), pack([])], pallet)], [[], []]);
+  assert.deepEqual(said([made(), born({}), pack([]), event(5, { epcList: [unit(1)] })], pallet), doubt());
   assert.deepEqual(said([made(), born({}), used], lot('L7'), { exclude: [ITEM + '/21/'] }), []);
 });
