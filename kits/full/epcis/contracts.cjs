@@ -980,21 +980,39 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
 
   const rawGroups = new Map(); // base key -> { type, component, deviceID, reports: [] }
+  // An absent device identifier is not a common device. Do not turn a
+  // collection of unidentifiable reports (or interval aggregates) into a
+  // point-sampled series just because their measurement type agrees.
+  const withheld = [];
+  let numericReports = 0;
   for (const ev of events) {
     for (let ei = 0; ei < (ev.sensorElementList || []).length; ei++) {
       const element = ev.sensorElementList[ei];
       const meta = element.sensorMetadata || {};
       for (let ri = 0; ri < (element.sensorReport || []).length; ri++) {
         const report = element.sensorReport[ri];
-        let value = null;
-        if (typeof report.value === 'number') value = report.value;
-        else if (typeof report.meanValue === 'number') value = report.meanValue;
-        if (value === null || !Number.isFinite(value)) continue;
+        const point = typeof report.value === 'number' && Number.isFinite(report.value);
+        const aggregate = typeof report.meanValue === 'number' && Number.isFinite(report.meanValue);
+        if (!point && !aggregate) continue;
+        numericReports++;
         const type = shortMeasurement(report.type);
         const component = report.component !== undefined ? shortComponent(report.component) : null;
         const uom = report.uom ?? null;
         const deviceID = report.deviceID || meta.deviceID || null;
-        const timeRaw = report.time || meta.time || meta.endTime || meta.startTime || ev.eventTime;
+        const reasons = [];
+        if (!deviceID) reasons.push('SENSOR_SOURCE_UNKNOWN');
+        if (!point && aggregate) reasons.push('SENSOR_AGGREGATE_NOT_POINT');
+        if (point && !report.time && !meta.time && (meta.startTime || meta.endTime)) {
+          reasons.push('SENSOR_POINT_TIME_UNRESOLVED');
+        }
+        if (reasons.length) {
+          withheld.push({ eventID: ev.eventID, sensorElementIndex: ei, sensorReportIndex: ri,
+            type, component, uom, deviceID, readPoint: ev.readPoint?.id ?? null,
+            bizLocation: ev.bizLocation?.id ?? null, reasons });
+          continue;
+        }
+        const value = report.value;
+        const timeRaw = report.time || meta.time || ev.eventTime;
         const baseKey = [type, component ?? '', deviceID ?? ''].join('\u0000');
         if (!rawGroups.has(baseKey)) rawGroups.set(baseKey, { type, component, deviceID, reports: [] });
         rawGroups.get(baseKey).reports.push({
@@ -1383,6 +1401,19 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
 
   const anyScored = seriesOut.some(s => s.scored);
+  const sourceAudit = withheld.length ? {
+    schema: 'epcis/sensor-source-audit/1.0',
+    reviewRequired: true,
+    numericReports,
+    eligiblePointReports: numericReports - withheld.length,
+    withheldReports: withheld.length,
+    reasons: Object.fromEntries([...new Set(withheld.flatMap(row => row.reasons))].sort()
+      .map(reason => [reason, withheld.filter(row => row.reasons.includes(reason)).length])),
+    examples: withheld.sort((a, b) => compareText(a.eventID, b.eventID) ||
+      a.sensorElementIndex - b.sensorElementIndex || a.sensorReportIndex - b.sensorReportIndex).slice(0, 64),
+    omittedExamples: Math.max(0, withheld.length - 64),
+    caveat: 'Device IDs are declared identities, not verified identities. Location is not a substitute. Withheld reports are not scored or evidence of normality.',
+  } : null;
   const focusPrefixMonotonic = method === 'focus-online'
     ? (seriesOut.length > 0 && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0)
     : undefined;
@@ -1402,6 +1433,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     ...(method === 'focus-online' ? { prefixMonotonic: focusPrefixMonotonic } : {}),
     series: seriesOut,
     anomalies,
+    ...(sourceAudit ? { sourceAudit, reviewRequired: true } : {}),
     ...(classification ? { classification } : {}),
     ...(scoreAxesSummary ? { scoreAxes: scoreAxesSummary } : {}),
     disclosure: queryWindowDisclosure({
@@ -1415,7 +1447,10 @@ function sensorTraceAnomaly(documents, options = {}) {
         : { windowSize, step, k, minPoints },
       truncated: false,
       appliedBy: 'cli',
-      warnings: h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : [],
+      warnings: [
+        ...(h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : []),
+        ...(sourceAudit ? Object.entries(sourceAudit.reasons).map(([code, count]) => ({ code, count })) : []),
+      ],
     }),
   };
   if (envelopeWanted(options)) {
@@ -1423,7 +1458,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     return {
       schema: 'epcis/sensor-trace-anomaly/2.0-source-advisory',
       source: { count: events.length, eventRefs: eventRefs(events) },
-      advisory: { kind: 'statistical-signal', reviewRequired: base.anomalies.length > 0 || base.insufficient, ...rest },
+      advisory: { kind: 'statistical-signal', reviewRequired: base.anomalies.length > 0 || base.insufficient || !!sourceAudit, ...rest },
       summary: { events: events.length, series: base.series.length,
         anomalies: base.anomalies.length, digest: digestOf(base) },
       disclosure,

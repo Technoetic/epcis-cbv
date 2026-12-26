@@ -327,6 +327,24 @@ function numberOpt(opts, key) {
 function runContracts(args) {
   check(args.length > 0, 'contracts', names('contracts'), 'InvalidInput');
   const name = args[0], rest = args.slice(1);
+  if (name === 'expectedEventCoverage') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const manifest = readJSON(opts.manifest);
+    // Preserve document slots: a missing or refused input is not an empty
+    // export and must not shift subsequent source attribution.
+    const docs = readFiles(reps.file || [], 0, 16, file => {
+      try { return readJSON(file); }
+      catch (error) {
+        if (error instanceof ProfileError || ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(error.code)) return null;
+        throw error;
+      }
+    }).map(x => x.doc);
+    const report = require('./coverage.cjs').expectedEventCoverage(manifest, docs);
+    output(report);
+    if (report.findings.length) process.exitCode = 2;
+    else if (report.incompleteReasons.length) process.exitCode = 3;
+    return;
+  }
   if (name === 'conformanceSuite') {
     parseArgs(rest, accepted('contracts', name));
     const result = runConformance();
@@ -688,6 +706,16 @@ function runContracts(args) {
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
     output(result);
+    const advisory = result.advisory || result;
+    const reasons = [
+      ...Object.keys(advisory.sourceAudit?.reasons || {}),
+      ...(advisory.insufficient ? ['INSUFFICIENT_POINTS'] : []),
+      ...new Set(advisory.anomalies.map(a => a.reason)),
+    ];
+    if (reasons.length) {
+      console.error('epcis: sensor review required — ' + reasons.join(', '));
+      if (opts['fail-on-review']) process.exitCode = 2;
+    }
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

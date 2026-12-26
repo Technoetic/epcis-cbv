@@ -2,3 +2,5 @@
 psycopg[binary]==3.3.10
 hypothesis==6.176.0
 jsonschema[format-nongpl]==4.26.0
+rdflib==7.1.4
+pyshacl==0.30.1

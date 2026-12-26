@@ -54,7 +54,7 @@ Optional contracts, all `epcis contracts <name>`:
 - Direct scan or inference: `statusBasis --file … --root …`.
 - Stored judgment: `judgmentProfile`, later `judgmentStaleness` with the same files. `stale` means the inputs, the rules or the calculation changed, not that the judgment was wrong. `differs` means the recorded numbers are not what the documents give: do not use them, judge again. The numbers were calculated again only if `checks.contents` is `match`. Read `alerts` in the judgment too: `current` does not mean complete. [Guide](../../docs/cbv.md#weighted-lineage)
 - Elapsed time between recorded events: `lineageLeadTime`. [Guide](../../docs/epcis.md#v080)
-- Sensor deviations: `sensorTraceAnomaly`, and `--method focus-online` for a series that is still growing. `insufficient: true` is not "normal". Read `gapAudit` and `segments` first. [Limits](../../docs/sensor-benchmark.md)
+- Sensor deviations: `sensorTraceAnomaly`, and `--method focus-online` for a series that is still growing. `insufficient: true` is not "normal". Read `sourceAudit`, `gapAudit` and `segments` first; withheld reports are not scored. [Limits](../../docs/sensor-benchmark.md)
 - Common materials and equipment: `lotCooccurrence`. Always needs review.
 
 Signatures and masking ([guide](../../docs/signing.md)): `epcis dte wrap … --sign-key`, `epcis dte verify … --verify-key --key-owner --require-authenticated`, `epcis dte mask … --secret-file`. State `signature`, `validity`, `signer` and `authenticated` separately. Never ask for, print or copy a private key or a masking secret. Never call a signed file unsigned because no key was given: it was not checked.
@@ -70,3 +70,6 @@ For a capture use `rollback` by default, and record the final job response after
 ## Report
 
 Separate direct scans, inferred membership, unknown quantities, persistent quality flags and open gaps, with the event IDs behind them. Lots shipped by quantity are not in the serial count. Never allocate material mass to one serial of a multi-output transformation. Quote each alert that is still open.
+
+- Optional declared raw-record coverage: `contracts expectedEventCoverage --manifest coverage.json --file capture.json`; read both `findings` and `incompleteReasons` even on exit 2. [Guide](../../docs/expected-event-coverage.md). Do not infer plant or scope completeness.
+- Offline reference-only [SHACL diagnostic](../../docs/shacl-diagnostic.md) is not a GS1 conformance result; distinguish shape errors, zero targets and violations.
