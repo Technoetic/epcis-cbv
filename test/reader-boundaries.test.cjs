@@ -464,6 +464,24 @@ test('the CBV check counts every finding and every term, and shows the first 200
   assert.deepEqual(shown(warned[0], ...many.slice(1)), [200, 1, 200, 1, many.slice(1).map((_, i) => 'e' + i).join('')]);
 });
 
+test('the CBV check repeats no identifier, and a prefix of the document hides no wrong one', () => {
+  const ID = 'https://example.com/e/1', list = (...events) => having({ epcisBody: { eventList: events.map(event) } });
+  const wrong = declarationTime => ({ eventID: ID, errorDeclaration: { declarationTime, reason: 'incorrect_data' } });
+  for (const [path, ...docs] of [
+    ['eventID', list({ eventID: ID }, { eventID: ID + '0' }), list({ eventID: ID, epcList: [CHILD] })],
+    ['eventID', list({ eventID: ID }, { eventID: ID + '0' }), list({ eventID: ID + '0', epcList: [CHILD] })],
+    ['errorDeclaration', list(wrong('2026-12-17T13:00:00+09:00'), wrong('2026-12-18T13:00:00+09:00'), { eventID: ID + '0' })],
+  ]) {
+    const r = review(docs, 'compatible'), last = r.findings.at(-1);
+    assert.deepEqual([r.valid, last.code, last.path], [false, 'Conflict', path]);
+    // Where a message has the ID, the report has the place of the event.
+    assert.doesNotMatch(JSON.stringify(r.findings), /example\.com|\]\d/);
+  }
+  for (const mode of ['compliant', 'compatible']) {
+    assert.equal(review([own({ epcList: ['shop:414/9520123456788'] }, [CONTEXT, { shop: 'https://id.gs1.org/' }])], mode).valid, false, mode);
+  }
+});
+
 test('a private term has to be settled before it is sent, and is a warning when it was received or measured', () => {
   const found = (more, mode) => review([own(more)], mode).findings.map(f => f.code + ' ' + f.severity);
   const step = { bizStep: 'https://example.com/steps/handover' }, mood = { sensorElementList: [{ sensorReport: [{ type: NS + 'Mood', stringValue: 'calm' }] }] };

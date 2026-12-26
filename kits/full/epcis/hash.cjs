@@ -63,7 +63,7 @@ function decimal(text, path) {
 
 function numeral(value, path) {
   settle(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER && !Object.is(value, -0), path,
-    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'a number this large has no agreed spelling. In a field of your own write it as text in quotes. For a sensor value give this event a UUID as its eventID');
+    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'a number this large has no agreed spelling. Write it as text in quotes in a field of your own. For a sensor value give this event a UUID as its eventID');
   // JavaScript switches to an exponent below 0.000001.
   const m = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(String(value));
   return m ? m[1] + '0.' + '0'.repeat(m[4] - 1) + m[2] + (m[3] || '') : String(value);

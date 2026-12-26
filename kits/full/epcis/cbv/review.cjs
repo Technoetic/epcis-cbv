@@ -1,6 +1,6 @@
 'use strict';
 
-const { check, ProfileError } = require('../profile.cjs');
+const { check, expand, ProfileError } = require('../profile.cjs');
 const { envelope, validateEvent } = require('../validate.cjs');
 const { history } = require('../history.cjs');
 const { lookup } = require('./catalog.cjs');
@@ -44,9 +44,10 @@ function identityRole(id) {
 // Fields of a sensor element that hold an identifier or an address. The rules
 // below check a microorganism and a substance.
 const LINKS = ['deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules', 'uriValue', 'coordinateReferenceSystem'];
-function roles(event, at, issue, strict) {
+function roles(event, ext, at, issue, strict) {
+  const full = value => expand(value, ext);
   function readable(value, path) {
-    const wrong = !/^urn:epc:(?:tag|raw):/i.test(value) && flaw(value);
+    const wrong = !/^urn:epc:(?:tag|raw):/i.test(full(value)) && flaw(full(value));
     if (!wrong) return true;
     if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.', !!wrong.reserved && !strict);
     else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
@@ -54,9 +55,9 @@ function roles(event, at, issue, strict) {
   }
   function expect(value, expected, path) {
     if (!readable(value, path)) return;
-    const actual = identityRole(value);
+    const actual = identityRole(full(value));
     if (actual && actual !== expected) {
-      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(value)) {
+      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(full(value))) {
         issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
       } else {
         issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
@@ -71,7 +72,7 @@ function roles(event, at, issue, strict) {
   }
   if (event.parentID) {
     // An AssociationEvent may explicitly associate a child with a location.
-    if (!(event.type === 'AssociationEvent' && identityRole(event.parentID) === 'place')) {
+    if (!(event.type === 'AssociationEvent' && identityRole(full(event.parentID)) === 'place')) {
       expect(event.parentID, 'object', at('parentID'));
     }
   }
@@ -239,7 +240,7 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
   } else if (!UUID.test(event.eventID) && !HASH.test(event.eventID)) {
     issue('EventIDShape', at('eventID'), 'Use a UUID v1 or v4 URN or a CBV 2.0 Event Hash ID.', !strict);
   }
-  roles(event, at, issue, strict);
+  roles(event, ext, at, issue, strict);
   physicalMeaning(event, at, issue, strict, unitChecks);
 }
 
@@ -254,7 +255,7 @@ function enforce(event, ext, path, mode) {
 function review(documents, mode = 'compliant') {
   modeName(mode);
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one document');
-  const findings = [], usage = new Map();
+  const findings = [], usage = new Map(), places = new Map();
   const unitChecks = { version: unitVersion, checked: 0, matched: 0, conflicts: 0, unverified: 0 };
   let events = 0, errors = 0, warnings = 0;
   function report(code, path, message, warning = false) {
@@ -282,7 +283,11 @@ function review(documents, mode = 'compliant') {
     }
     if (!data.events.length) report('NoEvents', root + 'eventList', 'There is no event here, so nothing was checked.', true);
     events += data.events.length;
-    data.events.forEach((event, j) => inspect(event, data.ext, root + 'eventList[' + j + ']', mode, report, count, unitChecks));
+    data.events.forEach((event, j) => {
+      const place = root + 'eventList[' + j + ']';
+      places.set(String(event?.eventID), place);
+      inspect(event, data.ext, place, mode, report, count, unitChecks);
+    });
   });
   let historySummary = null;
   if (!errors) {
@@ -294,7 +299,9 @@ function review(documents, mode = 'compliant') {
       if (h.unresolved.length) report('UnresolvedCorrection', 'correctiveEventIDs', 'Load missing replacements before tracing.', true);
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
-      report(e.code, e.path, e.reason);
+      // A conflict may name its event. A report says where that one is.
+      const longest = [...places].sort((a, b) => b[0].length - a[0].length);
+      report(e.code, e.path, longest.reduce((reason, [id, place]) => reason.replaceAll(id, () => place), e.reason));
     }
   }
   return { profile: 'epcis/cbv/2.0/' + mode, scope: 'local checks only', valid: !errors,

@@ -62,6 +62,8 @@ test('validate, the CBV check, the hash, the query and the trace agree about the
     assert.deepEqual([alerts(e), codes(e), codes(e, 'compatible')], [[], [], []], type);
     // The hash completes a short name and keeps an address as it is written.
     assert.equal(eventHash(e).eventID === measure, !type.startsWith('https://gs1.org/'), type);
+    // Another spelling for the same event must not cost it its ID.
+    for (const to of ['compact', 'web']) assert.equal(eventHash(normalize(document(e), to).epcisBody.eventList[0]).eventID, eventHash(e).eventID, type + ' ' + to);
     assert.deepEqual(codes(measured(type, { uom: 'KGM' })), ['UnitMismatch'], type);
   }
 });
