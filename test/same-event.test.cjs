@@ -13,7 +13,7 @@ const path = require('node:path');
 const kit = name => require(path.join(__dirname, '..', 'kits', 'full', 'epcis', name));
 const { history } = kit('history.cjs'), { foldState } = kit('fold.cjs'), { trace, lineageLeadTime } = kit('trace.cjs');
 const { statusBasis } = kit('basis.cjs'), { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge } = kit('lineage.cjs');
-const { identifierRetirementChain } = kit('contracts.cjs'), { queryDocument } = kit('query.cjs'), { eventHash } = kit('hash.cjs');
+const { identifierRetirementChain } = kit('contracts.cjs'), { queryDocument } = kit('query.cjs'), { eventHash } = kit('hash.cjs'), { queryInFull } = kit('eventid.cjs');
 
 const CONTEXT = 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', NS = 'https://example.com/vocab/', EXT = { ext: NS };
 const LOT = 'https://id.gs1.org/01/09521000000001/10/L1', PART = 'https://id.gs1.org/01/09521000000025/10/F1';
@@ -126,6 +126,7 @@ test('the spelling of own names does not matter either, also in an event that ca
     const without = ({ eventID, ...e }) => e;
     assert.deepEqual(read(doc([without(a)], EXT), doc([without(b)], own)), ONCE, name);
     assert.deepEqual(read(doc([without(a)], EXT), doc([without(c)], own)), [[], []], name);
+    assert.deepEqual(read(doc([a], EXT), doc([{ ...a, 'rdfs:comment': 'seen twice' }], EXT)), SPELLED, name);
   }
   const term = more => ({ ...seen, bizStep: more });
   assert.deepEqual(read(doc([term('ext:handover')], EXT), doc([term(NS + 'handover')])), SPELLED);
@@ -145,6 +146,17 @@ test('a declaration is the same when its time, its reason and its replacements a
     const [code, where, reason] = conflict(...JSON.parse(JSON.stringify(both(more))));
     assert.deepEqual([code, where, /^cannot replace a declaration\. Two of them for urn:uuid:0{8}-/.test(reason)], ['Conflict', 'errorDeclaration', true], JSON.stringify(more));
   }
+});
+
+test('copies of one event are known since the first of them was recorded', () => {
+  const [early, late, cutoff] = ['01', '03', '02'].map(day => `2026-12-${day}T12:00:00Z`);
+  const effective = events => foldState(events.map(e => doc([e])), { recordTime: cutoff }).effective.length;
+  const copy = recordTime => ({ ...seen, ...(recordTime && { recordTime }) });
+  for (const [times, known] of [[[early, late], 1], [[late, early], 1], [[late, late], 0], [[undefined, early], 1], [[early, undefined], 1], [[undefined, late], 0], [[undefined, undefined], 0]]) {
+    assert.equal(effective(times.map(copy)), known, times.join(' '));
+  }
+  const wrong = recordTime => ({ ...copy(recordTime), errorDeclaration: { declarationTime: early, reason: 'did_not_occur' } });
+  for (const [times, left] of [[[early, late], 0], [[late, early], 0], [[late, late], 1]]) assert.equal(effective([copy(early), ...times.map(wrong)]), left, times.join(' '));
 });
 
 // The same plant with short names, with full ones, and in two documents with another prefix each.
@@ -196,6 +208,13 @@ test('an event goes out as its author wrote it', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a query that is none reaches the check of the query as it is', () => {
+  const { context } = history(SPELLINGS.short), query = { MATCH_epc: ['ext:pump'], EQ_bizStep: ['ext:pump'], GE_eventTime: 'ext:pump' };
+  for (const none of [null, ['ext:pump'], 'ext:pump', 1]) assert.equal(queryInFull(none, { context }), none);
+  assert.deepEqual(queryInFull(query, { context }), { ...query, MATCH_epc: [NS + 'pump'] });
+  assert.equal(queryInFull(query, history(SPELLINGS.full.map(d => ({ ...d, '@context': [CONTEXT] })))), query);
 });
 
 test('an eventID with a prefix is followed through its corrections', () => {

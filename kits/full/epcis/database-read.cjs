@@ -124,10 +124,10 @@ async function linked(db, window, seeds, most) {
     const [at, declaration, last] = page.answer.rows.at(-1);
     after = [at, last.eventID, declaration];
   }
-  const { ids, rows: wanted, keys, mayBelong } = net.reach(seeds);
+  const { ids, rows: wanted, keys } = net.reach(seeds);
   const others = (pages || []).map(page => queryDocument(page.prefixes ? [PINNED, page.prefixes] : [PINNED],
     page.events.filter(ev => !ids.has(ev.eventID)).map(withoutValues).filter(Boolean))).filter(doc => eventsOf(doc).length);
-  return { ids: [...ids], wanted, rows, keys, mayBelong, others, notChecked: pages ? 0 : rows - wanted };
+  return { ids: [...ids], wanted, rows, keys, net, others, notChecked: pages ? 0 : rows - wanted };
 }
 
 // No trace needs what a sensor measured. A reading of a room names no goods
@@ -258,15 +258,12 @@ function historyOf(read, load) {
     if (!(e instanceof ProfileError)) throw e;
     const before = read.documents.map(doc => queryDocument(doc['@context'], eventsOf(doc).map(withoutValues).filter(Boolean)));
     const near = leaveOutRefused(before), far = leaveOutRefused(read.others);
-    // Without --around the whole plant was read, and here is the first question
-    // which of it belongs to the goods.
-    let connected = new Set(near.refused.map(x => x.eventID)), mayBelong = read.links?.mayBelong;
-    if (!read.links && connected.size) {
-      const net = network(), out = connected;
-      for (const doc of before) for (const ev of eventsOf(doc)) net.add(ev, prefixesOf(doc));
-      ({ ids: connected, mayBelong } = net.reach([read.root]));
-      read.notChecked += before.flatMap(eventsOf).filter(ev => out.has(ev.eventID) && !connected.has(ev.eventID)).length;
-    }
+    // The answer is about the root. What was read may be more: the whole plant,
+    // or what hangs together with another identifier of --around.
+    const net = read.links?.net || network(), out = new Set(near.refused.map(x => x.eventID));
+    if (!read.links) for (const doc of before) for (const ev of eventsOf(doc)) net.add(ev, prefixesOf(doc));
+    const { ids: connected, mayBelong } = net.reach([read.root]);
+    read.notChecked += before.flatMap(eventsOf).filter(ev => out.has(ev.eventID) && !connected.has(ev.eventID)).length;
     const all = [...near.refused, ...far.refused], asks = x => connected.has(x.eventID) || !legible(x) || mayBelong(x.event, x.ext);
     read.refused = { near: all.filter(asks), elsewhere: all.filter(x => !asks(x)) };
     refused = new Set(all.map(({ eventID, ext }) => expand(eventID, ext)));

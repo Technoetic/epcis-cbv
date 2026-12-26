@@ -44,7 +44,8 @@ const wrong = (epcList, by) => { const e = event(10, { epcList }); return [e, { 
 const born = ilmd => event(20, { action: 'ADD', bizStep: 'commissioning', epcList: [PIECE], ilmd });
 
 const window = { ge: '2026-12-01T00:00:00Z', lt: '2026-12-01T01:00:00Z' };
-const WAYS = { whole: {}, around: { around: LOT }, window: { window }, 'window around': { around: LOT, window },
+// The answer is about the root, also when --around names something else that the refused event names.
+const WAYS = { whole: {}, around: { around: LOT }, 'around something else': { around: other(1) }, window: { window }, 'window around': { around: LOT, window },
   fold: { load: (documents, more) => foldState(documents, { eventTime: '2026-12-31T00:00:00Z', ...more }) } };
 async function everyWay(events, kind, count = 1) {
   for (const [way, options] of Object.entries(WAYS)) {
@@ -68,6 +69,9 @@ test('a refused event asks for a look only when it names something of the answer
   await everyWay(six, 'notice', 6);
   const { examples } = (await ask([...GOODS, ...six])).notices.find(x => x.reason === REFUSED);
   assert.deepEqual([examples.length, Object.keys(examples[0])], [5, ['eventID', 'path', 'detail']]);
+  // An event that is refused for two reasons is one, with the first of them.
+  const twice = (await ask([...GOODS, refused({ epcList: [other(1)], disposition: 'lost' })])).notices.find(x => x.reason === REFUSED);
+  assert.deepEqual([twice.count, twice.examples.map(x => x.path)], [1, ['bizStep']]);
 });
 
 test('a refused event that cannot be compared may be about anything', async () => {
@@ -76,6 +80,10 @@ test('a refused event that cannot be compared may be about anything', async () =
   // A record of a step without any goods, own fields and own addresses are no riddle.
   await everyWay([refused({})], 'nothing');
   await everyWay([refused({ epcList: [RUN + 'x'], 'https://example.com/note': 1 })], 'notice');
+  // An order number links goods in a TransactionEvent only.
+  const order = { epcList: [other(1)], bizTransactionList: [{ type: 'po', bizTransaction: 'A 1' }] };
+  await everyWay([refused({ type: 'TransactionEvent', ...order })], 'alert');
+  await everyWay([refused(order)], 'notice');
 });
 
 test('a unit whose lot stands in a field that is refused may belong to the lot', async () => {
