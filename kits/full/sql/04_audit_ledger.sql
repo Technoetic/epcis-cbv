@@ -108,6 +108,8 @@ BEGIN
     v_entity_id := CASE v_stream_key
         WHEN 'mes.shipment_units' THEN concat_ws('/', v_row->>'shipment_id', v_row->>'unit_id')
         WHEN 'mes.shipment_lots'  THEN concat_ws('/', v_row->>'shipment_id', v_row->>'lot_id', v_row->>'handling_unit_no')
+        WHEN 'trace.epcis_events'    THEN v_row->>'event_id'
+        WHEN 'trace.epcis_materials' THEN concat_ws('/', v_row->>'node_id', v_row->>'side', v_row->>'epc')
         ELSE COALESCE(v_row->>'edge_id', v_row->>'hold_id', v_row->>'meas_id', v_row->>'exec_id',
                       v_row->>'unit_id', v_row->>'lot_id', v_row->>'shipment_id', 'UNKNOWN') END;
 
@@ -157,11 +159,14 @@ REVOKE EXECUTE ON FUNCTION audit.block_audit_mutation() FROM PUBLIC;
 -- ------------------------------------------------------------------------------
 -- What is recorded (the full list is in docs/upgrade-0.2.md)
 --   every insert, update and delete: holds, shipments, shipped units, shipped lots
---   every update and delete:         genealogy links, executions, measurements
+--   every update and delete:         genealogy links, executions, measurements,
+--                                    EPCIS events and their materials. The update
+--                                    that an error declaration makes takes a whole
+--                                    transformation out of every trace.
 --   updates of a fact and deletes:   lots and units, except for running counters
--- Not recorded: the first insert of lots, units, links, executions and
--- measurements (the row itself says when it was made), master data, and TRUNCATE,
--- which only the table owner may run.
+-- Not recorded: the first insert of lots, units, links, executions, measurements
+-- and EPCIS events (the row itself says when it was made), master data, and
+-- TRUNCATE, which only the table owner may run.
 -- ------------------------------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_audit_quality_holds ON trace.quality_holds;
 CREATE TRIGGER trg_audit_quality_holds
@@ -198,6 +203,17 @@ DROP TRIGGER IF EXISTS trg_audit_measurements ON trace.test_measurements;
 CREATE TRIGGER trg_audit_measurements
     AFTER UPDATE OR DELETE ON trace.test_measurements
     FOR EACH ROW EXECUTE FUNCTION audit.capture_tamper_evident_change('trace.test_measurements');
+
+-- Who declared an event wrong, when and why (app.user_id, app.change_reason).
+DROP TRIGGER IF EXISTS trg_audit_epcis_events ON trace.epcis_events;
+CREATE TRIGGER trg_audit_epcis_events
+    AFTER UPDATE OR DELETE ON trace.epcis_events
+    FOR EACH ROW EXECUTE FUNCTION audit.capture_tamper_evident_change();
+
+DROP TRIGGER IF EXISTS trg_audit_epcis_materials ON trace.epcis_materials;
+CREATE TRIGGER trg_audit_epcis_materials
+    AFTER UPDATE OR DELETE ON trace.epcis_materials
+    FOR EACH ROW EXECUTE FUNCTION audit.capture_tamper_evident_change();
 
 -- Everything about a lot except its stock: supplier number, parent lot, amount
 -- received, dates and quality status. The comparison excludes columns instead of
