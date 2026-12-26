@@ -1,6 +1,6 @@
 {
   "schema": "epcis/cbv-unit-conversions/1.0",
-  "version": "2026-12-25",
+  "version": "2026-12-26",
   "attribution": {
     "creator": "QUDT.org (https://qudt.org) and UN/CEFACT Recommendation 20",
     "sources": [
@@ -8,7 +8,7 @@
       "https://github.com/mgh128/UnitUnity/blob/63d7988bc6bb5ad6734680f5bda560865769929b/rec20.jsonld"
     ],
     "license": "https://creativecommons.org/licenses/by/4.0/",
-    "changes": "Exact QUDT conversionMultiplier and conversionOffset values for the 112 reviewed CBV unit codes, plus UN/CEFACT Rec 20 deprecated (D) and marked-for-deletion (X) status lists."
+    "changes": "Exact QUDT conversionMultiplier and conversionOffset values for the 125 reviewed CBV unit codes, plus UN/CEFACT Rec 20 deprecated (D) and marked-for-deletion (X) status lists."
   },
   "formula": "si = (value + offset) * multiplier; target = si / targetMultiplier - targetOffset",
   "units": {
@@ -220,6 +220,18 @@
         "AbsorbedDoseRate"
       ]
     },
+    "A97": {
+      "dimension": "A0E0L-1I0M1H0T-2D0",
+      "multiplier": "100.0",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "HectoPA"
+      ],
+      "measurements": [
+        "Pressure"
+      ]
+    },
     "A99": {
       "dimension": "A0E0L0I0M0H0T0D1",
       "multiplier": "1.0",
@@ -266,6 +278,18 @@
       ],
       "measurements": [
         "ElectricCurrent"
+      ]
+    },
+    "ATM": {
+      "dimension": "A0E0L-1I0M1H0T-2D0",
+      "multiplier": "101325.0",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "ATM"
+      ],
+      "measurements": [
+        "Pressure"
       ]
     },
     "B15": {
@@ -558,6 +582,18 @@
         "Area"
       ]
     },
+    "CMQ": {
+      "dimension": "A0E0L3I0M0H0T0D0",
+      "multiplier": "0.000001",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "CentiM3"
+      ],
+      "measurements": [
+        "Volume"
+      ]
+    },
     "CMT": {
       "dimension": "A0E0L1I0M0H0T0D0",
       "multiplier": "0.01",
@@ -715,6 +751,18 @@
         "Angle"
       ]
     },
+    "DMQ": {
+      "dimension": "A0E0L3I0M0H0T0D0",
+      "multiplier": "0.001",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "DeciM3"
+      ],
+      "measurements": [
+        "Volume"
+      ]
+    },
     "E93": {
       "dimension": "A0E0L0I0M1H0T-1D0",
       "multiplier": "0.0002777777777777777777777777777777778",
@@ -751,6 +799,19 @@
         "Capacitance"
       ]
     },
+    "FOT": {
+      "dimension": "A0E0L1I0M0H0T0D0",
+      "multiplier": "0.3048",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "FT"
+      ],
+      "measurements": [
+        "Altitude",
+        "Length"
+      ]
+    },
     "GL": {
       "dimension": "A0E0L-3I0M1H0T0D0",
       "multiplier": "1.0",
@@ -762,6 +823,18 @@
       "measurements": [
         "Density",
         "MassConcentration"
+      ]
+    },
+    "GLL": {
+      "dimension": "A0E0L3I0M0H0T0D0",
+      "multiplier": "0.003785411784",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "GAL_US"
+      ],
+      "measurements": [
+        "Volume"
       ]
     },
     "GRM": {
@@ -801,6 +874,18 @@
         "VolumeFraction"
       ]
     },
+    "HLT": {
+      "dimension": "A0E0L3I0M0H0T0D0",
+      "multiplier": "0.1",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "HectoL"
+      ],
+      "measurements": [
+        "Volume"
+      ]
+    },
     "HTZ": {
       "dimension": "A0E0L0I0M0H0T-1D0",
       "multiplier": "1.0",
@@ -823,6 +908,19 @@
       ],
       "measurements": [
         "Time"
+      ]
+    },
+    "INH": {
+      "dimension": "A0E0L1I0M0H0T0D0",
+      "multiplier": "0.0254",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "IN"
+      ],
+      "measurements": [
+        "Altitude",
+        "Length"
       ]
     },
     "JOU": {
@@ -997,6 +1095,19 @@
         "Mass"
       ]
     },
+    "LTN": {
+      "dimension": "A0E0L0I0M1H0T0D0",
+      "multiplier": "1016.0469088",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "TON_LONG",
+        "TON_UK"
+      ],
+      "measurements": [
+        "Mass"
+      ]
+    },
     "LTR": {
       "dimension": "A0E0L3I0M0H0T0D0",
       "multiplier": "0.001",
@@ -1031,6 +1142,30 @@
       ],
       "measurements": [
         "Illuminance"
+      ]
+    },
+    "MBR": {
+      "dimension": "A0E0L-1I0M1H0T-2D0",
+      "multiplier": "100.0",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "MilliBAR"
+      ],
+      "measurements": [
+        "Pressure"
+      ]
+    },
+    "MC": {
+      "dimension": "A0E0L0I0M1H0T0D0",
+      "multiplier": "0.000000001",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "MicroGM"
+      ],
+      "measurements": [
+        "Mass"
       ]
     },
     "MGM": {
@@ -1227,6 +1362,19 @@
         "Resistance"
       ]
     },
+    "ONZ": {
+      "dimension": "A0E0L0I0M1H0T0D0",
+      "multiplier": "0.028349523125",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "OZ",
+        "OZ_M"
+      ],
+      "measurements": [
+        "Mass"
+      ]
+    },
     "P1": {
       "dimension": "A0E0L0I0M0H0T0D1",
       "multiplier": "0.01",
@@ -1311,6 +1459,20 @@
       ],
       "measurements": [
         "Conductance"
+      ]
+    },
+    "STN": {
+      "dimension": "A0E0L0I0M1H0T0D0",
+      "multiplier": "907.18474",
+      "offset": "0",
+      "affine": false,
+      "qudtUnits": [
+        "TON",
+        "TON_SHORT",
+        "TON_US"
+      ],
+      "measurements": [
+        "Mass"
       ]
     },
     "TNE": {

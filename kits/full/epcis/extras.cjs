@@ -420,7 +420,7 @@ function runContracts(args) {
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
       if (['DEPRECATED_UNIT', 'UNKNOWN_UNIT', 'INCOMPATIBLE_DIMENSION',
-        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED'].includes(e.code)) {
+        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED', 'BELOW_ABSOLUTE_ZERO'].includes(e.code)) {
         output({ ok: false, code: e.code, reason: e.reason || e.message });
         process.exitCode = 2;
         return;
