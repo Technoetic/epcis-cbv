@@ -189,7 +189,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `ROOT_NOT_OBSERVED` | 찾는 번호가 문서에 없습니다. | 번호의 철자, 빠진 파일 |
 | `NO_TRANSFORMATION_PATH` | 찾는 물건이 들어간 공정 기록이 없습니다. | 빠진 공정의 파일 |
 | `PROCESS_WITHOUT_OUTPUT` | 투입 기록은 있는데 산출 기록이 없습니다. | 그 공정의 산출 기록 |
-| `UNKNOWN_RECORD_TIME`, `NOT_YET_RECORDED` | `--as-of`를 썼는데 기록의 저장 시각을 모르거나, 그 시각에는 아직 저장되지 않았습니다. | 저장소의 수신 시각, 기준 시각 |
+| `UNKNOWN_RECORD_TIME`, `NOT_YET_RECORDED` | `--as-of-record-time`을 썼는데 기록의 저장 시각을 모르거나, 그 시각에는 아직 저장되지 않았습니다. | 저장소의 수신 시각, 기준 시각 |
 | `DECLARATION_AFTER_AS_OF` | 오류 선언이 기준 시각보다 늦습니다. | 기준 시각 |
 | `UNRESOLVED_CORRECTION`, `ORIGINAL_NOT_IN_INPUT` | 정정한 새 기록이나 원래 기록이 파일에 없습니다. | 빠진 파일 |
 | `CORRECTIVE_NOT_VISIBLE_AT_AS_OF`, `ORIGINAL_NOT_VISIBLE_AT_AS_OF` | 파일에는 있지만 기준 시각에는 아직 볼 수 없던 기록입니다. | 기준 시각 |
