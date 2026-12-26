@@ -356,7 +356,7 @@ node scripts/epcis.cjs query --file kits/full/examples/epcis/r7.json --where kit
 - `lotCooccurrence`: 같은 변환(`transformationID`)·집계 묶음 안의 원료·설비·공급사 동시 출현을 `pairs`로, 희귀 조합·혼입 의심(`MIXED_SUPPLIER`)·미매핑 자원(`UNMAPPED_RESOURCE`)을 `anomalies`로 반환합니다. `reviewRequired`는 항상 `true`이고 동시 출현은 인과·오염 증명이 아닙니다.
 - `identifierRetirementChain`: 구형 EPC URN→Digital Link, CBV 1.2.2 용어→CBV 2.0 웹 URI, `ErrorDeclaration` 정정 사건 ID→대체 사건 체인을 `steps`로 반환합니다. `transforming`처럼 CBV 2.0에서 제거된 용어, 잘못된 어휘군, 미지원 스킴은 `fail-closed`/`unmapped`이며 자동 적용하지 않습니다.
 - `queryWindowDisclosure`: `query --disclosure`와 `trace --disclosure`가 기존 응답 구조를 유지한 채 최상위 `disclosure` 객체를 추가합니다. 적용 필터, 정렬, 시간 창, `eventCountLimit` 절단·생략 수, 경고(`LIMIT_APPLIED` 등)를 기록합니다. 플래그를 생략하면 기존과 바이트 단위로 같은 출력입니다.
-- `sensorTraceAnomaly`: `sensorElementList`의 수치 시계열을 z-score 정규화한 슬라이딩 창으로 k-NN 거리(유클리드/DTW)를 계산합니다. `UNIT_GAP`, `TIME_GAP`, `KNN_DISTANCE` 구간을 점수화하고 표본이 부족하면 `insufficient: true`로 점수를 만들지 않습니다. 통계 신호이며 물리적 부적합 판정이 아닙니다.
+- `sensorTraceAnomaly`: `sensorElementList`의 수치 시계열을 z-score 정규화한 슬라이딩 창으로 k-NN 거리(유클리드/DTW)를 계산합니다. `UNIT_GAP`, `TIME_GAP`, `KNN_DISTANCE` 구간을 점수화하고 표본이 부족하면 `insufficient: true`로 점수를 만들지 않습니다. 통계 신호이며 물리적 부적합 판정이 아닙니다. v0.16.0부터 출처 불명·구간 평균·점 시각 불명은 미채점이며 [출처 검토](sensor-benchmark.md#source-audit)를 확인하세요.
 - `statusBasis`: 제품마다 출하·도착 상태가 무엇에서 나왔는지 적습니다. 직접 스캔한 기록, 수량으로 적은 기록, 공정의 산출, 담은 용기의 기록, 취소된 기록 순으로 근거가 약해집니다. 종료 코드와 이유는 [결과 읽는 법](results.md#review)에 있습니다.
 
 <a id="v080"></a>
@@ -405,3 +405,10 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 [검증 명령](../README.md#commands)과 [표준 근거](references.md)를 참고하세요. `verify-standards.py --download`는 공개 스키마·사전·온톨로지 등 6개만 받아 지문을 확인합니다. 로컬 파일은 보내지 않습니다. `python -m pip install -r test/requirements.txt`로 URI와 날짜 형식 검사 의존성까지 설치하세요. 오프라인 실행은 동일한 파일을 스크립트의 `REFERENCES` 이름대로 저장한 뒤 `--local <폴더>`로 실행합니다.
 
 **운영 전에는** 거래처별 필드 공개 범위, 위임 인증, 전송 암호화, 작업 큐 복구, 동시성·성능·백업 복구를 실제 환경에서 시험해야 합니다. 이 도구는 외부 거래처 전송, WebSocket·웹훅 구독, SOAP, XML 읽기와 변환, 마스터데이터 교환과 GS1 적합성 인증을 제공하지 않습니다. [대신 쓸 도구](../README.md#scope)를 README에 적었습니다. 전체 JSON Schema·SHACL 검사와 현장별 필수 데이터 검사는 외부 교환 절차에 포함하세요. **서명은 여러분이 준 공개키로 오프라인에서 확인합니다**([사용법](signing.md)). 그 키가 누구 것인지 DID 문서나 폐지 목록에서 찾지 않으며, 회사 코드 등기도 조회하지 않습니다. 값을 숨긴 채 조건만 증명하는 영지식 증명도 없습니다. 관련 자료는 [참고문헌](references.md)에 정리했습니다.
+
+
+## 선언된 기록 범위 및 별도 표준 검증 (v0.16.0)
+
+`contracts expectedEventCoverage --manifest coverage.json --file capture.json`는 선언한 공장/제품 로트/사건 유형/업무 단계/시간창/예상 건수와 읽은 원본 사건을 대조합니다. 알려지지 않은 분모를 100%로 만들지 않으며, 지적과 미확인 사유를 따로 기록합니다. [기록 완전성 안내](expected-event-coverage.md).
+
+[pinned GS1 SHACL 진단](shacl-diagnostic.md)은 별도 Python 시험 환경에서만 실행합니다. JSON Schema 검사, 원본 SHACL의 로딩 오류, 검사 대상 범위 및 격리된 시간 규칙을 구별합니다. 기본 `validate`나 GS1 인증을 대체하지 않습니다.

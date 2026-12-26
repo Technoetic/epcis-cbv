@@ -3,8 +3,11 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +35,8 @@ REFERENCES = {
         "0f46ff694efffd8d8ce840a33dfde84228add11b516b8b258f3200740ae210af"),
     "query-schema.json": (GS1 + "query-schema.json",
         "4b5583c9a0a715324594617f3cf6744f4f930568484f7df8fb7aa81819355341"),
+    "epcis-shacl.ttl": (GS1 + "epcis-shacl.ttl",
+        "7db2547a7a55e7d6e6f19c0ad472d1f0987ef19f3d04a43b195bca55c0cc7f42"),
     "epcis-context.jsonld": (GS1 + "epcis-context.jsonld",
         "5056c65f991425b1d3a35e35edf4f7d0c7ff56cf688c2912b930f93494713737"),
     "gs1-syntax-dictionary.txt": (
@@ -122,7 +127,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--download", action="store_true", help="Fetch six digest-pinned GS1 files into memory")
     mode.add_argument("--local", type=Path, help="Directory of the same six reference files")
-    parser.add_argument("--examples", action="store_true", help="Check four additional pinned public GS1 examples")
+    parser.add_argument("--examples", action="store_true", help="Check four additional pinned public GS1 examples and scoped SHACL diagnostics")
     args = parser.parse_args()
     formats = jsonschema.FormatChecker()
     if formats.conforms("x_partner:unloading", "uri") or formats.conforms("bad-date", "date-time"):
@@ -171,6 +176,17 @@ def main():
             raise AssertionError("Unexpected CBV scenario totals")
         print("44 expected decisions verified. 15 accepted for sending, 20 for receiving. "
               "Four schema-valid GS1 examples use contexts outside this profile.")
+        # The hosted reference job exercises the exact pinned, untouched SHACL
+        # graph and the isolated negative controls. A known shape-load error
+        # is evidence of a blocked assessment, not a full GS1 pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            reference_dir = Path(tmp)
+            for name in ("epcis-json-schema.json", "epcis-context.jsonld", "epcis-shacl.ttl"):
+                (reference_dir / name).write_bytes(read_reference(name, args.local).encode("utf-8"))
+            env = {**os.environ, "EPCIS_SHACL_REFERENCES": tmp}
+            subprocess.run([sys.executable, "-B", str(ROOT / "test/test_shacl_diagnostic.py"), "-v"],
+                           cwd=ROOT, env=env, check=True)
+        print("Pinned SHACL diagnostic controls verified; official full shape remains blocked.")
     dictionary = read_reference("gs1-syntax-dictionary.txt", args.local)
     for ai, spec in {"00": "N18,csum", "01": "N14,csum", "10": "X..20", "11": "N6,yymmd0",
                      "17": "N6,yymmd0", "21": "X..20", "414": "N13,csum", "417": "N13,csum"}.items():

@@ -1,7 +1,7 @@
 # EPCIS & CBV
 
 <div align="center">
-  <a href="https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.15.0"><img src="docs/art/badge-release.svg" alt="릴리스 v0.15.0"></a>
+  <a href="https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.16.0"><img src="docs/art/badge-release.svg" alt="릴리스 v0.16.0"></a>
   <a href="docs/pg17-adaptation.md"><img src="docs/art/badge-pg17.svg" alt="PostgreSQL 17 네이티브"></a>
   <a href="docs/controls.md"><img src="docs/art/badge-controls.svg" alt="24개 정적 통제 항목"></a>
   <a href="#profiles"><img src="docs/art/badge-profiles.svg" alt="Full 14개 및 Lite 3개 핵심 테이블 프로파일"></a>
@@ -24,7 +24,7 @@
 
 **이런 일에는 맞지 않습니다:** XML 파일 읽기, 여러 회사가 접속하는 EPCIS 서버 운영, GS1 인증. [읽을 수 있는 것과 없는 것](#scope)에 대신 쓸 도구를 적었습니다.
 
-[설치](#install) · [처음 해 보기](#first-run) · [결과 읽는 법](#results) · [읽을 수 있는 것](#scope) · [데이터베이스 키트](#profiles) · [명령 모음](#commands) · [버전별 변경](docs/whats-new.md) · [English](#english)
+[설치](#install) · [처음 해 보기](#first-run) · [결과 읽는 법](#results) · [읽을 수 있는 것](#scope) · [데이터베이스 키트](#profiles) · [명령 모음](#commands) · [기록 완전성](docs/expected-event-coverage.md) · [SHACL 진단](docs/shacl-diagnostic.md) · [버전별 변경](docs/whats-new.md) · [English](#english)
 
 <a name="install"></a>
 
@@ -33,11 +33,11 @@
 Node.js 22.16 이상과 Git이 필요합니다. 추가 npm 패키지는 없습니다. **설치하지 않고 써도 됩니다.** 저장소를 받으면 아래 [처음 해 보기](#first-run)를 바로 실행할 수 있습니다.
 
 ```text
-git clone --branch v0.15.0 https://github.com/Technoetic/EPCIS-CBV.git
+git clone --branch v0.16.0 https://github.com/Technoetic/EPCIS-CBV.git
 cd EPCIS-CBV
 ```
 
-Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.15.0)에서 `epcis-0.15.0.zip`을 받아 풀고 그 폴더에서 실행합니다. 설치 없이 구경만 하려면 브라우저로 여는 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.15.0/epcis-cbv-v0.15.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.15.0/epcis-r7-v0.15.0.html)을 받으세요.
+Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.16.0)에서 `epcis-0.16.0.zip`을 받아 풀고 그 폴더에서 실행합니다. 설치 없이 구경만 하려면 브라우저로 여는 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.16.0/epcis-cbv-v0.16.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.16.0/epcis-r7-v0.16.0.html)을 받으세요.
 
 AI 에이전트에서 쓰려면 플러그인으로 등록합니다.
 
@@ -51,7 +51,7 @@ claude plugin install epcis@epcis-local
 **Codex**
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.15.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.16.0
 codex plugin add epcis@epcis-local
 ```
 

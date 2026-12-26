@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.15.0](releases/v0.15.0.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.16.0](releases/v0.16.0.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.15.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.16.0
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.15.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.15.0/epcis-0.15.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.16.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.16.0/epcis-0.16.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.15.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.16.0
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,10 +74,13 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.15.0
+git checkout v0.16.0
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
+
+**v0.15.0 이하:** 센서 기기 ID가 없거나 구간 평균만 있는 기록은 점 시계열에서 제외합니다. 이전 경보를 원본으로 다시 분석하고 `sourceAudit` 및 [센서 검토 안내](sensor-benchmark.md#source-audit)를 확인하세요. 기존 점 관측의 분석 알고리즘 및 데이터베이스 스키마는 유지합니다.
+
 
 **v0.14.1 이하**에서 올리면 다음이 달라집니다. 나머지는 [v0.15.0 안내](releases/v0.15.0.md)에 있습니다.
 
