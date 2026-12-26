@@ -314,7 +314,7 @@ node scripts/epcis.cjs contracts tableReport
 </details>
 
 <details>
-<summary>PostgreSQL 키트를 직접 시험하기 (기본 47건, 확장 54건)</summary>
+<summary>PostgreSQL 키트를 직접 시험하기 (기본 53건, 확장 61건)</summary>
 
 시험용 데이터베이스를 새로 만들고 지웁니다. **운영 서버에서 실행하지 마세요.** 같은 컴퓨터(`127.0.0.1`, `::1`)가 아닌 주소와 비밀번호가 든 주소는 거부합니다. `--pg-bin`에는 PostgreSQL 17 실행 파일이 있는 폴더를 적습니다. 비밀번호는 환경 변수 `PGTRACE_FIXTURE_PASSWORD`로 넘깁니다.
 
@@ -323,7 +323,7 @@ node scripts/verify-postgres.cjs --pg-bin "/usr/lib/postgresql/17/bin" --profile
 node scripts/verify-postgres.cjs --disposable "postgresql://postgres@127.0.0.1:5432/postgres" --profile both --json
 ```
 
-확장 54건은 현장 수집 프로그램과 옛 버전에서의 이전까지 시험합니다. `v0.1.0`, `v0.2.0`, `v0.3.0`이 Git 이력에 있어야 하고 별도 파이썬 3.12 환경을 씁니다. 표준 대조 명령은 GS1의 공개 파일을 내려받습니다.
+확장 61건은 현장 수집 프로그램과 옛 버전에서의 이전까지 시험합니다. `v0.1.0`, `v0.2.0`, `v0.3.0`이 Git 이력에 있어야 하고 별도 파이썬 3.12 환경을 씁니다. 표준 대조 명령은 GS1의 공개 파일을 내려받습니다.
 
 ```text
 python -m pip install -r test/requirements.txt
@@ -368,7 +368,7 @@ flowchart LR
 
     subgraph OPS["4. 운영 · 검증"]
         HA["Patroni · HAProxy · Keepalived<br/>pgBackRest · Prometheus"]:::violet
-        CI["verify-postgres.cjs<br/>PG 17 CI 54개 라이브 검증"]:::amber
+        CI["verify-postgres.cjs<br/>PG 17 CI 61개 라이브 검증"]:::amber
         PART -.-> HA
         LEDGER -.-> CI
     end
@@ -399,7 +399,7 @@ flowchart LR
 <summary>분류별 항목 수와 데이터 흐름 그림</summary>
 
 <p align="center">
-  <img src="docs/art/kpi-overview.svg" alt="정적 통제 24건, Full 핵심 15개와 Lite 핵심 3개 테이블, 확장 데이터베이스 시험 54개, 외부 npm 의존성 0개">
+  <img src="docs/art/kpi-overview.svg" alt="정적 통제 24건, Full 핵심 15개와 Lite 핵심 3개 테이블, 확장 데이터베이스 시험 61개, 외부 npm 의존성 0개">
 </p>
 
 | 24개 항목의 분류 | 데이터가 지나는 순서 |
@@ -414,7 +414,7 @@ flowchart LR
 
 | 무엇을 | 어떻게 확인했나 | 확인하지 않은 것 |
 |---|---|---|
-| PostgreSQL 17 키트 | GitHub Actions에서 실제 데이터베이스로 실행합니다. 확장 시험은 Full 45건 + Lite 9건입니다. | 대용량 성능, 여러 서버의 장애 전환 |
+| PostgreSQL 17 키트 | GitHub Actions에서 실제 데이터베이스로 실행합니다. 확장 시험은 Full 51건 + Lite 10건입니다. | 대용량 성능, 여러 서버의 장애 전환 |
 | 검사 규칙과 추적 | `npm test`와 합성 예제로 확인합니다. Ubuntu와 Windows는 Node.js 22.16.0과 24, macOS는 24로 실행합니다. 규칙 코드에 [오류를 심어](docs/cbv.md#planted-errors) 시험이 알아채는지도 봅니다. | 실제 거래처 자료에서의 정확도. 시험을 통과해도 규칙이 표준과 똑같다는 뜻은 아닙니다. |
 | 표준 어휘와 단위 | GS1과 QUDT의 고정한 파일과 대조합니다. | 그 뒤에 바뀐 표준 |
 | Patroni, HAProxy, Keepalived, PgBouncer, pgBackRest, Prometheus 설정 | [공식 문서](docs/references.md)와 대조한 정적 점검뿐입니다. | 실제 구성에서의 동작. 현장에서 따로 시험하세요. |
