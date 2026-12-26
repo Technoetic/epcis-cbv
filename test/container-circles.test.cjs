@@ -2,8 +2,9 @@
 
 // One box on record in two containers, and two boxes on record in each other:
 // somebody forgot a removal or mixed up parent and child. When one process
-// used both, the reports followed the containers without end. They run in a
-// process of their own here, so that a report that never ends fails.
+// used both, the reports followed the containers without end, or until the
+// stack was full. They run in a process of their own here, so that a report
+// that never ends fails.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -32,11 +33,13 @@ const REPORTS = `
   const { doc, root } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   const out = kit('trace.cjs').trace(kit('history.cjs').history([doc]), root);
   const blast = kit('blast.cjs').blastRadius([doc], { root }), basis = kit('basis.cjs').statusBasis([doc], { root });
+  const weighted = kit('lineage.cjs').weightedBlastRadius([doc], { root });
   console.log(JSON.stringify({ shipped: out.shipped, alerts: out.alerts.map(a => a.reason),
-    affected: blast.affected.map(x => x.id).sort(), review: [out, blast, basis].map(x => x.reviewRequired) }));`;
+    affected: blast.affected.map(x => x.id).sort(),
+    share: weighted.affected.find(x => x.id === process.argv[2]).fraction, review: [out, blast, basis].map(x => x.reviewRequired) }));`;
 
 function answers(packs, used) {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=512', '-e', REPORTS, KIT],
+  const r = spawnSync(process.execPath, ['--max-old-space-size=512', '-e', REPORTS, KIT, PRODUCT],
     { input: JSON.stringify({ doc: doc(packs, used), root: RAW }), encoding: 'utf8', timeout: 60000, windowsHide: true });
   assert.equal(r.error, undefined, 'a report did not end');
   assert.equal(r.status, 0, r.stderr);
@@ -51,7 +54,7 @@ const CASES = {
 
 for (const [name, [packs, used]] of Object.entries(CASES)) {
   test('a process that used ' + name + ' gets an answer', () => {
-    assert.deepEqual(answers(packs, used), { shipped: [PRODUCT], alerts: [],
+    assert.deepEqual(answers(packs, used), { shipped: [PRODUCT], alerts: [], share: 1,
       affected: [...new Set([PART, PRODUCT, ...packs.map(x => x[0])])].sort(), review: [false, false, false] });
   });
 }
