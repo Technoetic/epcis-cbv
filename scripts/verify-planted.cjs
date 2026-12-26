@@ -16,7 +16,7 @@ const ENGINE = 'kits/full/epcis/';
 const FILES = ['cbv/review.cjs', 'cbv/fields.cjs', 'cbv/units.cjs', 'cbv/catalog.cjs',
   'validate.cjs', 'profile.cjs', 'history.cjs'];
 // Fast and closest to the rules first. An error is caught by the first failure.
-const TESTS = ['rule-boundaries', 'cbv-forms', 'digital-link-rules', 'standard-documents', 'cbv', 'epcis', 'v060', 'v090', 'v100', 'v080-hydra-via-align'];
+const TESTS = ['rule-boundaries', 'reader-boundaries', 'cbv-forms', 'digital-link-rules', 'standard-documents', 'cbv', 'epcis', 'v060', 'v090', 'v100', 'v080-hydra-via-align'];
 const TIMEOUT = 60000; // more when the slowest clean check needs a quarter of it
 let timeouts = 0;
 
