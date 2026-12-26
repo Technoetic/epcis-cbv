@@ -92,11 +92,11 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `NAMESPACE_WITHOUT_ENDING` | 접두사의 주소가 `/`나 `#`로 끝나지 않습니다. 이름이 주소 끝에 바로 붙습니다. |
 | `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
 
-번호의 표기에 관한 안내도 있습니다. 주소에 쓸 수 없는 글자(한글, 중괄호 등)가 든 번호는 `notices`로 알리므로 퍼센트 표기로 바꿔 적으세요. 문서가 선언한 접두사로 줄여 적은 번호는 전체 주소로 읽고 `notices`로 알립니다. (NACH)
+주소에 쓸 수 없는 글자(한글, 중괄호 등)가 든 번호는 `notices`로 알리므로 퍼센트 표기로 바꿔 적으세요. (NACH) 문서가 선언한 접두사로 줄여 적은 번호는 전체 주소로 읽고 `notices`로 알립니다. (NACH)
 
-마스터 데이터 이름도 대조합니다. `cbvmda:` 이름이 CBV에 없거나 장소의 속성이 `ilmd`에 있으면 경고하고, `gs1:` 이름은 대조하지 않았다고 `notices`로 알립니다. (NACH)
+`cbvmda:` 이름이 CBV에 없거나 장소의 속성이 `ilmd`에 있으면 경고합니다. (NACH) `gs1:` 이름은 대조하지 않았다고 `notices`로 알립니다. (NACH)
 
-같은 센서 필드가 `sensorMetadata`와 `sensorReport`에 함께 있으면, 값이 다를 때는 경고이고 같을 때는 `notices`입니다. 용기가 다른 표기로 자기 자신을 담고 있어도 경고합니다. (NACH)
+같은 센서 필드가 `sensorMetadata`와 `sensorReport`에 함께 있으면, 값이 다를 때는 경고이고 같을 때는 `notices`입니다. (NACH) 용기가 다른 표기로 자기 자신을 담고 있어도 경고합니다. (NACH)
 
 <a id="trace"></a>
 ### 출하 추적(`trace`, `statusBasis`)
@@ -182,7 +182,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 <a id="lead-time"></a>
 ### 소요 시간(`lineageLeadTime`, `trace --lead-time`)
 
-`complete`가 `false`이면 시간을 계산하지 못한 것이고 `leadTimeMinutes`는 `null`입니다. 이유는 `missing`에 있습니다. 종료 코드는 0이며 `--fail-on-review`를 붙이면 2입니다. 시간을 계산했어도 빠진 공정이 있을 수 있으면 [출하 추적](#trace)의 이유가 `alerts`에 나옵니다.
+`complete`가 `false`이면 시간을 계산하지 못한 것이고 `leadTimeMinutes`는 `null`입니다. 이유는 `missing`과 `alerts`에 있습니다. 종료 코드는 0이며 `--fail-on-review`를 붙이면 2입니다. 시간을 계산했어도 빠진 공정이 있을 수 있으면 [출하 추적](#trace)의 이유가 `alerts`에 나옵니다.
 
 | `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
@@ -217,11 +217,11 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `notices`의 `reason` | 무슨 일인가 |
 |---|---|
-| `DEPTH_LIMITED` | `--max-depth`에서 멈췄고 그 뒤로도 이어지는 것이 있습니다. 전체 범위가 필요하면 이 옵션을 빼세요. |
+| `DEPTH_LIMITED` | `--max-depth`나 판정 기준의 `graphDepth`에서 멈췄고, 그 뒤로도 이어지는 것이 있습니다. 전체 범위가 필요하면 제한을 빼세요. |
 | `CO_PACKED_CONTENTS_UNKNOWN` | 영향받은 물건과 같은 큰 용기에 실렸을 뿐인 용기인데, 그 안에 무엇이 들었는지 기록이 없습니다. |
 | `MISSING_ORIGINALS` | 잘못 적었다는 선언만 있고 원래 기록이 문서에 없습니다. |
 | `UNCAPTURED_INPUTS` | 투입한 원료가 문서의 다른 곳에 나오지 않습니다. 그 원료가 차지하는 비율은 알 수 없습니다. |
-| `SENSOR_THRESHOLD_NOT_EVALUATED` | `judgmentProfile`은 센서 기준값을 판정하지 않습니다. `sensorTraceAnomaly --min --max`로 따로 확인하세요. |
+| `SENSOR_THRESHOLD_NOT_EVALUATED` | `judgmentProfile`은 센서 기준값을 판정하지 않습니다. `sensorTraceAnomaly`에 `--min`과 `--max`를 주어 따로 확인하세요. |
 
 <a id="judgment"></a>
 ### 저장한 판정 다시 확인하기(`judgmentStaleness`)
@@ -251,7 +251,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
 | `WINDOW_LIMITED` | 기간을 정했으므로 그 밖의 사건은 읽지 않았습니다. | 기간을 넓히거나 `--around` 사용 |
-| `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽었습니다. 대상과 이어지는 이름이 없는 사건은 `count`에 적힌 수만큼 확인하지 않았습니다. 행방을 모르는 대상 물건이 없으면 `notices`에 나옵니다. | 공장 전체를 읽거나 기간으로 나누기([읽는 범위](epcis.md#database-window)) |
+| `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽은 것 말고 다른 사건이 너무 많아 살펴보지 못했습니다. 건수는 `count`에 있습니다. 대상 물건이 용기째 나간 기록이 거기 있을 수 없으면 `notices`에 나옵니다. | 기간을 나눠 확인([읽는 범위](epcis.md#database-window)) |
 | `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 읽지 못한 것이 있습니다. 답과 이어지는 사건이면 경고이고, 아니면 건수만 `notices`에 나옵니다. (NACH) | 그 `eventID`의 사건을 고쳐 정정하기 |
 
 데이터베이스를 읽지 못하면 한 줄로 이유를 내고 1로 끝납니다.
@@ -413,7 +413,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `NameWithoutPrefix`, `ContextNotRead`, `UnreadField` | [문서를 읽을 때](#document)의 `NAME_WITHOUT_PREFIX`, `CONTEXT_NOT_READ`, `UNREAD_FIELD`와 같습니다. | 경고 |
 | `AbsentOriginal`, `UnresolvedCorrection` | 오류 선언의 원래 사건이나 대체 사건이 파일에 없습니다. | 경고 |
 
-CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니다. `ilmd`에 적은 장소 속성과 두 곳에 적은 센서 필드는 `compliant`에서 오류, `compatible`에서 경고입니다. 주소에 쓸 수 없는 글자는 경고입니다. (NACH)
+CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니다. (NACH) `ilmd`에 적은 장소 속성과 두 곳에 적은 센서 필드는 `compliant`에서 오류, `compatible`에서 경고입니다. (NACH) 주소에 쓸 수 없는 글자는 경고입니다. (NACH)
 
 <a id="convert"></a>
 ## 변환과 연결
@@ -514,7 +514,7 @@ CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니
 
 | `code`나 `reason` | 무슨 일인가 | 종료 코드 |
 |---|---|---:|
-| `UNANCHORED_ROOT` | 계산은 맞지만 그 로그를 믿을 근거가 없습니다. `--verify-key`나 `--root-hash`를 주세요. | 3 |
+| `UNANCHORED_ROOT` | 계산은 맞지만 그 로그를 믿을 근거가 없습니다. `--verify-key`나, 따로 받아 둔 대표값을 `--root`로 주세요. | 3 |
 | `LOG_MISMATCH` | 로그의 항목이 옆에 적힌 해시와 맞지 않거나 모르는 필드가 있습니다. 자리는 `path`에 있습니다. | 2 |
 | `TREE_HEAD_MISMATCH`, `INVALID_TREE_HEAD_SIGNATURE` | 서명한 머리가 로그와 다르거나 그 서명이 맞지 않습니다. | 2 |
 | `MISSING_SIGNED_TREE_HEAD` | 공개키를 주었는데 서명한 머리가 없습니다. | 2 |
@@ -530,7 +530,7 @@ CBV에 없는 `cbvmda:` 이름과 자기 자신을 담은 용기는 오류입니
 <a id="check"></a>
 ## 파일 점검(`check`)
 
-읽지 못한 파일은 `skipped`에 이유와 함께 나옵니다. 그 파일은 점검하지 않은 것이며, 다른 지적이 없으면 3으로 끝납니다. 점검 항목은 [점검 항목 설명](controls.md)에 있습니다.
+읽지 못한 파일은 `skipped`에 이유와 함께 나옵니다. 그 파일은 점검하지 않은 것이므로 3으로 끝납니다. `--fail-on-finding`을 주었고 다른 파일에 지적이 있으면 2입니다. 점검 항목은 [점검 항목 설명](controls.md)에 있습니다.
 
 | `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
