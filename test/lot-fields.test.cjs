@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { read } = require('../kits/full/epcis/joins.cjs');
 const { history } = require('../kits/full/epcis/history.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
+const { blastRadius } = require('../kits/full/epcis/assurance.cjs');
 
 const ITEM = 'https://id.gs1.org/01/09521234543213', unit = n => ITEM + '/21/' + n, lot = n => ITEM + '/10/' + n;
 const RAW = 'https://id.gs1.org/01/09521000000001/10/RAW1';
@@ -98,4 +99,26 @@ test('the alert says which event has the field, and a scan of a serial gives it 
   const used = event(1, { type: 'TransformationEvent', inputEPCList: [unit(1)], outputEPCList: [unit(2)], ilmd: { 'ext:lotNo': 'L7' } });
   delete used.action;
   assert.deepEqual([...read([used]).lotFields.keys()], [unit(2)]);
+});
+
+test('the recall scope names a serial that may be of an affected lot, and what was made of it is not lost without a word', () => {
+  const step = (n, input, output) => { const ev = event(n, { type: 'TransformationEvent', bizStep: 'assembling', ...input, ...output }); delete ev.action; return ev; };
+  const amount = (id, quantity) => ({ epcClass: id, quantity }), next = 'https://id.gs1.org/01/09521000000001/21/P1';
+  const made = (n = 1, id = lot('L7')) => step(n, { inputQuantityList: [amount(RAW, 5)] }, { outputQuantityList: [amount(id, 100)] }), used = step(5, { inputEPCList: [unit(1)] }, { outputEPCList: [next] });
+  const asked = (events, root = lot('L7'), more = {}) => blastRadius([doc(events)], { root, ...more });
+  const said = (...args) => asked(...args).alerts.map(({ reason, id, lot: of, lotField }) => [reason, id, of, lotField?.name]);
+  const doubt = field => [['SERIAL_WITHOUT_LOT', unit(1), lot('L7'), field]];
+
+  assert.deepEqual(said([made(), born({}), used]), doubt());
+  assert.deepEqual(said([made(), born({}), used], RAW), doubt());
+  assert.deepEqual(said([made(), born({ ilmd: { 'cbvmda:lotNo': 'L7' } }), used]), doubt('ilmd.cbvmda:lotNo'));
+  // With its lot the serial and the product are on the list, and with another lot neither has to be.
+  const known = asked([made(), born({ ilmd: { 'cbvmda:lotNumber': 'L7' } }), used]);
+  assert.deepEqual([known.affected.map(x => x.id).sort(), known.reviewRequired], [[next, unit(1)].sort(), false]);
+  assert.deepEqual(said([made(), born({ ilmd: { 'cbvmda:lotNumber': 'L8' } }), used]), []);
+  // One that was made from something on record, one that was gone before there was such a lot, and one of another item.
+  assert.deepEqual(said([made(), step(2, { inputEPCList: [next] }, { outputEPCList: [unit(1)] })]), []);
+  assert.deepEqual([said([born({}, 1), made(2)]), said([born({}, 1), made(2), event(3, { epcList: [unit(1)] })])], [[], doubt()]);
+  assert.deepEqual(said([made(), born({ epcList: [next] })]), []);
+  assert.deepEqual(said([made(), born({}), used], lot('L7'), { exclude: [ITEM + '/21/'] }), []);
 });

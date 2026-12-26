@@ -516,6 +516,18 @@ function review(r) {
     [...new Map([...lotsOf(affected), ...nameless].map(x => [x.id, x])).values()]);
   notice('LOT_MAY_INCLUDE_SERIAL', 'A serial that only shared a container with affected goods belongs to this lot, and the lot was used or packed by amount.', lotsOf(beside));
 
+  // The other way round: nothing names the lot or the origin of a serial, and an
+  // affected lot of its item is recorded by amount.
+  const amounts = new Map(), lotless = [];
+  for (const key of affected) if (describe(key).level === 'lot' && (key === root || J.seen.has(key))) push(amounts, describe(key).item, key);
+  for (const id of amounts.size ? J.seen : []) {
+    const { level, item } = describe(id);
+    if (level !== 'instance' || !amounts.has(item) || affected.has(id) || excluded(id) || made.has(id) || J.lotOf.has(id)) continue;
+    const lot = amounts.get(item).find(x => !(latest.get(id) < (from.get(x) ?? EVER) || latest.get(id) < first.get(x)));
+    if (lot) lotless.push({ id, lot, ...(J.lotFields.has(id) && { lotField: J.lotFields.get(id) }) });
+  }
+  alert('SERIAL_WITHOUT_LOT', 'The documents do not say to which lot this serial belongs. It may be of the affected lot of its item, and then it and what became of it are missing from the list.', lotless);
+
   const items = new Map(), classes = new Map();
   for (const key of new Set([...J.seen, ...J.lots.keys()])) if (describe(key).item) push(items, describe(key).item, key);
   for (const key of affected) {
