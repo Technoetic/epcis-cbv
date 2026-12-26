@@ -47,6 +47,30 @@ test('a lot number may be a typed value, a list or a whole number', () => {
   }
 });
 
+test('the identifier of a lot is as good as its number', () => {
+  const urn = 'urn:epc:class:lgtin:9521234.054321.';
+  for (const [value, numbers] of [[urn + 'L7', ['L7']], [lot('L7'), ['L7']], ['https://example.com/01/09521234543213/10/L7?x=1', ['L7']], [{ '@id': lot('L7') }, ['L7']],
+    [lot('L7') + '/21/9', ['L7']], [[urn + 'L6', 'L7'], ['L6', 'L7']], [lot('A%2FB'), ['A%2FB']]]) {
+    assert.deepEqual(lots({ 'ext:lotNumber': value }), numbers.map(lot), JSON.stringify(value));
+  }
+  assert.deepEqual([traced({ ilmd: { 'cbvmda:lotNumber': urn + 'L7' } }).shipped, missing({ ilmd: { 'cbvmda:lotNumber': urn + 'L7' } })], [[unit(1)], []]);
+  // A lot of another item, an address that names no lot, and an element string say nothing about these serials.
+  for (const value of ['https://id.gs1.org/01/09521000000001/10/L7', ITEM, 'https://example.com/lots/L7', 'urn:epc:class:lgtin:9521234.L7', '(01)09521234543213(10)L7']) {
+    assert.deepEqual(lots({ 'ext:lotNumber': value }), [], value);
+    assert.deepEqual(missing({ ilmd: { 'ext:lotNumber': value } }), ['ilmd.ext:lotNumber'], value);
+  }
+  assert.deepEqual(lots({ 'ext:lotNumber': ['https://id.gs1.org/01/09521000000001/10/L8', 'L7'] }), [lot('L7')]);
+});
+
+test('a word for an unknown lot is no lot number', () => {
+  for (const value of ['n/a', 'N/A', 'none', 'NULL', 'unknown', 'Unknown', 'undefined', 'TBD', '-', '--', '?', '???', '\uC5C6\uC74C', '\uBBF8\uC0C1', ' - ']) {
+    assert.deepEqual([lots({ 'ext:lotNumber': value }), missing({ ilmd: { 'ext:lotNumber': value } })], [[], ['ilmd.ext:lotNumber']], value);
+  }
+  for (const value of ['NA', 'NONE1', 'UNKNOWN-7', 'A-', '0', 'L-7', 'TBD2', 'urn7']) {
+    assert.deepEqual([lots({ 'ext:lotNumber': value }), missing({ ilmd: { 'ext:lotNumber': value } })], [[lot(value)], []], value);
+  }
+});
+
 test('the alert names a field that looks like a lot number', () => {
   for (const name of ['cbvmda:lotNo', 'ext:lot', 'ext:Lot', 'ext:batchNo', 'ext:batch', 'ext:batchLot', 'ext:LOT_NO', 'ext:lotID', 'ext:productLotNumber', 'ext:\uB85C\uD2B8\uBC88\uD638', 'https://example.com/ext/lot']) {
     assert.deepEqual(missing({ ilmd: { [name]: 'L7' } }), ['ilmd.' + name], name);
@@ -64,6 +88,14 @@ test('the alert names a field that looks like a lot number', () => {
 test('the alert says which event has the field, and a scan of a serial gives it no lot', () => {
   const out = traced({ ilmd: { 'cbvmda:lotNo': 'L7' } });
   assert.deepEqual([out.reviewRequired, out.alerts.find(a => a.reason === 'SERIAL_WITHOUT_LOT').lotField], [true, { eventID: born({}).eventID, name: 'ilmd.cbvmda:lotNo' }]);
-  const scan = read([event(1, { epcList: [unit(1)], 'ext:lotNumber': 'L7' })]);
-  assert.deepEqual([scan.lots.size, scan.lotFields.size], [0, 0]);
+  const at = n => ({ eventID: event(n).eventID, name: 'ext:lotNumber' }), scanned = (n, more) => event(n, { epcList: [unit(1)], 'ext:lotNumber': 'L7', ...more });
+  // What a scan says is no more than a hint, and the event that made the serial has the first word.
+  const scan = read([scanned(1), scanned(3)]);
+  assert.deepEqual([scan.lots.size, [...scan.lotFields]], [0, [[unit(1), at(1)]]]);
+  assert.deepEqual(read([scanned(1), born({ 'ext:lotNumber': 'L7' })]).lotFields.get(unit(1)), at(2));
+  assert.deepEqual(read([born({ ilmd: { 'ext:lotNumber': 'L8' } }), scanned(3)]).lots.has(lot('L7')), false);
+  // Beside what went in, the number belongs to what came out.
+  const used = event(1, { type: 'TransformationEvent', inputEPCList: [unit(1)], outputEPCList: [unit(2)], ilmd: { 'ext:lotNo': 'L7' } });
+  delete used.action;
+  assert.deepEqual([...read([used]).lotFields.keys()], [unit(2)]);
 });
