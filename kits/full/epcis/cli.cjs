@@ -7,7 +7,8 @@ const { readJSON, capture, reviewLine } = require('./input.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { trace } = require('./trace.cjs');
 const { eventHash } = require('./hash.cjs');
-const { database } = require('./postgres.cjs');
+const { database, eventWindow } = require('./postgres.cjs');
+const { readForTrace, limitedRead } = require('./database-read.cjs');
 const { envelope, documentErrors } = require('./validate.cjs');
 const { foldState } = require('./fold.cjs');
 const { asWarnings, queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
@@ -28,6 +29,7 @@ const HELP = [
   '  epcis capture --file document.json [--policy rollback|proceed] [--cbv compliant|compatible] DB',
   '  epcis serve [--port 0] [--cbv compliant|compatible] DB',
   'DB = --db postgresql://user@127.0.0.1:port/database --plant ID [--pg-bin directory]',
+  '  query and trace read at most 10000 events: [--ge-event-time instant] [--lt-event-time instant], trace also [--around identifier]',
   'Use qa_recall_ro for query or trace. Capture and serve require mes_app_rw.',
   'Use only local lab databases. Supply PGPASSWORD via the environment.',
   'Serve additionally needs PGTRACE_EPCIS_TOKEN and optionally PGTRACE_EPCIS_READ_TOKEN.',
@@ -40,11 +42,14 @@ const flags = {
   capture: ['file', 'policy', 'cbv'], serve: ['port', 'cbv'],
 };
 const dbOptions = ['db', 'plant', 'pg-bin'];
+const readOptions = ['ge-event-time', 'lt-event-time', 'around'];
 
 function options(command, args) {
   check(Object.hasOwn(flags, command), 'epcis', 'unknown command, see --help');
   const accepts = [...flags[command], 'json'];
   if (['serve', 'capture', 'query', 'trace'].includes(command)) accepts.push(...dbOptions);
+  if (command === 'trace') accepts.push(...readOptions);
+  if (command === 'query') accepts.push('ge-event-time', 'lt-event-time');
   const opts = Object.create(null);
   const files = [];
   for (let i = 0; i < args.length; i++) {
@@ -63,6 +68,7 @@ function options(command, args) {
   if (dbOptions.some(k => k in opts) || ['capture', 'serve'].includes(command)) {
     check(opts.db && opts.plant && (command === 'capture' || !files.length), 'db', 'specify one source and supply both --db and --plant');
   }
+  for (const key of readOptions) check(!(key in opts) || opts.db, key, 'narrows a database read; use it with --db');
   if (['capture', 'hash'].includes(command)) check(files.length === 1, 'file', 'supply exactly one document');
   if (command !== 'demo' && !opts.db) check(files.length && files.length <= 16, 'file', 'supply 1..16 documents');
   return { opts, files };
@@ -208,6 +214,12 @@ async function run(argv) {
     let where = opts.where ? readJSON(opts.where) : {};
     if (where?.name && where.query && Object.keys(where).length === 2) where = where.query;
     if (db) {
+      const window = eventWindow(opts['ge-event-time'], opts['lt-event-time']);
+      for (const [key, value] of [['GE_eventTime', window.ge], ['LT_eventTime', window.lt]]) {
+        if (value === undefined) continue;
+        check(!(key in where), key, 'given in the query and on the command line');
+        where = { ...where, [key]: value };
+      }
       if (!opts.disclosure) return output(await db.query(where, opts.effective));
       compile(where);
       const base = Object.fromEntries(Object.entries(where).filter(([k]) =>
@@ -239,18 +251,22 @@ async function run(argv) {
     return reviewLine({ alerts: h.alerts, reviewRequired: h.alerts.length > 0 });
   }
   if (command === 'validate') return validate(docs, opts.target);
-  const inputDocs = db ? [await db.query({})] : docs;
+  const read = db && await readForTrace(db, { root: opts.root, around: opts.around,
+    window: eventWindow(opts['ge-event-time'], opts['lt-event-time']) });
+  const inputDocs = db ? read.documents : docs;
   let h = history(inputDocs);
   if (command === 'trace') {
     const asOfRecord = opts['as-of-record-time'];
     if (asOfRecord !== undefined) h = foldState(inputDocs, { eventTime: opts.at, recordTime: asOfRecord });
     const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true,
       singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true });
+    if (db) limitedRead(result, read);
     if (opts.disclosure) {
       result.disclosure = queryWindowDisclosure({
         filtersApplied: [
           { param: 'root', value: opts.root },
           ...(opts.at !== undefined ? [{ param: 'at', value: opts.at }] : []),
+          ...readOptions.filter(k => k in opts).map(k => ({ param: k.replaceAll('-', '_'), value: opts[k] })),
           ...(asOfRecord !== undefined ? [{ param: 'as_of_record_time', value: asOfRecord }] : []),
         ],
         order: null,

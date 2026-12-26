@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
+const { findProgram } = require('../kits/full/epcis/program-path.cjs');
 const { verifyFull, verifyLite } = require('./verify-scenarios.cjs');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -73,8 +74,8 @@ function parseLoopbackDsn(raw) {
 }
 
 function pgTool(pgBin, name) {
-  const exe = process.platform === 'win32' ? `${name}.exe` : name;
-  return pgBin ? path.join(pgBin, exe) : exe;
+  // It gets a password, so a file of that name in the current folder must not run.
+  return pgBin ? path.join(pgBin, process.platform === 'win32' ? `${name}.exe` : name) : findProgram(name, { option: 'pg-bin' });
 }
 
 function getFreePort() {

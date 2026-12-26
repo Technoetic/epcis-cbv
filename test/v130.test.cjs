@@ -78,8 +78,8 @@ test('table report checks both tables and ties its digests to the receipt', () =
   assert.deepEqual(report.terms.deprecated, ['no_pedigree_match']);
 
   assert.equal(report.unitTable.measurements, 72);
-  assert.equal(report.unitTable.codes, 112);
-  assert.equal(report.unitTable.pairs, 127);
+  assert.equal(report.unitTable.codes, 125);
+  assert.equal(report.unitTable.pairs, 142);
   assert.deepEqual(report.unitTable.dimensionConflicts, []);
   assert.match(report.unitTable.attribution.license, /creativecommons\.org\/licenses\/by\/4\.0/);
   // Energy and torque share a dimension vector without being interchangeable.

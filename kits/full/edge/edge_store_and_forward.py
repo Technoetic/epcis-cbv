@@ -5,23 +5,51 @@ Requires: Python 3.11+, psycopg[binary] >= 3.2 (optional when testing SQLite hel
 
 Environment variables (never hardcode production credentials in source):
   EDGE_SQLITE_PATH        Local SQLite WAL buffer path (default: ./edge_buffer/trace_buffer.db)
-  EDGE_PG_DSN             PostgreSQL/PgBouncer DSN with sslmode=verify-full
+  EDGE_PG_DSN             PostgreSQL/PgBouncer DSN. A server on another host needs
+                          sslmode=verify-full (or verify-ca), otherwise the worker stops
   EDGE_PG_CONNECT_TIMEOUT Connection timeout in seconds (default: 5)
+  EDGE_PG_ALLOW_PLAINTEXT 1 = accept a connection that is not verified, with a warning
+
+Commands:
+  python edge_store_and_forward.py [run] [--allow-plaintext]
+  python edge_store_and_forward.py status
+  python edge_store_and_forward.py rejected [--limit N]
+  python edge_store_and_forward.py requeue (--id N [--id N ...] | --all)
+
+A row the server can never accept does not stop the rows behind it. It is moved
+to the local table "rejected" with the reason and the time, and is never deleted.
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import ipaddress
 import json
 import os
+import random
+import re
 import sqlite3
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import NamedTuple
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 SQLITE_PATH = os.environ.get("EDGE_SQLITE_PATH", "./edge_buffer/trace_buffer.db")
 PG_DSN = os.environ.get("EDGE_PG_DSN", "")
 PG_CONNECT_TIMEOUT = int(os.environ.get("EDGE_PG_CONNECT_TIMEOUT", "5"))
+
+# Column limits of trace.test_measurements in sql/01_schema_core.sql. Change them together.
+TEXT_LIMITS = {"test_step_code": 48, "spec_version": 32}
+SMALLINT = range(-32768, 32768)
+
+RETRY_FIRST_SECONDS = 3.0
+RETRY_MAX_SECONDS = 60.0
+# SQLSTATE classes that name the row: data exception, integrity constraint,
+# program limit and an exception raised by a trigger.
+ROW_FAULT_CLASSES = ("22", "23", "54", "P0")
 
 
 def generate_uuidv7() -> str:
@@ -38,8 +66,11 @@ def init_sqlite_buffer(db_path: str | None = None) -> sqlite3.Connection:
     """Open a thread-local SQLite WAL connection (create parent directories automatically)."""
     target = db_path or SQLITE_PATH
     parent = os.path.dirname(os.path.abspath(target))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+    # Readable by the owner only. An existing folder or file keeps its permissions.
+    # SQLite gives the -wal and -shm files the permissions of the main file.
+    if target != ":memory:":
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        os.close(os.open(target, os.O_CREAT | os.O_RDWR, 0o600))
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 5000;")
@@ -74,6 +105,22 @@ def init_sqlite_buffer(db_path: str | None = None) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rejected (
+            rejected_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rejected_at TEXT NOT NULL,
+            last_at     TEXT NOT NULL,
+            times       INTEGER NOT NULL DEFAULT 1,
+            refused_by  TEXT NOT NULL,
+            sqlstate    TEXT,
+            reason      TEXT NOT NULL,
+            meas_id     TEXT,
+            attempted   TEXT NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE
+        )
+        """
+    )
     return conn
 
 
@@ -81,10 +128,19 @@ class MeasurementConflict(ValueError):
     """The incoming request is durably quarantined. Do not retry as a new ID."""
 
 
+class MeasurementRejected(ValueError):
+    """The server cannot store this row. It is kept in the local table "rejected"."""
+
+
+class InsecureConnection(ValueError):
+    """The connection string would send measurements without checking the server."""
+
+
 class FlushResult(NamedTuple):
     inserted: int
     replayed: int
     quarantined: int
+    rejected: int = 0
 
     @property
     def acknowledged(self) -> int:
@@ -110,6 +166,81 @@ def _evidence(row: tuple) -> str:
     return _canonical(fields)
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _check_columns(row: tuple) -> None:
+    """Raise ValueError with the reason the server would refuse this row for."""
+    if row[1] not in SMALLINT:
+        raise ValueError("plant_id is outside the smallint range of the server column")
+    for name, value in (("test_step_code", row[4]), ("spec_version", row[5]), ("measurements", row[7])):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(f"{name} contains an unpaired surrogate, which is not valid text") from None
+        # In the stored JSON text a NUL is the escape \u0000 after an even number of backslashes.
+        if "\0" in value or (name == "measurements" and re.search(r"(?<!\\)(?:\\\\)*\\u0000", value)):
+            raise ValueError(f"{name} contains a NUL character, which PostgreSQL cannot store")
+        # Like PostgreSQL, ignore spaces beyond the limit.
+        limit = TEXT_LIMITS.get(name)
+        if limit is not None and len(value.rstrip(" ")) > limit:
+            raise ValueError(f"{name} has {len(value)} characters, the server column holds {limit}")
+
+
+def _whole(value: object) -> int:
+    try:
+        number = int(value)
+    except (ArithmeticError, TypeError, ValueError):
+        number = None
+    if number is None or isinstance(value, bool) or (isinstance(value, float) and number != value):
+        raise ValueError("plant_id must be a whole number")
+    return number
+
+
+def _text(payload: dict, name: str) -> str:
+    if payload[name] is None:
+        raise ValueError(f"{name} is required")
+    return str(payload[name])
+
+
+def _row(payload: dict, meas_id: str, timestamp: object) -> tuple:
+    if not isinstance(payload["overall_pass"], bool):
+        raise ValueError("overall_pass must be a boolean")
+    ids = []
+    for name in ("exec_id", "unit_id"):
+        try:
+            ids.append(str(uuid.UUID(str(payload[name]))))
+        except ValueError:
+            raise ValueError(f"{name} is not a UUID") from None
+    row = (
+        meas_id, _whole(payload["plant_id"]), *ids, _text(payload, "test_step_code"),
+        _text(payload, "spec_version"), int(payload["overall_pass"]),
+        _canonical(payload["measurements"]), _instant(str(timestamp)),
+    )
+    _check_columns(row)
+    return row
+
+
+def _reject(conn: sqlite3.Connection, payload: object, refused_by: str, reason: str,
+            sqlstate: str | None = None) -> None:
+    """Keep a refused row word for word. Repeats of the same row only raise its counter."""
+    try:
+        attempted = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        attempted = json.dumps({"unreadable": repr(payload)})
+    meas_id = payload.get("meas_id") if isinstance(payload, dict) else None
+    now = _now()
+    conn.execute(
+        """INSERT INTO rejected (rejected_at, last_at, refused_by, sqlstate, reason, meas_id, attempted, fingerprint)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (fingerprint) DO UPDATE SET times = times + 1, last_at = excluded.last_at,
+             refused_by = excluded.refused_by, sqlstate = excluded.sqlstate, reason = excluded.reason""",
+        (now, now, refused_by, sqlstate, reason, None if meas_id is None else ascii(str(meas_id))[1:-1],
+         attempted, hashlib.sha256(attempted.encode()).hexdigest()),
+    )
+
+
 def _quarantine(conn: sqlite3.Connection, row: tuple, reason: str, original: tuple | None = None) -> None:
     conn.execute(
         """INSERT INTO measurement_conflicts (plant_id, meas_id, reason, attempted, original)
@@ -123,42 +254,170 @@ def enqueue_local(sqlite_conn: sqlite3.Connection, payload: dict) -> str:
 
     A missing timestamp is assigned only once while pending. Persist both meas_id
     and measured_at at the producer to support retries after acknowledgement.
+
+    A row the server could not store is kept in the table "rejected", and
+    MeasurementRejected tells the producer why.
     """
-    meas_id = str(uuid.UUID(str(payload["meas_id"]))) if "meas_id" in payload else generate_uuidv7()
-    if not isinstance(payload["overall_pass"], bool):
-        raise ValueError("overall_pass must be a boolean")
     sqlite_conn.execute("BEGIN IMMEDIATE;")
-    conflict = False
     try:
+        result = _enqueue(sqlite_conn, payload)
+        sqlite_conn.execute("COMMIT;")
+    except Exception:
+        sqlite_conn.execute("ROLLBACK;")
+        raise
+    if isinstance(result, ValueError):
+        raise result
+    return result
+
+
+def _enqueue(sqlite_conn: sqlite3.Connection, payload: dict) -> str | ValueError:
+    """Store the row in the open transaction. Return its ID, or the error for the caller."""
+    kept = dict(payload)
+    try:
+        if "meas_id" in payload:
+            try:
+                meas_id = str(uuid.UUID(str(payload["meas_id"])))
+            except ValueError:
+                raise ValueError("meas_id is not a UUID") from None
+        else:
+            meas_id = kept["meas_id"] = generate_uuidv7()
         prior = sqlite_conn.execute(
             """SELECT meas_id, plant_id, exec_id, unit_id, test_step_code,
                       spec_version, overall_pass, measurements, measured_at
                FROM pending_measurements WHERE meas_id = ?""", (meas_id,)
         ).fetchone()
-        timestamp = payload.get("measured_at", prior[-1] if prior else datetime.now(timezone.utc).isoformat())
-        row = (
-            meas_id, int(payload["plant_id"]), str(uuid.UUID(str(payload["exec_id"]))),
-            str(uuid.UUID(str(payload["unit_id"]))), str(payload["test_step_code"]),
-            str(payload["spec_version"]), int(payload["overall_pass"]),
-            _canonical(payload["measurements"]), _instant(str(timestamp)),
+        timestamp = kept.setdefault("measured_at", prior[-1] if prior else _now())
+        row = _row(payload, meas_id, timestamp)
+    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError) as exc:
+        kept.setdefault("measured_at", _now())
+        reason = f"missing field {exc}" if isinstance(exc, KeyError) else str(exc) or type(exc).__name__
+        _reject(sqlite_conn, kept, "worker", reason)
+        return MeasurementRejected(f'{reason}. The row is kept in the table "rejected".')
+    if not prior:
+        sqlite_conn.execute(
+            """INSERT INTO pending_measurements
+                   (meas_id, plant_id, exec_id, unit_id, test_step_code, spec_version,
+                    overall_pass, measurements, measured_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", row,
         )
-        if not prior:
-            sqlite_conn.execute(
-                """INSERT INTO pending_measurements
-                       (meas_id, plant_id, exec_id, unit_id, test_step_code, spec_version,
-                        overall_pass, measurements, measured_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", row,
-            )
-        elif row != (*prior[:7], _canonical(json.loads(prior[7])), _instant(prior[8])):
-            _quarantine(sqlite_conn, row, "LOCAL_ID_CONFLICT", prior)
-            conflict = True
-        sqlite_conn.execute("COMMIT;")
-    except Exception:
-        sqlite_conn.execute("ROLLBACK;")
-        raise
-    if conflict:
-        raise MeasurementConflict("Pending measurement differs. See measurement_conflicts.")
+    elif row != (*prior[:7], _canonical(json.loads(prior[7])), _instant(prior[8])):
+        _quarantine(sqlite_conn, row, "LOCAL_ID_CONFLICT", prior)
+        return MeasurementConflict("Pending measurement differs. See measurement_conflicts.")
     return meas_id
+
+
+def requeue_rejected(sqlite_conn: sqlite3.Connection, ids: list[int] | None = None) -> dict:
+    """Put rejected rows back in the queue, for example after a missing plant was added.
+
+    A row that still breaks a column rule stays in "rejected" with a higher counter.
+    """
+    rows = sqlite_conn.execute("SELECT rejected_id, attempted FROM rejected ORDER BY rejected_id").fetchall()
+    if ids is not None:
+        missing = set(ids) - {row[0] for row in rows}
+        if missing:
+            raise ValueError("no rejected row with id " + ", ".join(map(str, sorted(missing))))
+        rows = [row for row in rows if row[0] in set(ids)]
+    done = {"requeued": 0, "stillRejected": 0, "conflicts": 0}
+    for rejected_id, attempted in rows:
+        sqlite_conn.execute("BEGIN IMMEDIATE;")
+        try:
+            # Another process may have moved it since the list was read.
+            if sqlite_conn.execute("SELECT 1 FROM rejected WHERE rejected_id = ?", (rejected_id,)).fetchone():
+                payload = json.loads(attempted)
+                result = None if set(payload) == {"unreadable"} else _enqueue(sqlite_conn, payload)
+                if result is None or isinstance(result, MeasurementRejected):
+                    done["stillRejected"] += 1
+                else:
+                    sqlite_conn.execute("DELETE FROM rejected WHERE rejected_id = ?", (rejected_id,))
+                    done["conflicts" if isinstance(result, MeasurementConflict) else "requeued"] += 1
+            sqlite_conn.execute("COMMIT;")
+        except Exception:
+            sqlite_conn.execute("ROLLBACK;")
+            raise
+    return done
+
+
+def queue_status(sqlite_conn: sqlite3.Connection) -> dict:
+    """Rows that wait, rows that were refused, and rows with an ID conflict."""
+    pending, oldest = sqlite_conn.execute(
+        "SELECT count(*), min(measured_at) FROM pending_measurements").fetchone()
+    return {"pending": pending, "oldestPending": oldest, **_refused_counts(sqlite_conn)}
+
+
+def _refused_counts(sqlite_conn: sqlite3.Connection) -> dict:
+    return {"rejected": sqlite_conn.execute("SELECT count(*) FROM rejected").fetchone()[0],
+            "conflicts": sqlite_conn.execute("SELECT count(*) FROM measurement_conflicts").fetchone()[0]}
+
+
+def _dsn_parameters(dsn: str) -> dict:
+    """Read a libpq URI or keyword/value string. Error messages never repeat the string."""
+    if re.match(r"postgres(?:ql)?://", dsn):
+        try:
+            parts = urlsplit(dsn)
+        except ValueError:
+            raise InsecureConnection("EDGE_PG_DSN is not a readable PostgreSQL URI") from None
+        hosts, ports = [], []
+        for item in parts.netloc.rpartition("@")[2].split(","):
+            m = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::(\d*))?", item)
+            if not m:
+                raise InsecureConnection("EDGE_PG_DSN is not a readable PostgreSQL URI")
+            hosts.append(unquote(m[1].strip("[]")))
+        found = {"host": ",".join(hosts)} if any(hosts) else {}
+        for key, value in parse_qsl(parts.query, keep_blank_values=True):
+            if key == "ssl" and value == "true":  # libpq accepts this JDBC spelling
+                key, value = "sslmode", "require"
+            found[key] = value
+        return found
+    found, at = {}, 0
+    pattern = re.compile(r"\s*([A-Za-z_]+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|((?:[^\s'\\]|\\.)*))(?=\s|$)", re.S)
+    while dsn[at:].strip():
+        m = pattern.match(dsn, at)
+        if not m:
+            raise InsecureConnection("EDGE_PG_DSN is neither a postgresql:// URI nor a keyword=value string")
+        found[m[1]] = re.sub(r"\\(.)", r"\1", m[2] if m[2] is not None else m[3], flags=re.S)
+        at = m.end()
+    return found
+
+
+def _is_local(host: str) -> bool:
+    if host == "" or host.lower() == "localhost" or host[0] in "/@":  # default or a Unix socket
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_connection_security(dsn: str, allow_plaintext: bool | None = None) -> str | None:
+    """Refuse a connection to another host that does not verify the server.
+
+    Return None when it is safe, or a warning when the exception was allowed.
+    """
+    if allow_plaintext is None:
+        allow_plaintext = os.environ.get("EDGE_PG_ALLOW_PLAINTEXT", "") == "1"
+    given = _dsn_parameters(dsn)
+    if given.get("sslmode") in ("verify-full", "verify-ca"):
+        return None
+    # Settings of a service file come before the environment and are not visible here.
+    if "service" in given or os.environ.get("PGSERVICE"):
+        problem = "it uses a service file, so sslmode=verify-full has to stand in EDGE_PG_DSN itself"
+    else:
+        hosts = given.get("host", os.environ.get("PGHOST", "")).split(",")
+        addresses = given.get("hostaddr", os.environ.get("PGHOSTADDR", "")).split(",")
+        # libpq connects to hostaddr when it is given, otherwise to host.
+        places = [address or host for address, host in zip(addresses, hosts)] if len(addresses) == len(hosts) \
+            else [*addresses, *hosts]
+        if all(map(_is_local, places)):
+            return None
+        mode = given.get("sslmode") or os.environ.get("PGSSLMODE") or "prefer"
+        if mode in ("verify-full", "verify-ca"):
+            return None
+        problem = f"the server is on another host and sslmode is {mode if mode.isalpha() else 'unknown'}"
+    if not allow_plaintext:
+        raise InsecureConnection(
+            f"Connection refused: {problem}. Use sslmode=verify-full, or accept the risk with "
+            "--allow-plaintext or EDGE_PG_ALLOW_PLAINTEXT=1.")
+    return f"Connection is not verified: {problem}. Measurements can be read or changed on the way."
 
 
 def _merge(cur, rows, plant):
@@ -227,48 +486,21 @@ def _merge(cur, rows, plant):
     return inserted, statuses
 
 
-def flush_batch_report(
-    sqlite_conn: sqlite3.Connection,
-    batch_size: int = 2000,
-    pg_dsn: str | None = None,
-    connect_timeout: int | None = None,
-) -> FlushResult:
-    """Return separate counts only after committing both stores in order."""
-    import psycopg  # Lazy import so local SQLite helpers stay stdlib-only
+def _send(pg_conn, rows):
+    for attempt in range(2):
+        try:
+            with pg_conn.transaction(), pg_conn.cursor() as cur:
+                return _merge(cur, rows, rows[0][2])
+        except Exception as exc:
+            # Different timestamps raced across partitions. The receipt PK
+            # picked the winner. Retry once with a new transaction snapshot.
+            if (attempt or getattr(exc, "sqlstate", None) != "23505"
+                    or getattr(getattr(exc, "diag", None), "constraint_name", None) != "ingest_receipts_pkey"):
+                raise
 
-    dsn = pg_dsn if pg_dsn is not None else PG_DSN
-    if not dsn:
-        raise RuntimeError("EDGE_PG_DSN environment variable is required to flush to PostgreSQL.")
-    if batch_size <= 0:
-        raise ValueError("batch_size must be positive")
-    timeout = connect_timeout if connect_timeout is not None else PG_CONNECT_TIMEOUT
-    rows = sqlite_conn.execute(
-        """
-        SELECT seq_id, meas_id, plant_id, exec_id, unit_id, test_step_code,
-               spec_version, overall_pass, measurements, measured_at
-        FROM pending_measurements
-        WHERE plant_id = (SELECT plant_id FROM pending_measurements ORDER BY seq_id LIMIT 1)
-        ORDER BY seq_id LIMIT ?
-        """,
-        (batch_size,),
-    ).fetchall()
-    if not rows:
-        return FlushResult(0, 0, 0)
 
-    with psycopg.connect(dsn, connect_timeout=timeout) as pg_conn:
-        for attempt in range(2):
-            try:
-                with pg_conn.transaction(), pg_conn.cursor() as cur:
-                    inserted, statuses = _merge(cur, rows, rows[0][2])
-                break
-            except Exception as exc:
-                # Different timestamps raced across partitions. The receipt PK
-                # picked the winner. Retry once with a new transaction snapshot.
-                if (attempt or getattr(exc, "sqlstate", None) != "23505"
-                        or getattr(getattr(exc, "diag", None), "constraint_name", None) != "ingest_receipts_pkey"):
-                    raise
-
-    # A crash here leaves the original pending. The next run verifies the replay.
+def _acknowledge(sqlite_conn, rows, inserted, statuses) -> FlushResult:
+    # A crash before this leaves the originals pending. The next run verifies the replay.
     inserted_count = replayed = quarantined = 0
     sqlite_conn.execute("BEGIN IMMEDIATE;")
     try:
@@ -293,29 +525,222 @@ def flush_batch_report(
     return FlushResult(inserted_count, replayed, quarantined)
 
 
+def _reject_pending(sqlite_conn, row, refused_by, reason, sqlstate=None) -> FlushResult:
+    sqlite_conn.execute("BEGIN IMMEDIATE;")
+    try:
+        deleted = sqlite_conn.execute(
+            "DELETE FROM pending_measurements WHERE seq_id = ? AND meas_id = ?", row[:2]
+        )
+        if deleted.rowcount:
+            payload = json.loads(_evidence(row[1:]))
+            payload["overall_pass"] = bool(payload["overall_pass"])
+            _reject(sqlite_conn, payload, refused_by, reason, sqlstate)
+        sqlite_conn.execute("COMMIT;")
+    except Exception:
+        sqlite_conn.execute("ROLLBACK;")
+        raise
+    return FlushResult(0, 0, 0, deleted.rowcount)
+
+
+def _deliver(sqlite_conn, pg_conn, rows, data_error) -> FlushResult:
+    """Send the rows. When the server refuses one of them, find it by halves and set it aside."""
+    try:
+        return _acknowledge(sqlite_conn, rows, *_send(pg_conn, rows))
+    except Exception as exc:
+        # A lost connection, a full disk, a missing grant or table hits every row
+        # alike and is not the row's fault: the rows stay in the queue.
+        state = getattr(exc, "sqlstate", None)
+        if not ((state or "")[:2] in ROW_FAULT_CLASSES or (state is None and isinstance(exc, data_error))):
+            raise
+        if len(rows) == 1:
+            reason = getattr(getattr(exc, "diag", None), "message_primary", None) or str(exc)
+            return _reject_pending(sqlite_conn, rows[0], "server", reason, state)
+    half = len(rows) // 2
+    first = _deliver(sqlite_conn, pg_conn, rows[:half], data_error)
+    second = _deliver(sqlite_conn, pg_conn, rows[half:], data_error)
+    return FlushResult(*map(sum, zip(first, second)))
+
+
+def flush_batch_report(
+    sqlite_conn: sqlite3.Connection,
+    batch_size: int = 2000,
+    pg_dsn: str | None = None,
+    connect_timeout: int | None = None,
+    allow_plaintext: bool | None = None,
+    plant_id: int | None = None,
+) -> FlushResult:
+    """Return separate counts only after committing both stores in order.
+
+    One call sends rows of one plant: plant_id, or the plant of the oldest row.
+    """
+    import psycopg  # Lazy import so local SQLite helpers stay stdlib-only
+
+    dsn = pg_dsn if pg_dsn is not None else PG_DSN
+    if not dsn:
+        raise RuntimeError("EDGE_PG_DSN environment variable is required to flush to PostgreSQL.")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    check_connection_security(dsn, allow_plaintext)
+    timeout = connect_timeout if connect_timeout is not None else PG_CONNECT_TIMEOUT
+    rows = sqlite_conn.execute(
+        """
+        SELECT seq_id, meas_id, plant_id, exec_id, unit_id, test_step_code,
+               spec_version, overall_pass, measurements, measured_at
+        FROM pending_measurements
+        WHERE plant_id = coalesce(?, (SELECT plant_id FROM pending_measurements ORDER BY seq_id LIMIT 1))
+        ORDER BY seq_id LIMIT ?
+        """,
+        (plant_id, batch_size),
+    ).fetchall()
+
+    # Queues written by an earlier version were not checked when the row came in.
+    sendable, total = [], FlushResult(0, 0, 0)
+    for row in rows:
+        try:
+            _check_columns(row[1:])
+        except ValueError as exc:
+            refused = _reject_pending(sqlite_conn, row, "worker", str(exc))
+            total = FlushResult(*map(sum, zip(total, refused)))
+        else:
+            sendable.append(row)
+    if not sendable:
+        return total
+
+    with psycopg.connect(dsn, connect_timeout=timeout) as pg_conn:
+        sent = _deliver(sqlite_conn, pg_conn, sendable, getattr(psycopg, "DataError", ()))
+    return FlushResult(*map(sum, zip(total, sent)))
+
+
 def flush_batch_to_postgres(
     sqlite_conn: sqlite3.Connection,
     batch_size: int = 2000,
     pg_dsn: str | None = None,
     connect_timeout: int | None = None,
 ) -> int:
-    """Compatibility wrapper. Return acknowledged rows, never count conflicts as success."""
+    """Compatibility wrapper. Return acknowledged rows, never count conflicts or refusals as success."""
     report = flush_batch_report(sqlite_conn, batch_size, pg_dsn, connect_timeout)
     if report.quarantined:
         raise MeasurementConflict(f"{report.quarantined} measurement(s) quarantined. Inspect measurement_conflicts.")
+    if report.rejected:
+        raise MeasurementRejected(f'{report.rejected} measurement(s) refused. Inspect the table "rejected".')
     return report.acknowledged
 
 
-if __name__ == "__main__":
-    sconn = init_sqlite_buffer()
-    while True:
+def _describe(exc: Exception) -> str:
+    # Driver exceptions may contain full rows, credentials or connection details.
+    state = getattr(exc, "sqlstate", None)
+    return type(exc).__name__ + (f", SQLSTATE {state}" if state else "")
+
+
+def retry_pause(failures: int) -> float:
+    """Seconds to wait after this many failures in a row: 3, 6, 12 ... 60, spread by a fifth."""
+    pause = min(RETRY_MAX_SECONDS, RETRY_FIRST_SECONDS * 2 ** min(max(failures, 1) - 1, 10))
+    return pause * random.uniform(0.8, 1.0)
+
+
+def run_once(sqlite_conn: sqlite3.Connection, **options) -> tuple[FlushResult, list[tuple[int, Exception]]]:
+    """Send one batch for every plant that has rows, so that one refused plant does not hold up the others."""
+    total, errors = FlushResult(0, 0, 0), []
+    plants = [row[0] for row in sqlite_conn.execute(
+        "SELECT plant_id FROM pending_measurements GROUP BY plant_id ORDER BY min(seq_id)")]
+    for plant in plants:
         try:
-            result = flush_batch_report(sconn)
-            if result.quarantined:
-                print(f"[WARN] {result.quarantined} conflict(s) saved in measurement_conflicts", flush=True)
-            if not result.acknowledged:
-                time.sleep(0.5)
+            total = FlushResult(*map(sum, zip(total, flush_batch_report(sqlite_conn, plant_id=plant, **options))))
         except Exception as exc:
-            # Driver exceptions may contain full rows, credentials or connection details.
-            print(f"[WARN] Flush deferred ({type(exc).__name__}). Edge buffering active.", flush=True)
-            time.sleep(3.0)
+            errors.append((plant, exc))
+            state = getattr(exc, "sqlstate", None)
+            if state[:2] in ("08", "53", "57") if state else not isinstance(exc, RuntimeError):
+                break  # The server cannot be reached or is not ready: no use asking for the next plant.
+    return total, errors
+
+
+def _run(sqlite_conn: sqlite3.Connection, allow_plaintext: bool | None) -> int:
+    if not PG_DSN:
+        print("[ERROR] EDGE_PG_DSN is not set. Nothing was sent.", file=sys.stderr, flush=True)
+        return 1
+    try:
+        warning = check_connection_security(PG_DSN, allow_plaintext)
+    except InsecureConnection as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+        return 1
+    if warning:
+        print(f"[WARN] {warning}", flush=True)
+    state = queue_status(sqlite_conn)
+    print(f"[INFO] {state['pending']} waiting, {state['rejected']} rejected, "
+          f"{state['conflicts']} conflicts in the local store", flush=True)
+    failures = 0
+    seen = {name: state[name] for name in ("rejected", "conflicts")}
+    while True:
+        result, errors = FlushResult(0, 0, 0), []
+        try:
+            result, errors = run_once(sqlite_conn, allow_plaintext=allow_plaintext)
+            # Also counts rows refused on the way in by another process.
+            counts = _refused_counts(sqlite_conn)
+            if counts["rejected"] > seen["rejected"]:
+                print(f"[WARN] {counts['rejected'] - seen['rejected']} more row(s) rejected, {counts['rejected']} "
+                      'in total. List them with the command "rejected".', flush=True)
+            if counts["conflicts"] > seen["conflicts"]:
+                print(f"[WARN] {counts['conflicts'] - seen['conflicts']} conflict(s) saved in "
+                      "measurement_conflicts", flush=True)
+            seen = counts
+        except Exception as exc:
+            errors.append((None, exc))
+        if not errors:
+            failures = 0
+            if not any(result):
+                time.sleep(0.5)
+            continue
+        # Another plant got through, so the server works: do not make it wait longer and longer.
+        failures = 1 if any(result) else failures + 1
+        pause = retry_pause(failures)
+        for plant, exc in errors:
+            print(f"[WARN] Flush deferred for plant {plant} ({_describe(exc)}). Edge buffering active, "
+                  f"next attempt in {pause:.0f} s.", flush=True)
+        time.sleep(pause)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Send locally buffered measurements to PostgreSQL.")
+    commands = parser.add_subparsers(dest="command")
+    run = commands.add_parser("run", help="send until stopped (default)")
+    for target in (parser, run):
+        target.add_argument("--allow-plaintext", action="store_true", default=argparse.SUPPRESS,
+                            help="accept a connection to another host that is not verified")
+    commands.add_parser("status", help="show how many rows wait and how many were refused")
+    listing = commands.add_parser("rejected", help="list refused rows with the reason")
+    listing.add_argument("--limit", type=int, default=100)
+    requeue = commands.add_parser("requeue", help="put refused rows back in the queue")
+    which = requeue.add_mutually_exclusive_group(required=True)
+    which.add_argument("--id", type=int, action="append")
+    which.add_argument("--all", action="store_true")
+    args = parser.parse_args(argv)
+    conn = init_sqlite_buffer()
+    try:
+        if args.command in (None, "run"):
+            return _run(conn, True if getattr(args, "allow_plaintext", False) else None)
+        if args.command == "status":
+            answer = queue_status(conn)
+        elif args.command == "rejected":
+            rows = conn.execute(
+                """SELECT rejected_id, rejected_at, last_at, times, refused_by, sqlstate, reason, attempted
+                   FROM rejected ORDER BY rejected_id LIMIT ?""", (max(args.limit, 0),)).fetchall()
+            answer = {**queue_status(conn), "rows": [
+                {"id": r[0], "rejectedAt": r[1], "lastAt": r[2], "times": r[3], "refusedBy": r[4],
+                 "sqlstate": r[5], "reason": r[6], "row": json.loads(r[7])} for r in rows]}
+        else:
+            try:
+                answer = requeue_rejected(conn, None if args.all else args.id)
+            except ValueError as exc:
+                print(f"[ERROR] {exc}", file=sys.stderr)
+                return 1
+        print(json.dumps(answer, indent=2))
+        return 2 if answer.get("stillRejected") else 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

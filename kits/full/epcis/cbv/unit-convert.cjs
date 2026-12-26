@@ -13,6 +13,9 @@
 //      si = (value + offset) * multiplier
 //      target = si / targetMultiplier - targetOffset
 //    and are refused when allowAffine is false (mass-balance ratios).
+//  - A temperature below absolute zero is refused in both directions.
+//  - C62 is a count of things unless the caller states that the number is a
+//    ratio (measurement: 'Dimensionless'): 5 pieces are not 500 percent.
 //  - Deprecated (Rec 20 status D, 71 codes) and marked-for-deletion (status X,
 //    309 codes) unit codes are surfaced explicitly for audit.
 
@@ -35,10 +38,12 @@ const EXTENSIVE_MEASUREMENTS = Object.freeze([
   'Mass', 'Volume', 'AmountOfSubstance', 'Area', 'Length', 'Time', 'Energy', 'ElectricCharge',
 ]);
 
+const UNIT_COUNT = Object.keys(UNITS).length;
 const UNIT_CONVERT_LIMITS = Object.freeze([
-  'Conversions cover only the 112 reviewed UN/CEFACT Rec 20 codes in unit-conversions.json using pinned QUDT conversionMultiplier and conversionOffset factors.',
+  'Conversions cover only the ' + UNIT_COUNT + ' reviewed UN/CEFACT Rec 20 codes in unit-conversions.json using pinned QUDT conversionMultiplier and conversionOffset factors.',
   'Same-dimension units that do not share a CBV MeasurementType (for example Energy JOU and Torque NU) are never converted.',
   'Cross-dimension conversions (for example mass KGM to volume LTR or count C62) require material density or pack ratios outside the unit table and fail closed.',
+  'A count (C62) becomes a percentage or a part-per ratio only when measurement Dimensionless is stated; temperatures below absolute zero are refused.',
   'Deprecated (D) and marked-for-deletion (X) status reflects the pinned 2022-02-01 Rec 20 snapshot, not a live UN/CEFACT lookup.',
 ]);
 
@@ -109,6 +114,14 @@ function sharedMeasurements(fromCode, toCode) {
   return a.measurements.filter(m => setB.has(m));
 }
 
+// The table lists C62 under Count and Dimensionless, P1 (percent), 59 (ppm) and
+// 61 (ppb) under Dimensionless only. Nothing in the data tells a count from a
+// ratio of one, so the caller has to say which it is.
+function countAsRatio(fromCode, toCode) {
+  const isCount = code => UNITS[code].measurements.includes('Count');
+  return isCount(fromCode) !== isCount(toCode);
+}
+
 function convertiblePeers(code, { allowAffine = true } = {}) {
   if (typeof code !== 'string' || !Object.hasOwn(UNITS, code)) return [];
   const entry = UNITS[code];
@@ -116,7 +129,7 @@ function convertiblePeers(code, { allowAffine = true } = {}) {
   return Object.keys(UNITS)
     .filter(other => other !== code &&
       (!UNITS[other].affine || allowAffine) &&
-      sharedMeasurements(code, other).length > 0)
+      sharedMeasurements(code, other).length > 0 && !countAsRatio(code, other))
     .sort();
 }
 
@@ -188,7 +201,7 @@ function canConvert(fromCode, toCode, options = {}) {
   if (options.measurement !== undefined) {
     return shared.includes(options.measurement);
   }
-  return true;
+  return !countAsRatio(fromCode, toCode);
 }
 
 function convertUnit(value, fromCode, toCode, options = {}) {
@@ -205,7 +218,7 @@ function convertUnit(value, fromCode, toCode, options = {}) {
       if (DEPRECATED_X.has(code)) {
         throw new ProfileError(field, `unit code ${code} is marked for deletion in UN/CEFACT Rec 20 (status X)`, 'DEPRECATED_UNIT');
       }
-      throw new ProfileError(field, `unit code ${code} is outside the 112 reviewed conversion table entries`, 'UNKNOWN_UNIT');
+      throw new ProfileError(field, `unit code ${code} is outside the ${UNIT_COUNT} reviewed conversion table entries`, 'UNKNOWN_UNIT');
     }
   }
 
@@ -225,6 +238,11 @@ function convertUnit(value, fromCode, toCode, options = {}) {
   if (options.measurement !== undefined && !shared.includes(options.measurement)) {
     throw new ProfileError('measurement',
       `units ${fromCode} and ${toCode} are not both reviewed under measurement ${options.measurement}`,
+      'INCOMPATIBLE_MEASUREMENT');
+  }
+  if (options.measurement === undefined && countAsRatio(fromCode, toCode)) {
+    throw new ProfileError('to',
+      `${fromCode} -> ${toCode} would turn a count into a ratio; state the measurement Dimensionless if the value is a ratio of one`,
       'INCOMPATIBLE_MEASUREMENT');
   }
   if (!allowAffine && (from.affine || to.affine)) {
@@ -305,6 +323,11 @@ function convertUnit(value, fromCode, toCode, options = {}) {
 
   if (Object.is(converted, -0)) converted = 0;
   if (Object.is(siValue, -0)) siValue = 0;
+  // siValue is in kelvin here. It is exact for every accepted temperature unit,
+  // so -273.15 CEL and -459.67 FAH are exactly zero and still allowed.
+  if (from.measurements.includes('Temperature') && siValue < 0) {
+    throw new ProfileError('value', `${value} ${fromCode} is below absolute zero`, 'BELOW_ABSOLUTE_ZERO');
+  }
 
   return {
     schema: 'epcis/unit-conversion/1.0',

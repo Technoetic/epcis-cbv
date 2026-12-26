@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -13,6 +15,15 @@ WORKER_PATH = Path(__file__).resolve().parent.parent / "kits" / "full" / "edge" 
 spec = importlib.util.spec_from_file_location("edge_store_and_forward", WORKER_PATH)
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+
+
+LOCAL = "host=127.0.0.1 dbname=mes"
+
+
+def row(**change):
+    return {**dict(meas_id=str(uuid.uuid4()), plant_id=10, exec_id=str(uuid.uuid4()), unit_id=str(uuid.uuid4()),
+                   test_step_code="T", spec_version="1", overall_pass=True, measurements={"a": 1},
+                   measured_at="2026-10-01T00:00:00+09:00"), **change}
 
 
 class FakeCopy:
@@ -147,6 +158,19 @@ class EdgeStoreAndForwardTests(unittest.TestCase):
                 worker.enqueue_local(conn, dict(payload, **change))
         self.assertFalse(conn.in_transaction)
 
+    def test_time_without_offset_is_refused_for_that_reason(self):
+        conn = worker.init_sqlite_buffer(":memory:")
+        self.addCleanup(conn.close)
+        payload = row(measured_at="2026-01-01T00:00:00")  # a new ID, so no conflict can hide the cause
+        with self.assertRaisesRegex(ValueError, "UTC offset") as caught:
+            worker.enqueue_local(conn, payload)
+        self.assertNotIsInstance(caught.exception, worker.MeasurementConflict)
+        self.assertEqual(conn.execute("SELECT count(*) FROM pending_measurements").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT count(*) FROM measurement_conflicts").fetchone()[0], 0)
+        # The same row with an offset is accepted: nothing else was wrong with it.
+        self.assertEqual(worker.enqueue_local(conn, dict(payload, measured_at="2026-01-01T00:00:00+00:00")),
+                         payload["meas_id"])
+
     def test_acknowledgement_failure_leaves_pending_and_conflicts_survive_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "queue.db")
@@ -159,15 +183,15 @@ class EdgeStoreAndForwardTests(unittest.TestCase):
             with mock.patch.dict(sys.modules, {"psycopg": fake_pg}):
                 with mock.patch.object(FakeCursor, "fetchall", return_value=[]):
                     with self.assertRaisesRegex(RuntimeError, "Incomplete"):
-                        worker.flush_batch_report(conn, pg_dsn="fixture")
+                        worker.flush_batch_report(conn, pg_dsn=LOCAL)
                 self.assertEqual(conn.execute("SELECT count(*) FROM pending_measurements").fetchone()[0], 1)
                 with mock.patch.object(worker, "_merge", return_value=(set(), {ident: "PAYLOAD_CONFLICT"})):
                     with mock.patch.object(worker, "_quarantine", side_effect=OSError):
                         with self.assertRaises(OSError):
-                            worker.flush_batch_report(conn, pg_dsn="fixture")
+                            worker.flush_batch_report(conn, pg_dsn=LOCAL)
                     self.assertEqual(conn.execute("SELECT count(*) FROM pending_measurements").fetchone()[0], 1)
                     with self.assertRaises(worker.MeasurementConflict):
-                        worker.flush_batch_to_postgres(conn, pg_dsn="fixture")
+                        worker.flush_batch_to_postgres(conn, pg_dsn=LOCAL)
             conn.close()
             reopened = worker.init_sqlite_buffer(path)
             try:
@@ -229,6 +253,245 @@ class EdgeStoreAndForwardTests(unittest.TestCase):
                 self.assertEqual(len(ok_copy), 3)
             finally:
                 conn.close()
+
+
+class ServerError(Exception):
+    def __init__(self, sqlstate, message="refused"):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+        self.diag = types.SimpleNamespace(message_primary=message, constraint_name=None)
+
+
+class RejectedRowTests(unittest.TestCase):
+    """PostgreSQL rules: varchar(n) counts characters and ignores spaces beyond n,
+    jsonb and text have no U+0000, smallint ends at 32767."""
+
+    def setUp(self):
+        self.conn = worker.init_sqlite_buffer(":memory:")
+        self.addCleanup(self.conn.close)
+
+    def count(self, table):
+        return self.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def flush(self, refuse, **options):
+        """Send through a fake _merge. refuse(rows) returns the error the server would raise, or None."""
+        sent = []
+
+        def merge(cur, rows, plant):
+            error = refuse(rows)
+            if error:
+                raise error
+            ids = [str(uuid.UUID(r[1])) for r in rows]
+            sent.extend(ids)
+            return set(ids), dict.fromkeys(ids, "MATCH")
+
+        fake = types.SimpleNamespace(connect=lambda *a, **k: FakeConn([], []))
+        with mock.patch.dict(sys.modules, {"psycopg": fake}), mock.patch.object(worker, "_merge", merge):
+            return worker.flush_batch_report(self.conn, pg_dsn=LOCAL, **options), sent
+
+    def test_rows_the_server_cannot_store_are_kept_with_the_reason(self):
+        for change, reason in (
+            ({"test_step_code": "x" * 49}, "test_step_code has 49 characters, the server column holds 48"),
+            ({"spec_version": "\uac00" * 33}, "spec_version has 33 characters, the server column holds 32"),
+            ({"plant_id": 32768}, "smallint"), ({"plant_id": 1.5}, "whole number"), ({"plant_id": True}, "whole number"),
+            ({"test_step_code": None}, "test_step_code is required"), ({"test_step_code": "a\0b"}, "NUL"),
+            ({"measurements": {"a": ["x\0"]}}, "NUL"), ({"measurements": {"k\0": 1}}, "NUL"),
+            ({"measurements": {"a": "\ud800"}}, "surrogate"), ({"measurements": {"a": float("inf")}}, "JSON"),
+            ({"exec_id": "7"}, "exec_id is not a UUID"), ({"meas_id": "7"}, "meas_id is not a UUID"),
+            ({"measured_at": "0001-01-01T00:00:00+14:00"}, "date"),
+        ):
+            before = self.count("rejected")
+            with self.subTest(reason), self.assertRaisesRegex(worker.MeasurementRejected, reason):
+                worker.enqueue_local(self.conn, row(**change))
+            self.assertEqual(self.count("rejected"), before + 1)
+        incomplete = row()
+        del incomplete["unit_id"]
+        with self.assertRaisesRegex(worker.MeasurementRejected, "missing field 'unit_id'"):
+            worker.enqueue_local(self.conn, incomplete)
+        self.assertEqual(self.count("pending_measurements"), 0)
+        self.assertFalse(self.conn.in_transaction)
+
+    def test_rows_at_the_limits_are_accepted(self):
+        for change in ({"test_step_code": "\uac00" * 48}, {"spec_version": "x" * 32 + "  "}, {"plant_id": 32767},
+                       {"plant_id": "10"}, {"measurements": {"path": "C:\\u0000"}}, {"measurements": "\U0001f321"}):
+            worker.enqueue_local(self.conn, row(**change))
+        self.assertEqual((self.count("pending_measurements"), self.count("rejected")), (6, 0))
+
+    def test_a_repeated_refusal_is_one_row_with_a_counter(self):
+        bad = row(test_step_code="x" * 60)
+        for _ in range(3):
+            with self.assertRaises(worker.MeasurementRejected):
+                worker.enqueue_local(self.conn, bad)
+        self.assertEqual(self.conn.execute("SELECT times, refused_by FROM rejected").fetchall(), [(3, "worker")])
+        # Without an own ID two equal readings are two readings.
+        del bad["meas_id"], bad["measured_at"]
+        for _ in range(2):
+            with self.assertRaises(worker.MeasurementRejected):
+                worker.enqueue_local(self.conn, bad)
+        self.assertEqual(self.count("rejected"), 3)
+
+    def test_one_refused_row_does_not_stop_the_rows_behind_it(self):
+        ids = [worker.enqueue_local(self.conn, row(spec_version=str(i))) for i in range(20)]
+        bad = {ids[0], ids[7], ids[19]}
+        result, sent = self.flush(lambda rows: ServerError("23514", "no partition of relation found for row")
+                                  if bad & {r[1] for r in rows} else None)
+        self.assertEqual(result, (17, 0, 0, 3))
+        self.assertEqual(sorted(sent), sorted(set(ids) - bad))
+        self.assertEqual(self.count("pending_measurements"), 0)
+        kept = self.conn.execute("SELECT meas_id, refused_by, sqlstate, reason, rejected_at FROM rejected").fetchall()
+        self.assertEqual({r[0] for r in kept}, bad)
+        self.assertTrue(all(r[1:4] == ("server", "23514", "no partition of relation found for row") and r[4]
+                            for r in kept))
+
+    def test_errors_that_are_not_the_rows_fault_keep_every_row_waiting(self):
+        for _ in range(4):
+            worker.enqueue_local(self.conn, row())
+        for state in ("08006", "40001", "40P01", "53100", "53300", "57P01", "57P03", "55P03", "25006", "42501", "42P01"):
+            with self.subTest(state), self.assertRaises(ServerError):
+                self.flush(lambda rows: ServerError(state))
+        self.assertEqual((self.count("pending_measurements"), self.count("rejected")), (4, 0))
+
+    def test_rows_queued_by_an_earlier_version_are_checked_before_sending(self):
+        ident = worker.enqueue_local(self.conn, row())
+        worker.enqueue_local(self.conn, row())
+        self.conn.execute("UPDATE pending_measurements SET test_step_code = ? WHERE meas_id = ?", ("x" * 49, ident))
+        result, _ = self.flush(lambda rows: None)
+        self.assertEqual(result, (1, 0, 0, 1))
+        self.assertEqual(self.conn.execute("SELECT meas_id, refused_by FROM rejected").fetchone(), (ident, "worker"))
+
+    def test_requeue_moves_the_row_back_unchanged(self):
+        original = row(measurements={"v": [1, 2.5], "note": "\uc815\uc0c1"}, overall_pass=False)
+        worker.enqueue_local(self.conn, original)
+        before = self.conn.execute("SELECT * FROM pending_measurements").fetchone()[1:]
+        self.flush(lambda rows: ServerError("23503"))
+        with self.assertRaises(worker.MeasurementRejected):
+            worker.enqueue_local(self.conn, row(test_step_code="x" * 49))
+        with self.assertRaisesRegex(ValueError, "99"):
+            worker.requeue_rejected(self.conn, [99])
+        self.assertEqual(worker.requeue_rejected(self.conn), {"requeued": 1, "stillRejected": 1, "conflicts": 0})
+        self.assertEqual(self.conn.execute("SELECT * FROM pending_measurements").fetchone()[1:], before)
+        self.assertEqual(worker.queue_status(self.conn),
+                         {"pending": 1, "oldestPending": before[-1], "rejected": 1, "conflicts": 0})
+        self.assertEqual(self.flush(lambda rows: None)[0], (1, 0, 0, 0))
+
+    def test_a_plant_without_rights_does_not_hold_up_the_others(self):
+        for plant in (10, 20, 30):
+            worker.enqueue_local(self.conn, row(plant_id=plant))
+        seen = []
+
+        def flush(conn, plant_id, **options):
+            seen.append(plant_id)
+            if plant_id == 10:
+                raise ServerError("42501")
+            if plant_id == 20 and len(seen) > 3:
+                raise ServerError("08006")
+            return worker.FlushResult(1, 0, 0)
+
+        with mock.patch.object(worker, "flush_batch_report", flush):
+            total, errors = worker.run_once(self.conn)
+            self.assertEqual((total, [e[0] for e in errors]), ((2, 0, 0, 0), [10]))
+            worker.run_once(self.conn)
+        self.assertEqual(seen, [10, 20, 30, 10, 20])  # no use asking plant 30 on a lost connection
+
+    def test_the_pause_grows_and_has_a_ceiling(self):
+        with mock.patch.object(worker.random, "uniform", return_value=1.0):
+            self.assertEqual([worker.retry_pause(n) for n in (1, 2, 3, 4, 5, 6, 5000)], [3, 6, 12, 24, 48, 60, 60])
+
+
+class ConnectionSecurityTests(unittest.TestCase):
+    """The expected answers follow the libpq documentation, chapter 32.1 and 32.19."""
+
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "EDGE_"))}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_remote_servers_need_a_verified_connection(self):
+        for dsn in ("host=db.example.com dbname=mes", "host=db.example.com sslmode=require",
+                    "postgresql://u:s3cret@db.example.com/mes", "postgres://u:s3cret@192.0.2.7:6432/mes?sslmode=prefer",
+                    "postgresql://u@db.example.com/mes?ssl=true", "host=localhost hostaddr=192.0.2.7 password=s3cret",
+                    "host=localhost,db.example.com password='s3 cret'", "postgresql://u@localhost,db.example.com/mes",
+                    "postgresql:///mes?host=db.example.com", "service=plant password=s3cret",
+                    "host = 'db.example.com' sslmode = 'disable'", "dbname=mes host=[::1", "s3cret",
+                    "postgresql://u:s3cret@[::1/mes", "sslmode=verify-full sslmode=disable host=db.example.com"):
+            with self.subTest(dsn), self.assertRaises(worker.InsecureConnection) as caught:
+                worker.check_connection_security(dsn)
+            self.assertNotIn("s3", str(caught.exception))
+
+    def test_verified_and_local_connections_pass_without_a_warning(self):
+        for dsn in ("host=db.example.com sslmode=verify-full", "postgresql://u:p@db.example.com/mes?sslmode=verify-ca",
+                    "host=127.0.0.1 dbname=mes", "postgresql://u@[::1]:5432/mes", "host=localhost", "dbname=mes",
+                    "host=/var/run/postgresql", "postgresql:///mes?host=%2Ftmp", "host=db.example.com hostaddr=127.0.0.1",
+                    "service=plant sslmode=verify-full", "postgresql://u@%2Ftmp/mes"):
+            with self.subTest(dsn):
+                self.assertIsNone(worker.check_connection_security(dsn))
+
+    def test_the_environment_counts_like_in_libpq(self):
+        with mock.patch.dict(os.environ, {"PGSSLMODE": "verify-full"}):
+            self.assertIsNone(worker.check_connection_security("host=db.example.com"))
+            with self.assertRaises(worker.InsecureConnection):
+                worker.check_connection_security("host=db.example.com sslmode=require")
+        with mock.patch.dict(os.environ, {"PGHOST": "db.example.com"}), self.assertRaises(worker.InsecureConnection):
+            worker.check_connection_security("dbname=mes")
+
+    def test_the_exception_is_explicit_and_warns(self):
+        dsn = "postgresql://u:s3cret@db.example.com/mes"
+        warning = worker.check_connection_security(dsn, allow_plaintext=True)
+        self.assertIn("not verified", warning)
+        self.assertNotIn("s3cret", warning)
+        with mock.patch.dict(os.environ, {"EDGE_PG_ALLOW_PLAINTEXT": "1"}):
+            self.assertIn("not verified", worker.check_connection_security(dsn))
+
+    def test_no_connection_is_opened_when_it_is_refused(self):
+        connect = mock.Mock()
+        conn = worker.init_sqlite_buffer(":memory:")
+        self.addCleanup(conn.close)
+        worker.enqueue_local(conn, row())
+        with mock.patch.dict(sys.modules, {"psycopg": types.SimpleNamespace(connect=connect)}):
+            with self.assertRaises(worker.InsecureConnection):
+                worker.flush_batch_report(conn, pg_dsn="host=db.example.com password=s3cret")
+        connect.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "file modes do not exist on Windows")
+    def test_new_local_store_is_readable_by_the_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "buffer", "q.db")
+            conn = worker.init_sqlite_buffer(path)
+            self.addCleanup(conn.close)
+            worker.enqueue_local(conn, row())
+            for name in (os.path.dirname(path), path, path + "-wal", path + "-shm"):
+                self.assertEqual(os.stat(name).st_mode & 0o077, 0, name)
+
+
+class CommandTests(unittest.TestCase):
+    def test_commands_list_and_requeue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "q.db")
+            conn = worker.init_sqlite_buffer(path)
+            with self.assertRaises(worker.MeasurementRejected):
+                worker.enqueue_local(conn, row(test_step_code="x" * 49))
+            conn.close()
+
+            def call(*args):
+                out = io.StringIO()
+                with mock.patch.object(worker, "SQLITE_PATH", path), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    code = worker.main(list(args))
+                return code, out.getvalue()
+
+            code, text = call("status")
+            self.assertEqual((code, json.loads(text)["rejected"]), (0, 1))
+            code, text = call("rejected")
+            listed = json.loads(text)["rows"][0]
+            self.assertEqual((code, listed["id"], listed["refusedBy"], listed["row"]["test_step_code"]),
+                             (0, 1, "worker", "x" * 49))
+            self.assertIn("49 characters", listed["reason"])
+            code, text = call("requeue", "--id", "1")
+            self.assertEqual((code, json.loads(text)["stillRejected"]), (2, 1))
+            self.assertEqual(call("requeue", "--id", "5"), (1, ""))
+            with mock.patch.object(worker, "PG_DSN", "host=db.example.com password=s3cret"):
+                self.assertEqual(call("run"), (1, ""))
 
 
 if __name__ == "__main__":

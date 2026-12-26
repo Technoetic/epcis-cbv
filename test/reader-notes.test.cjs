@@ -244,6 +244,33 @@ test('a co-occurrence says what it could not take into account', () => {
   assert.deepEqual(['https://id.gs1.org/417/9520123456788', 'urn:epc:id:pgln:9520123.45678', 'https://example.com/partners/7', 'urn:epc:id:pgln:9520123.4567'].map(party), [0, 0, 0, 1]);
 });
 
+test('a sensor report says what it could not take from the readings', () => {
+  const DEVICE = 'https://id.gs1.org/8004/9521234PROBE1', ways = [DEVICE, 'urn:epc:id:giai:9521234.PROBE1', 'https://example.com/8004/9521234PROBE1?v=2'];
+  // Twelve readings of one device, ten minutes apart, each time in another spelling.
+  const series = (change = () => ({})) => Array.from({ length: 12 }, (_, i) => scan(0, 'storing', [PALLET], { eventTime: `2026-12-16T01:${String(i * 4).padStart(2, '0')}:00Z`,
+    sensorElementList: [{ sensorMetadata: { deviceID: ways[i % 3] }, sensorReport: [{ type: 'Temperature', value: 4 + (i % 3) / 10, uom: 'CEL', ...change(i) }] }] }));
+  const run = (events, options, ...more) => sensorTraceAnomaly([doc(events, ...more)], { limits: { min: 2, max: 8 }, ...options });
+  const fine = run(series());
+  assert.deepEqual([fine.series.map(s => [s.key.deviceID, s.points.length]), fine.limitCheck.verdict, fine.reviewRequired, fine.alerts], [[[DEVICE, 12]], 'within', false, []]);
+  // Each finding of the reader stands beside those of the report.
+  const first = more => run(series(i => (i ? {} : more)), { measurement: 'Temperature' });
+  for (const [more, alerts, notices] of [[{ type: 'acme:Shock' }, ['UNKNOWN_SENSOR_TERM 1'], []], [{ type: 'ext:Shock' }, [], ['OWN_SENSOR_TERM 1']],
+    [{ time: '2026-12-16T01:00:01Z' }, ['SENSOR_TIME_AFTER_EVENT 1'], []], [{ deviceID: 'urn:epc:id:giai:952123X.PROBE1' }, ['UNREADABLE_IDENTIFIER 1'], []]]) {
+    const out = first(more);
+    assert.deepEqual([from(out.alerts), from(out.notices)], [alerts, notices], JSON.stringify(more));
+    assert.equal(out.reviewRequired, out.alerts.length > 0);
+  }
+  assert.deepEqual(from(run(series(i => (i ? {} : { deviceID: 'acme:probe:7' })), {}, [CONTEXT, REMOTE]).alerts), ['IDENTIFIER_PREFIX_NOT_READ 1']);
+  // A number of the goods that cannot be read says nothing about a temperature.
+  assert.deepEqual(from(run([...series(), scan(2, 'storing', ['urn:epc:id:sgtin:9521234.0543210.1'])]).alerts), []);
+  // Readings of one lot: what the trace behind the selection is not sure about.
+  const way = [make(0, RAW, [UNIT]), pack(1, PALLET, [UNIT], { eventTime: '2026-12-16T00:30:00Z' })], crate = 'https://id.gs1.org/8003/09521234000037X9';
+  const into = event('TransformationEvent', 2, { inputEPCList: [crate], outputEPCList: [item(0) + '/21/9'] });
+  assert.deepEqual(run([...way, ...series()], { root: RAW }).alerts, []);
+  assert.deepEqual(run([...way, ...series(), into], { root: RAW }).alerts.map(x => x.reason), ['UNKNOWN_INPUT_CONTENTS']);
+  assert.deepEqual(run([...way, ...series(), into]).alerts, []);
+});
+
 test('a chain of corrections says when part of the document was not read', () => {
   const [made, ...rest] = chain(), chainOf = (...more) => identifierRetirementChain({ eventID: made.eventID }, { documents: [doc([made, ...rest], ...more)] });
   assert.deepEqual([chainOf().reviewRequired, chainOf().alerts], [false, undefined]);
@@ -271,6 +298,9 @@ test('the commands repeat it on stderr, in a disclosure and in the exit code', (
     const folded = run('fold', '--file', partial);
     assert.deepEqual([folded.slice(0, 2), folded[2].alerts.map(x => x.reason), folded[2].notices], [[0, line], ['UNREAD_FIELD'], []]);
     assert.deepEqual(run('contracts', 'lotCooccurrence', '--file', partial).slice(0, 2), [0, line]);
+    // Limits decide the exit code of a sensor report, and its line is the same.
+    const warm = path.join(__dirname, '../kits/full/examples/epcis/cold-chain-series.json');
+    assert.deepEqual(run('contracts', 'sensorTraceAnomaly', '--file', warm, '--min', '2', '--max', '8').slice(0, 2), [2, 'epcis: review required — 1 reason(s): ANOMALIES_FOUND']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

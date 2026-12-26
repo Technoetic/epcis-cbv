@@ -435,10 +435,10 @@ test('unit conversion handles exact SI ratios, affine temperatures and strict ph
   assert.equal(auditUnitCode('ZZZ').status, 'unreviewed');
   assert.throws(() => convertUnit(1, '84', 'KPA'), e => e.code === 'DEPRECATED_UNIT');
 
-  // Table report covers all 112 conversions and 71 D / 309 X codes cleanly
+  // Table report covers all 125 conversions and 71 D / 309 X codes cleanly
   const rep = tableReport();
   assert.equal(rep.ok, true);
-  assert.equal(rep.unitConversions.codes, 112);
+  assert.equal(rep.unitConversions.codes, 125);
   assert.deepEqual(rep.unitConversions.affineCodes, ['CEL', 'FAH']);
   assert.equal(rep.unitConversions.deprecatedD, 71);
   assert.equal(rep.unitConversions.deprecatedX, 309);
@@ -637,7 +637,7 @@ test('statusBasis decomposes direct, transformation, container-inferred and retr
 test('cold-chain fixture works cleanly with focus-online and interval-weighted via CLI', () => {
   const res = cliJson(['contracts', 'sensorTraceAnomaly', '--file', coldFile,
     '--method', 'focus-online', '--interval-weighted', '--warmup', '3']);
-  assert.equal(res.prefixMonotonic, true);
+  assert.equal(res.prefixMonotonic, null); // one sample: nothing was scored
   assert.equal(res.parameters.intervalWeighted, true);
   assert.equal(Object.hasOwn(res.parameters, 'windowSize'), false);
 });

@@ -95,7 +95,7 @@ def verify(folder=None):
     conv = json.loads(conv_path.read_bytes())
     conv_units = conv.get("units", {})
     if set(conv_units) != unique:
-        raise ValueError("unit-conversions.json must cover the exact same 112 reviewed codes as unit-table.json")
+        raise ValueError("unit-conversions.json must cover exactly the reviewed codes of unit-table.json")
     for code, entry in conv_units.items():
         factors = qudt_factors.get(code, [])
         triples = {(d, m, o) for _, d, m, o in factors}
