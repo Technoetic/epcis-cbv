@@ -148,6 +148,8 @@ node scripts/epcis.cjs trace --file 내-문서.json --root "https://id.gs1.org/0
 eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 ```
 
+표준에 없는 사내 필드는 `ext:machine`처럼 접두사를 붙이고 그 접두사를 `@context`에 적어야 읽습니다. `--root`의 번호가 파일에 없으면 `ROOT_NOT_OBSERVED`가 나오고, 비슷한 번호가 있으면 `candidates`에 보여 줍니다.
+
 <a name="results"></a>
 
 ## 결과 읽는 법
@@ -157,7 +159,7 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 | 보이는 것 | 뜻 |
 |---|---|
 | `reviewRequired: true` | 답이 틀렸거나 빠졌을 수 있습니다. `alerts`에 적힌 이유를 사람이 확인합니다. |
-| `notices` | 알아 두면 좋은 정상적인 사실입니다. |
+| `notices` | 참고 사항입니다. 답이 틀렸다는 뜻은 아닙니다. |
 | 종료 코드 0 | 명령이 끝났습니다. 검토할 것이 남아 있을 수 있습니다. |
 | 종료 코드 1 | 파일이나 명령이 잘못됐거나, 이 도구가 읽지 못하는 형식입니다. |
 | 종료 코드 2 | 검사 결과가 "아니오"입니다. 낱말이 표준에 맞지 않거나, 해시·서명이 맞지 않거나, 측정값이 정해 준 범위를 벗어난 경우입니다. |

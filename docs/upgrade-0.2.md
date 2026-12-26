@@ -9,7 +9,7 @@
 | 새 Full DB | [install.sql](../kits/full/install.sql)로 월별 파티션과 업무 테이블 15개, 수신·EPCIS 테이블 3개, 감사 테이블 2개를 만듭니다. Superuser 계정이 없으면 [설치 조건](#managed)을 먼저 확인합니다. |
 | 표준 Full v0.1.0 | [이전 스크립트](../kits/full/migrations/from_0_1_0.sql)를 복구한 사본에서 먼저 실행합니다. 수집기와 조회 파일도 같은 버전으로 맞춥니다. |
 | 기본 Full v0.2.0 | [이전 스크립트](../kits/full/migrations/from_0_2_0.sql) 하나로 v0.16.0 스키마까지 옮깁니다. EPCIS 이력의 이전 기준은 [v0.3.0 이전 안내](epcis.md#upgrade)에 있습니다. |
-| 기본 Full v0.3.0~v0.15.x | [이전 스크립트](../kits/full/migrations/from_0_3_0.sql)를 실행합니다. 이 구간의 배포판은 SQL이 같습니다. [바뀌는 내용](#schema-016)을 먼저 읽으세요. |
+| 기본 Full v0.3.0부터 v0.15.x까지 | [이전 스크립트](../kits/full/migrations/from_0_3_0.sql)를 실행합니다. 이 구간의 배포판은 SQL이 같습니다. [바뀌는 내용](#schema-016)을 먼저 읽으세요. |
 | 수정한 Full 스키마 | 기존 역할·소유자, 정책, 트리거, 열 이름과 자료형을 비교합니다. 사용자 변경을 보존한 이전 계획을 검토합니다. |
 | 기존 Lite | 스키마 변경은 없습니다. [질의 파일](../kits/lite/sql/queries)만 교체하고 조회 기준을 확인합니다. 로트 출하 수량을 보려면 `SHIP` 이벤트의 [속성](#lite-ship)도 맞춥니다. |
 
@@ -110,7 +110,7 @@ SELECT to_regclass('trace.ingest_receipts') IS NOT NULL AS since_0_2_0,
 4. 이전 스크립트를 실행하고 아래 표로 확인합니다.
 5. 질의 파일, 수집기와 [파티션 작업](#partitions)을 v0.16.0으로 교체한 뒤 앱과 수집기를 다시 켭니다.
 
-질의 파일을 먼저 바꾸면 안 됩니다. 새 q01, q02, q04, q06, q07, q08, q09는 옮기지 않은 DB에서 오류로 멈춥니다. v0.3.0의 질의 파일은 옮긴 DB에서도 실행되지만 로트로 나간 출하와 `ALERT`를 보여 주지 않습니다.
+질의 파일을 먼저 바꾸면 안 됩니다. 새 질의 파일은 q05를 빼고 모두 옮기지 않은 DB에서 오류로 멈춥니다. (NACH) v0.3.0의 질의 파일은 옮긴 DB에서도 실행되지만 로트로 나간 출하와 `ALERT`를 보여 주지 않습니다.
 
 ```text
 psql -X -v ON_ERROR_STOP=1 -d pgtrace_restored -f kits/full/migrations/from_0_3_0.sql
@@ -197,12 +197,15 @@ ROLLBACK;
 | 이유 | 뜻 | 할 일 |
 |---|---|---|
 | `SHIPPED_WITHOUT_SHIPMENT_LINE` | 시리얼이 출하된 것으로 표시됐지만 어느 출하에도 들어 있지 않아 고객을 모릅니다. | 출하 기록에서 고객을 찾아 `mes.shipment_units`에 넣습니다. |
-| `LOT_USE_NOT_RECORDED` | 로트의 입고량에서 재고를 뺀 양이 장착·변환·출하로 기록된 양보다 많습니다. 기록이 없는 양을 함께 알려 줍니다. (NACH) 단위가 서로 다르면 비교하지 못했다고 알립니다. (NACH) | 빠진 사용이나 출하를 채웁니다. |
+| `SHIPPED_WITH_ITS_LOT` | 시리얼이 있는 제품의 로트 전체가 `mes.shipment_lots`에 수량으로 나갔습니다. 그 시리얼도 출하된 것으로 세고, 출하 번호와 고객을 함께 알려 줍니다. (NACH) | 고객 목록에 없으면 알려 준 `root_lot_id`로 q02를 다시 실행합니다. |
+| `MAY_HAVE_LEFT_WITH_ITS_LOT` | 로트의 일부가 수량으로만 나가서 어느 시리얼이 나갔는지 알 수 없습니다. (NACH) | 공장과 고객 양쪽에서 시리얼을 확인합니다. |
+| `LOT_USE_NOT_RECORDED` | 로트의 입고량에서 재고를 뺀 양이 장착·변환·출하로 기록된 양보다 많습니다. 기록이 없는 양을 함께 알려 줍니다. (NACH) | 빠진 사용이나 출하를 채웁니다. |
+| `LOT_USE_NOT_COMPARED` | 참고 사항입니다. 기록의 단위가 서로 달라 위의 비교를 하지 못했습니다. (NACH) | 단위를 맞추거나 현장 기록과 대조합니다. |
 | `CROSS_PLANT_LINK` | 다른 공장으로 이어진 연결이 있습니다. 이 회수는 그 공장을 찾지 않습니다. 이 공장의 로트가 다른 공장의 제품에 들어간 경우에는 건수만 알려 줍니다. (NACH) | 그 공장에서 회수를 따로 실행하고, [이전 안내](#schema-016)대로 연결을 고칩니다. |
+| `SHIPMENT_WITHOUT_LINE` | 참고 사항입니다. 시리얼도 로트도 적지 않은 출하가 있습니다. (NACH) | 무엇이 나갔는지 확인해 채웁니다. |
 | `EPCIS_DEPARTURES_NOT_READ` | 참고 사항입니다. [EPCIS로만 받은 출하](#epcis-scope)가 있습니다. | `epcis trace`로도 조회합니다. |
 
-- **시리얼과 로트를 섞어 적은 출하:** 시리얼이 있는 제품을 `mes.shipment_lots`에 수량으로만 적으면 어느 시리얼이 나갔는지 알 수 없습니다. q02는 그 시리얼과 함께 로트의 출하와 고객을 `ALERT`로 알립니다. (NACH) 로트 전체가 나갔으면 q03은 그 시리얼에 보류를 걸지 않고, 일부만 나갔으면 공장에 있을 수 있으므로 보류 대상에 남깁니다. (NACH)
-- **명세가 없는 출하:** 시리얼도 로트도 적지 않은 출하는 참고 사항으로 알립니다. (NACH) 무엇이 나갔는지 확인해 채우세요.
+로트 전체가 수량으로 나갔으면 q03은 그 시리얼에 보류를 걸지 않습니다. (NACH) 일부만 나갔으면 공장에 있을 수 있으므로 보류 대상에 남깁니다. (NACH)
 
 <a id="audit"></a>
 
@@ -216,7 +219,7 @@ ROLLBACK;
 | `trace.unit_genealogy` · `trace.operation_executions` · `trace.test_measurements` | 모든 열의 수정·삭제 | 최초 입력. 행 자체에 시각이 있고 건수가 많습니다. |
 | `mes.material_lots` | `remaining_qty`를 제외한 모든 열의 수정과 삭제 | 최초 입력, 재고 증감 |
 | `mes.serialized_units` | `last_op_seq`와 `updated_at`을 제외한 모든 열의 수정과 삭제 | 최초 입력, 공정 진행 번호 |
-| `trace.epcis_events` | 오류 선언과 그 뒤의 모든 변경 (NACH) | 사건의 최초 수집. 원문, 선언과 각각의 수집 시각은 `trace.epcis_history`에서 볼 수 있습니다. |
+| `trace.epcis_events` · `trace.epcis_materials` | 모든 열의 수정·삭제. 오류 선언도 여기에 들어갑니다. (NACH) | 사건의 최초 수집. 원문, 선언과 각각의 수집 시각은 `trace.epcis_history`에서 볼 수 있습니다. |
 
 기준 정보(`master.*`), 작업 지시(`mes.work_orders`), 월별 파티션의 이동과 테이블 소유자의 `TRUNCATE`는 기록하지 않습니다. EPCIS 변환을 새로 수집하거나 정정하면 q02의 결과도 달라집니다. 누가 왜 바꿨는지 남기려면 트랜잭션에서 `app.user_id`와 `app.change_reason`을 설정합니다. 설정하지 않으면 `SYSTEM`과 `SYSTEM_OP`로 남고, DB 로그인 이름은 언제나 함께 기록합니다.
 
@@ -245,7 +248,7 @@ python kits/full/edge/edge_store_and_forward.py rejected
 python kits/full/edge/edge_store_and_forward.py requeue --id 3
 ```
 
-`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 세 명령은 저장소를 새로 만들지 않습니다. `EDGE_SQLITE_PATH`의 파일이 없으면 찾은 경로를 알리고 종료 코드 3으로 끝납니다. (NACH)
+`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다. (NACH)
 
 **접속 주소:** 다른 컴퓨터의 서버에 접속할 때는 `EDGE_PG_DSN`에 `sslmode=verify-full` 또는 `verify-ca`가 있어야 합니다. 없으면 수집기가 시작하지 않습니다. 암호화하지 않는 내부망을 그대로 써야 하면 `--allow-plaintext`나 `EDGE_PG_ALLOW_PLAINTEXT=1`로 허용하며, 시작할 때마다 경고합니다. 기존 수집기를 v0.16.0으로 바꾸기 전에 이 값을 먼저 확인하세요. 비밀번호에 `/`나 `@`가 있으면 `%2F`, `%40`으로 적습니다.
 
@@ -293,6 +296,6 @@ with psycopg.connect(dbname="pgtrace_demo", host="127.0.0.1") as db:
 예상 결과는 입력·재전송·정정 순으로 `(1, 0, 0)`, `(1, 0, 1)`이고 내보낸 이벤트는 2개입니다. 원문은 유지하고 정정 선언이 붙은 변환은 유효 계보에서 제외합니다. `SUP-LOT-99881`의 대상 완제품은 첫 입력 후 3개, 정정 후 2개입니다.
 
 - 표준 컨텍스트의 EPCISDocument 2.0 중 양쪽 입력과 출력이 모두 있는 TransformationEvent만 지원합니다. 이벤트 ID와 명시한 시간대, 양수인 수량이 필요합니다. 단위가 없는 개수는 EA로 다룹니다. 단위 변환과 원료별 투입 비율의 추정은 하지 않습니다.
-- 한 번에 1~1,000개 이벤트를 가져옵니다. 같은 transformationID를 여러 활성 이벤트로 나누는 표현, 원격 컨텍스트 해석, 다른 이벤트 유형과 저장소 REST API는 지원 범위 밖입니다. 내보내기는 공장별 이벤트 전체를 새 문서에 담으므로 대량 교환 시 수신 측 제한에 맞게 나누세요.
+- 한 번에 이벤트 1,000개까지 가져옵니다. 같은 transformationID를 여러 활성 이벤트로 나누는 표현, 원격 컨텍스트 해석, 다른 이벤트 유형과 저장소 REST API는 지원 범위 밖입니다. 내보내기는 공장별 이벤트 전체를 새 문서에 담으므로 대량 교환 시 수신 측 제한에 맞게 나누세요.
 - 오류 선언이 참조하는 정정은 같은 공장에 있거나 같은 입력에 포함돼야 합니다. 누락·자기 참조·순환 참조, 기존 ID의 내용 변경과 기존 매핑 변경을 거부합니다. 이벤트 시각은 마이크로초까지 사용합니다.
 - 외부 문서는 신뢰된 상위 시스템에서 [GS1 공식 스키마](https://github.com/gs1/EPCIS/blob/6f71468231838e424bb5dfa836e006e8dc69615c/EPCIS-JSON-Schema.json)와 현장별 필수 속성으로 검증하고, 요청 크기와 공장 접근 권한을 제한하세요. 수집 함수는 지원하는 하위 집합의 업무 조건을 확인합니다. 세션의 `app.plant_id` 값은 신뢰된 서비스가 인증한 공장에 한해 설정해야 합니다. 이 값만으로 호출자를 인증할 수는 없습니다.
