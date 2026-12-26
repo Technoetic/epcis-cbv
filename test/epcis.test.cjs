@@ -40,7 +40,9 @@ test('all five event types, versioned and canonical contexts, scalar extensions 
     for (const context of [url, [url]]) assert.equal(validateDocument({ ...r7, '@context': context }).length, 8);
   }
   assert.equal(validateDocument(sensor)[0].sensorElementList[0].sensorReport[0].meanValue, 3.8);
-  for (const context of [[], [PINNED, 'https://example.org/context'], [PINNED, { action: 'https://example.org/' }],
+  // Another context address is allowed. Nothing is fetched, and the result says so.
+  assert.deepEqual(history([{ ...r7, '@context': [PINNED, 'https://example.org/context'] }]).alerts.map(x => x.reason), ['CONTEXT_NOT_READ']);
+  for (const context of [[], [PINNED, { action: 'https://example.org/' }],
     [PINNED, { ext: 'file:///local/' }], 'https://example.org/unsafe']) {
     assert.throws(() => validateDocument({ ...r7, '@context': context }));
   }
@@ -360,12 +362,16 @@ test('sensor observation times cannot exceed eventTime or form an empty interval
     const d = structuredClone(sensor);
     const element = rows(d)[0].sensorElementList[0];
     mutate(element.sensorMetadata, element.sensorReport[0]);
-    assert.throws(() => validateDocument(d));
+    return d;
   };
-  testTime(meta => { meta.endTime = meta.startTime; });
-  testTime(meta => { meta.endTime = '2027-01-01T00:00:00Z'; });
-  testTime(meta => { meta.time = '2027-01-01T00:00:00Z'; });
-  testTime((_, r) => { r.time = '2027-01-01T00:00:00Z'; });
+  assert.throws(() => validateDocument(testTime(meta => { meta.endTime = meta.startTime; })), /interval/);
+  // Examples of GS1 have times after the event, so the document is read and
+  // the result asks for a review.
+  assert.deepEqual(history([sensor]).alerts, []);
+  for (const mutate of [meta => { meta.endTime = '2027-01-01T00:00:00Z'; }, meta => { meta.time = '2027-01-01T00:00:00Z'; },
+    (_, r) => { r.time = '2027-01-01T00:00:00Z'; }]) {
+    assert.deepEqual(history([testTime(mutate)]).alerts.map(x => [x.reason, x.count]), [['SENSOR_TIME_AFTER_EVENT', 1]]);
+  }
 });
 
 test('offline HTML exercise derives each screen from the replay and refuses to overwrite', () => {

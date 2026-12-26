@@ -1,8 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { CBV, check, term } = require('./profile.cjs');
-const { classify } = require('./cbv/fields.cjs');
+const { CBV, check, classify, term } = require('./profile.cjs');
 const { validateEvent } = require('./validate.cjs');
 
 // CBV 2.0 `8.9, restricted to the forms documented in docs/epcis.md.
@@ -49,7 +48,7 @@ function identity(value) {
 
 function vocabulary(kind, value) {
   const short = term(kind, value);
-  check(!/^(ext|x_[a-zA-Z0-9_]+):/.test(short), 'hash', 'expand the extension prefix with cbv normalize --to web');
+  check(!short.includes(':') || /^(?:https?:\/\/|urn:)/i.test(short), 'hash', 'expand the extension prefix with cbv normalize --to web');
   return short.includes(':') ? short : CBV + kind + '-' + short;
 }
 
@@ -67,6 +66,7 @@ function extensions(obj, ext) {
   return ordered(Object.keys(obj).filter(k => k.includes(':')).map(k => {
     const [prefix, local] = k.split(':');
     check(Object.hasOwn(ext, prefix), 'hash', 'unknown namespace');
+    check(obj[k] !== null && typeof obj[k] !== 'object', 'hash', 'extensions with lists or objects are not hashed', 'Unsupported');
     return pair('{' + ext[prefix] + '}' + local, typeof obj[k] === 'number' ? numeric(obj[k]) : obj[k]);
   }));
 }
@@ -81,7 +81,7 @@ function sensor(name, obj, ext) {
     if (/^(time|startTime|endTime)$/.test(k)) value = date(value);
     else if (k === 'type' || k === 'component') {
       const { entry, form } = classify(k === 'type' ? 'MeasurementType' : 'Comp', value, ext);
-      check(form === 'compact' || form === 'web' || (form === 'extension' && /^https?:\/\//.test(value)),
+      check(form === 'compact' || form === 'web' || form === 'curie' || (form === 'extension' && /^https?:\/\//.test(value)),
         'hash', 'unsupported sensor vocabulary or CURIE');
       if (entry) value = entry.web;
     } else if (typeof value === 'number') value = numeric(value);

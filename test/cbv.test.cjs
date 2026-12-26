@@ -24,10 +24,10 @@ const reports = e => e.sensorElementList[0].sensorReport;
 const result = (doc, mode) => review([doc], mode);
 const codes = r => r.findings.map(f => f.code);
 
-test('40 synthetic documents produce the expected per-profile outcomes and diagnostic codes', () => {
+test('50 synthetic documents produce the expected per-profile outcomes and diagnostic codes', () => {
   const { verify } = require('../scripts/verify-cbv.cjs');
   const { cases, compliant, compatible } = verify();
-  assert.deepEqual([cases, compliant, compatible], [40, 15, 20]);
+  assert.deepEqual([cases, compliant, compatible], [50, 20, 26]);
 });
 
 test('all 180 compact terms and web IRIs are reversible. Only 106 have typed URNs', () => {
@@ -120,8 +120,11 @@ test('sending, receiving and EPCIS-only policy distinguish missing, optional and
   e.eventID = 'https://example.org/event/E1';
   assert.deepEqual(codes(result(d)), ['EventIDShape']);
   assert.equal(result(d, 'compatible').valid, true);
+  // CBV 2.0 section 8.9: an event is not required to have an ID.
   delete e.eventID;
-  assert.equal(result(d, 'compatible').valid, false);
+  assert.deepEqual(codes(result(d)), ['NoEventID']);
+  assert.equal(result(d).valid, true);
+  assert.deepEqual(result(d, 'compatible').findings, []);
   assert.throws(() => result(d, 'off'));
 });
 
@@ -223,8 +226,11 @@ test('measurements, alerts and components have distinct namespace, case, type an
   v.uom = 'XYZ';
   assert.deepEqual(codes(result(d)), ['UnitNotChecked']);
   v.uom = 'CEL';
-  v.type = 'https://gs1.org/voc/Temperature';
-  assert.deepEqual(codes(result(d)), ['LegacyVocNamespace']);
+  // CBV 2.0 section 7.7 writes a measurement type in these ways.
+  for (const type of ['https://gs1.org/voc/Temperature', 'gs1:Temperature']) {
+    v.type = type;
+    assert.deepEqual(codes(result(d)), []);
+  }
   v.type = 'x_plant:Probe';
   assert.deepEqual(codes(result(d)), ['UnboundPrefix']);
   d['@context'].push({ x_plant: 'https://example.org/vocab/' });
@@ -349,7 +355,7 @@ test('party match holds ambiguous identities, reserved aliases and additional RD
   }
   d['@context'].push({ ext: 'https://ref.gs1.org/cbv/' });
   first(d).destinationList.push({ type: 'ext:SDT-owning_party', destination: 'urn:epc:id:pgln:0614141.00002' });
-  assert.equal(matchParty(d, map, legal).reason, 'ShipmentReview');
+  assert.throws(() => matchParty(d, map, legal), e => e.code === 'Unsupported' && /prefix of your own/.test(e.reason));
   const x = sample('route');
   first(x).epcList = [first(x).destinationList[0].destination];
   assert.equal(matchParty(x, map, legal).reason, 'ShipmentReview');

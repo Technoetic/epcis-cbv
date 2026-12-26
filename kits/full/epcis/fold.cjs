@@ -19,8 +19,9 @@ function excludedAtCutoff(state, id) { return excludedRecords.get(state)?.get(id
 // never modified and missing replacements are never fabricated.
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { PINNED, check, byTime, context, instant } = require('./profile.cjs');
-const { validateDocument } = require('./validate.cjs');
+const { check, byTime, instant } = require('./profile.cjs');
+const { assertions } = require('./eventid.cjs');
+const { notes } = require('./notes.cjs');
 const { contentKey } = require('./hash.cjs');
 
 // Opt-in content-key tie-break: same instant is ordered by SHA-256 of the
@@ -45,35 +46,30 @@ function foldState(documents, options = {}) {
   const eventCutoff = eventRaw === undefined || eventRaw === null ? null : instant(eventRaw, 'asOfEventTime');
   const recordCutoff = recordRaw === undefined || recordRaw === null ? null : instant(recordRaw, 'asOfRecordTime');
 
+  const note = notes();
   const rows = new Map();
-  const prefixes = new Map();
+  const { rows: events, context } = assertions(documents, note);
   let replayed = 0;
-  for (const doc of documents) {
-    const events = validateDocument(doc, true);
-    for (const [k, v] of Object.entries(context(doc['@context']))) {
-      check(!prefixes.has(k) || prefixes.get(k) === v, '@context', 'conflicting extension prefix', 'Conflict');
-      prefixes.set(k, v);
+  for (const { event, derived } of events) {
+    const { eventID, errorDeclaration, recordTime, ...data } = event;
+    let row = rows.get(eventID);
+    if (!row) {
+      row = { data };
+      rows.set(eventID, row);
     }
-    for (const event of events) {
-      const { eventID, errorDeclaration, recordTime, ...data } = event;
-      let row = rows.get(eventID);
-      if (!row) {
-        row = { data };
-        rows.set(eventID, row);
-      }
-      check(isDeepStrictEqual(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
-      const slot = errorDeclaration ? 'declaration' : 'original';
-      const recordKey = slot + 'RecordTime';
-      const at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
-      if (row[slot]) {
-        check(isDeepStrictEqual(row[slot].errorDeclaration, errorDeclaration),
-          'errorDeclaration', 'cannot replace a declaration', 'Conflict');
-        replayed++;
-        if (at !== null && (row[recordKey] === null || at < row[recordKey])) row[recordKey] = at;
-      } else {
-        row[slot] = event;
-        row[recordKey] = at;
-      }
+    check(derived || isDeepStrictEqual(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
+    const slot = errorDeclaration ? 'declaration' : 'original';
+    const recordKey = slot + 'RecordTime';
+    const at = recordTime === undefined ? null : instant(recordTime, 'recordTime');
+    if (row[slot]) {
+      check(isDeepStrictEqual(row[slot].errorDeclaration, errorDeclaration),
+        'errorDeclaration', 'cannot replace a declaration', 'Conflict');
+      replayed++;
+      if (derived) note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once with the same content and is counted once', { eventID });
+      if (at !== null && (row[recordKey] === null || at < row[recordKey])) row[recordKey] = at;
+    } else {
+      row[slot] = event;
+      row[recordKey] = at;
     }
   }
 
@@ -178,7 +174,7 @@ function foldState(documents, options = {}) {
   const asOf = { eventTime: eventRaw ?? null, recordTime: recordRaw ?? null };
   const state = {
     raw, effective, replayed, absentOriginals, unresolved: [...unresolved],
-    context: prefixes.size ? [PINNED, Object.fromEntries(prefixes)] : [PINNED],
+    context, ...note.result(),
     asOf,
     bitemporal: {
       asOf,

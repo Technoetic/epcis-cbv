@@ -1,36 +1,33 @@
 'use strict';
 
 const { isDeepStrictEqual } = require('node:util');
-const { PINNED, check, byTime, context } = require('./profile.cjs');
-const { validateDocument } = require('./validate.cjs');
+const { check, byTime } = require('./profile.cjs');
+const { assertions } = require('./eventid.cjs');
+const { notes } = require('./notes.cjs');
 
 // An eventID has one assertion and at most one error declaration. A filtered
 // query response may contain just the declaration. Never fabricate its original.
 function history(documents) {
+  const note = notes();
   const rows = new Map();
-  const prefixes = new Map();
+  const { rows: events, context } = assertions(documents, note);
   let replayed = 0;
-  for (const doc of documents) {
-    const events = validateDocument(doc, true);
-    for (const [k, v] of Object.entries(context(doc['@context']))) {
-      check(!prefixes.has(k) || prefixes.get(k) === v, '@context', 'conflicting extension prefix', 'Conflict');
-      prefixes.set(k, v);
+  for (const { event, derived } of events) {
+    const { eventID, errorDeclaration, recordTime, ...data } = event;
+    let row = rows.get(eventID);
+    if (!row) {
+      row = { data };
+      rows.set(eventID, row);
     }
-    for (const event of events) {
-      const { eventID, errorDeclaration, recordTime, ...data } = event;
-      let row = rows.get(eventID);
-      if (!row) {
-        row = { data };
-        rows.set(eventID, row);
-      }
-      check(isDeepStrictEqual(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
-      const slot = errorDeclaration ? 'declaration' : 'original';
-      if (row[slot]) {
-        check(isDeepStrictEqual(row[slot].errorDeclaration, errorDeclaration),
-          'errorDeclaration', 'cannot replace a declaration', 'Conflict');
-        replayed++;
-      } else row[slot] = event;
-    }
+    // A derived ID already means the same content, maybe in another spelling.
+    check(derived || isDeepStrictEqual(row.data, data), 'eventID', 'different content for the same ID', 'Conflict');
+    const slot = errorDeclaration ? 'declaration' : 'original';
+    if (row[slot]) {
+      check(isDeepStrictEqual(row[slot].errorDeclaration, errorDeclaration),
+        'errorDeclaration', 'cannot replace a declaration', 'Conflict');
+      replayed++;
+      if (derived) note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once with the same content and is counted once', { eventID });
+    } else row[slot] = event;
   }
 
   const raw = [], effective = [], absentOriginals = [], unresolved = new Set();
@@ -58,7 +55,7 @@ function history(documents) {
   check(ready.length === rows.size, 'correctiveEventIDs', 'cycle in corrections', 'Conflict');
   return {
     raw: raw.sort(byTime), effective: effective.sort(byTime), replayed, absentOriginals,
-    unresolved: [...unresolved], context: prefixes.size ? [PINNED, Object.fromEntries(prefixes)] : [PINNED],
+    unresolved: [...unresolved], context, ...note.result(),
   };
 }
 

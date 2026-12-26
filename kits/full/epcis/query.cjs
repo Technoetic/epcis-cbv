@@ -1,6 +1,7 @@
 'use strict';
 
 const { TYPES, check, object, list, instant, byTime, uri, term } = require('./profile.cjs');
+const { asWritten } = require('./eventid.cjs');
 
 const fields = {
   eventType: e => [e.type],
@@ -60,8 +61,8 @@ function predicate(key, value) {
   if (specific) {
     const [, name, type] = specific;
     const kind = name === 'bizTransaction' ? 'BTT' : 'SDT';
-    term(kind, type, key);
-    extract = e => e[name + 'List']?.filter(x => x.type && term(kind, x.type) === type).map(x => x[name]);
+    const wanted = term(kind, type, key);
+    extract = e => e[name + 'List']?.filter(x => x.type && term(kind, x.type) === wanted).map(x => x[name]);
   }
   check(extract, 'query', 'unsupported query parameter');
   const want = new Set(list(value, key, 1).map(x => normalize(key, x)));
@@ -93,9 +94,11 @@ function compile(query) {
   };
 }
 
+// Events go out as their author wrote them, without an ID that was only
+// derived here to join them.
 function queryDocument(context, eventList, queryName = 'SimpleEventQuery') {
   return { '@context': context, type: 'EPCISQueryDocument', schemaVersion: '2.0',
-    creationDate: new Date().toISOString(), epcisBody: { queryResults: { queryName, resultsBody: { eventList } } } };
+    creationDate: new Date().toISOString(), epcisBody: { queryResults: { queryName, resultsBody: { eventList: eventList.map(asWritten) } } } };
 }
 
 function parameters(params) {

@@ -39,8 +39,15 @@ for (const [group, fields] of Object.entries(GROUPS)) {
   }
 }
 
+// The CBV asks for gs1:Temperature or https://gs1.org/voc/Temperature (section
+// 7.6.1), the 2.0.1 context expands to https://ref.gs1.org/voc/, and any JSON-LD
+// reader also accepts cbv:BizStep-shipping. All of them are the same term.
 function lookup(spelling) {
-  return index.get(spelling);
+  const hit = index.get(spelling);
+  if (hit || typeof spelling !== 'string') return hit;
+  const [, prefix, host, name] = /^(?:(cbv|gs1):|https:\/\/((?:www\.)?gs1\.org)\/voc\/)(.+)$/.exec(spelling) || [];
+  const web = name && index.get((prefix === 'cbv' ? CBV : VOC) + name);
+  return web && { entry: web.entry, form: host ? 'web' : 'curie' };
 }
 
 // A URI in a reserved namespace cannot become a private term by changing

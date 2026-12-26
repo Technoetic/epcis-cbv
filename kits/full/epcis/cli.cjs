@@ -3,12 +3,12 @@
 const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
 const { history } = require('./history.cjs');
-const { readJSON, capture } = require('./input.cjs');
+const { readJSON, reviewLine, capture } = require('./input.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { trace } = require('./trace.cjs');
 const { eventHash } = require('./hash.cjs');
 const { database } = require('./postgres.cjs');
-const { envelope } = require('./validate.cjs');
+const { envelope, documentErrors } = require('./validate.cjs');
 const { foldState } = require('./fold.cjs');
 const { queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
 
@@ -99,6 +99,42 @@ function output(value) {
   console.log(JSON.stringify(value, null, 2));
 }
 
+const PROFILE = 'pg-traceability/epcis/2.0';
+const MAX_ERRORS = 20;
+// What is wrong with the documents, at most one entry per event. The first
+// one also goes to stderr, where a single error always went.
+function refused(errors, documents) {
+  output({ profile: PROFILE, valid: false, documents, errors: errors.slice(0, MAX_ERRORS), omittedErrors: Math.max(0, errors.length - MAX_ERRORS) });
+  const [{ path: where, reason }] = errors;
+  console.error(where + ' — ' + reason + (errors.length > 1 ? ' (and ' + (errors.length - 1) + ' more, see stdout)' : ''));
+  process.exitCode = 1;
+}
+
+function validate(docs, target) {
+  const found = docs.flatMap((doc, i) => documentErrors(doc, true).map(e => ({ document: i, ...e })));
+  if (found.length) return refused(found, docs.length);
+  let h;
+  try {
+    h = history(docs);
+  } catch (e) {
+    if (!(e instanceof ProfileError)) throw e;
+    return refused([{ path: e.path, code: e.code, reason: e.reason }], docs.length);
+  }
+  const result = { profile: PROFILE, valid: true, reviewRequired: h.alerts.length > 0, documents: docs.length,
+    assertionsAndDeclarations: h.raw.length, effective: h.effective.length, replayed: h.replayed,
+    absentOriginals: h.absentOriginals, unresolvedCorrections: h.unresolved,
+    byType: Object.fromEntries([...new Set(h.raw.map(e => e.type))].map(k => [k, h.raw.filter(e => e.type === k).length])),
+    alerts: h.alerts, notices: h.notices };
+  if (!h.raw.length) process.exitCode = 3;
+  if (target) {
+    check(target === '1.2', 'target', 'only the optional 1.2 loss review is supported');
+    result.lossReview = { target: '1.2', conversionPerformed: false, risks: docs.map(d => legacyRisks(envelope(d, true).events)) };
+    if (result.lossReview.risks.some(x => x.length)) process.exitCode = 2;
+  }
+  output(result);
+  reviewLine(result);
+}
+
 async function run(argv) {
   if (argv[0] === 'cbv') return require('./cbv/cli.cjs').run(argv.slice(1));
   if (!argv.length || argv.includes('--help') || argv.includes('-h')) return console.log(HELP);
@@ -177,8 +213,10 @@ async function run(argv) {
       { effective: !!opts.effective,
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
-    return output(doc);
+    output(doc);
+    return reviewLine({ alerts: h.alerts, reviewRequired: h.alerts.length > 0 });
   }
+  if (command === 'validate') return validate(docs, opts.target);
   const inputDocs = db ? [await db.query({})] : docs;
   let h = history(inputDocs);
   if (command === 'trace') {
@@ -205,16 +243,6 @@ async function run(argv) {
     }
     return output(result);
   }
-  const result = { profile: 'pg-traceability/epcis/2.0', valid: true, documents: docs.length,
-    assertionsAndDeclarations: h.raw.length, effective: h.effective.length, replayed: h.replayed,
-    absentOriginals: h.absentOriginals, unresolvedCorrections: h.unresolved,
-    byType: Object.fromEntries([...new Set(h.raw.map(e => e.type))].map(k => [k, h.raw.filter(e => e.type === k).length])) };
-  if (opts.target) {
-    check(opts.target === '1.2', 'target', 'only the optional 1.2 loss review is supported');
-    result.lossReview = { target: '1.2', conversionPerformed: false, risks: docs.map(d => legacyRisks(envelope(d, true).events)) };
-    if (result.lossReview.risks.some(x => x.length)) process.exitCode = 2;
-  }
-  return output(result);
 }
 
 function report(error) {

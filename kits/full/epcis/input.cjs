@@ -33,7 +33,8 @@ function parseJSON(bytes, limit = MAX_BYTES) {
         let k;
         try { k = JSON.parse(text.slice(begin, i + 1)); }
         catch { throw new ProfileError('JSON', 'invalid key'); }
-        check(!stack.at(-1).has(k), 'JSON', 'duplicate key');
+        check(!stack.at(-1).has(k), 'JSON', 'duplicate key' + (/^[\w.:@-]{1,60}$/.test(k) ? ' "' + k + '"' : '') +
+          '. JSON leaves open which of the two values counts, so this tool reads neither. Remove one of them', 'Unsupported');
         stack.at(-1).add(k);
       }
     }
@@ -93,6 +94,12 @@ function receiptText(value) {
   return text;
 }
 
+// One line on stderr, so that a report on stdout is not read past its alerts.
+function reviewLine(report) {
+  const reasons = [...new Set((report.alerts || []).map(a => a.reason))];
+  if (report.reviewRequired) console.error('epcis: review required — ' + reasons.length + ' reason(s): ' + reasons.join(', '));
+}
+
 async function capture(store, doc, policy = 'rollback', cbv) {
   if (cbv !== undefined) modeName(cbv);
   const { events, ext } = envelope(doc);
@@ -105,6 +112,8 @@ async function capture(store, doc, policy = 'rollback', cbv) {
       const path = 'eventList[' + index + ']';
       if (cbv) enforce(event, ext, path, cbv);
       else validateEvent(event, ext, path);
+      check('eventID' in event, path + '.eventID', 'missing. eventID is optional in EPCIS, but the database keeps every event under its ID. ' +
+        'Add a UUID such as urn:uuid:…, or the Event Hash ID that epcis hash prints', 'Unsupported');
       indices.push(index);
       accepted.push(event);
     } catch (e) {
@@ -118,4 +127,4 @@ async function capture(store, doc, policy = 'rollback', cbv) {
   return { ...stats, rejected: errors.length, errors: errors.sort((a, b) => a.index - b.index) };
 }
 
-module.exports = { MAX_BYTES, parseJSON, readJSON, readReceipt, receiptText, MAX_RECEIPT_BYTES, capture };
+module.exports = { MAX_BYTES, parseJSON, readJSON, readReceipt, receiptText, reviewLine, MAX_RECEIPT_BYTES, capture };
