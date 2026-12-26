@@ -121,18 +121,22 @@ function namesMany(value) {
 
 /**
  * Why an identifier is not the GS1 identifier that it looks like, or null.
- * { reason, sure, own }: sure is false for an address on a private domain, which
- * may only look like a GS1 Digital Link. own is true for one with a valid key
- * and names of the company behind it.
+ * { reason, sure, own, reserved }: sure is false for an address on a private
+ * domain, which may only look like a GS1 Digital Link. own is true for one with
+ * a valid key and names of the company behind it, and for a name of one's own
+ * where only GS1 defines names (reserved): both are usable as plain text.
  */
 function flaw(value) {
   const { problem } = describe(value);
   if (problem) return { reason: problem, sure: true };
-  // CBV 2.0 section 8.5.3: a business transaction named under a GLN.
-  if (/^urn:epcglobal:cbv:bt:/i.test(value)) {
-    const gln = /^urn:epcglobal:cbv:bt:(\d{13}):[^:]+$/i.exec(value)?.[1];
-    if (!gln) return { reason: 'expected urn:epcglobal:cbv:bt:<GLN of 13 digits>:<number without a colon>', sure: true };
-    return validCheckDigit(gln) ? null : { reason: 'invalid GS1 check digit in the GLN of the business transaction', sure: true };
+  // CBV 2.0 sections 8.5.3 and 8.8.3: a business transaction or a transformation
+  // named under a GLN. Section 6.2 allows no other identifier of this kind.
+  if (/^urn:epcglobal:/i.test(value)) {
+    const kind = /^urn:epcglobal:cbv:(bt|xform):/i.exec(value)?.[1].toLowerCase();
+    if (!kind) return { reason: 'only GS1 defines names that start with urn:epcglobal:, and this is no identifier of the CBV. Use an address or a urn:uuid: of your own', sure: true, own: true, reserved: true };
+    const gln = /^urn:epcglobal:cbv:[a-z]+:(\d{13}):[^:]+$/i.exec(value)?.[1];
+    if (!gln) return { reason: 'expected urn:epcglobal:cbv:' + kind + ':<GLN of 13 digits>:<number without a colon>', sure: true };
+    return validCheckDigit(gln) ? null : { reason: 'invalid GS1 check digit in the GLN of the ' + { bt: 'business transaction', xform: 'transformation' }[kind], sure: true };
   }
   if (/^urn:epc:id:(?:sgln|grai|gdti|sgcn):[^.]*\.[^.]*$/i.test(value)) {
     return { reason: 'an EPC URN of this scheme ends in a serial number, or in the extension of a location. Write .0 for a location without extension', sure: true };

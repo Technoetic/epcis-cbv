@@ -17,6 +17,7 @@ const NS = 'https://example.com/vocab/';
 const SERIAL = 'https://id.gs1.org/01/09520123456788/21/1001';
 const CHILD = 'https://id.gs1.org/01/09520123456788/21/1002';
 const LOT = 'https://id.gs1.org/01/09520123456788/10/R7';
+const URN = 'urn:epc:id:sgtin:9520123.045678.1001';
 const SSCC = 'https://id.gs1.org/00/095201234567891235';
 const PLACE = 'https://id.gs1.org/414/9520123456788';
 const ORDER = 'urn:epcglobal:cbv:bt:9520123456788:PO-1';
@@ -30,6 +31,16 @@ const document = (one, context = [CONTEXT, { ext: NS }], more = {}) => clean({ '
 const own = (more, context) => document(event(more), context);
 const having = more => document(event(), undefined, more);
 const declared = (...maps) => document(event(), [CONTEXT, ...maps]);
+
+// What the check of the CBV says of it, for the sender and for the receiver.
+const findings = (doc, mode) => review([doc], mode).findings.map(f => f.code + ' ' + f.severity).join(', ') || 'quiet';
+function judged(name, rows) {
+  test(name, () => {
+    for (const [what, plain, compliant, compatible, doc] of rows) {
+      assert.deepEqual([answer(doc), findings(doc, 'compliant'), findings(doc, 'compatible')], [plain, compliant, compatible], what);
+    }
+  });
+}
 
 // What the reader says: the reasons that it gives, or why it refuses.
 function answer(doc) {
@@ -83,6 +94,87 @@ table('a date may stand in a list or in a typed value, and every one of them has
   ['a typed value without one', /^InvalidInput: .*needs a date/, best({ '@type': 'xsd:date' })],
   ['30 February', /^InvalidInput: .*needs a date/, best('2027-02-30')],
   ['another field may say soon', 'quiet', own({ ilmd: { 'cbvmda:lotNumber': 'soon' } })],
+  ...['', ':', '#'].map(sign => ['the full name with "' + sign + '"', /^InvalidInput: .*needs a date/, own({ ilmd: { ['urn:epcglobal:cbv:mda' + sign + 'bestBeforeDate']: 'soon' } })]),
+]);
+
+const lost = ['UNKNOWN_CBV_ATTRIBUTE', 'UnknownCbvAttribute error', 'UnknownCbvAttribute error'], fine = ['quiet', 'quiet', 'quiet'], uncompared = ['GS1_NAME_NOT_COMPARED', 'quiet', 'quiet'];
+const MDA = 'urn:epcglobal:cbv:mda', WEB = 'https://gs1.org/voc/', HASH = [CONTEXT, { ext: NS, mda: MDA + '#' }];
+judged('a master data name of the CBV is one of its list, and one of a place does not describe goods', [
+  ['a name of the list', ...fine, own({ ilmd: { 'cbvmda:lotNumber': 'R7' } })],
+  ['one that is not there', ...lost, own({ ilmd: { 'cbvmda:lotNo': 'R7' } })],
+  ['another letter case', ...lost, own({ ilmd: { 'cbvmda:LotNumber': 'R7' } })],
+  ...['', ':', '#'].flatMap(sign => [['a full name with "' + sign + '"', ...fine, own({ ilmd: { [MDA + sign + 'lotNumber']: 'R7' } })], ['a wrong one', ...lost, own({ ilmd: { [MDA + sign + 'lotNo']: 'R7' } })]]),
+  ['a prefix for the names with #', ...fine, own({ ilmd: { 'mda:lotNumber': 'R7' } }, HASH)],
+  ['the same with a wrong name', ...lost, own({ ilmd: { 'mda:lotNo': 'R7' } }, HASH)],
+  ['a part of a name of the list', ...fine, own({ ilmd: { 'cbvmda:grossWeight': { 'cbvmda:measurement': 4, 'cbvmda:measurementUnitCode': 'KGM' } } })],
+  ['a wrong name inside a field of your own', ...lost, own({ ilmd: { 'ext:maker': { 'cbvmda:maker': 'A' } } })],
+  ['a name of your own', ...fine, own({ ilmd: { 'ext:lotNo': 'R7' } })],
+  ['a city in the data of the goods', 'LOCATION_ATTRIBUTE_IN_ILMD', 'LocationAttributeInIlmd error', 'LocationAttributeInIlmd warning', own({ ilmd: { 'cbvmda:city': 'Seoul' } })],
+  ['a city inside a field of your own', ...fine, own({ ilmd: { 'ext:maker': { 'cbvmda:city': 'Seoul' } } })],
+  ['a city at a place', ...fine, own({ readPoint: { id: PLACE, 'cbvmda:city': 'Seoul' } })],
+  ['a wrong name at a place', ...lost, own({ readPoint: { id: PLACE, 'cbvmda:town': 'Seoul' } })],
+  ['a number of a party, as in the example of the standard', ...fine, own({ ilmd: { 'cbvmda:additionalPartyID': '1' } })],
+  ['a name of the GS1 Web Vocabulary', ...uncompared, own({ ilmd: { 'gs1:hasBatchLotNumber': 'R7' } })],
+  ...['https://', 'http://', 'https://www.', 'https://ref.'].map(start => ['the same below ' + start, ...uncompared, own({ ilmd: { [start + 'gs1.org/voc/hasBatchLotNumber']: 'R7' } })]),
+  ['a name of another list of GS1', ...uncompared, own({ 'cbv:Thing': 1 })],
+  ['a page of GS1 elsewhere', ...fine, own({ 'https://www.gs1.org/other/x': 1 })],
+]);
+
+test('the finding about a name says where it is, and a full address is not repeated', () => {
+  const where = ilmd => { const h = history([own({ ilmd })]); return [...h.alerts, ...h.notices].map(x => x.examples[0].path); };
+  assert.deepEqual(where({ 'cbvmda:lotNo': 'R7' }), ['eventList[0].ilmd.cbvmda:lotNo']);
+  assert.deepEqual(where({ [MDA + '#lotNo']: 'R7' }), ['eventList[0].ilmd']);
+  assert.deepEqual(where({ [WEB + 'hasBatchLotNumber']: 'R7' }), ['eventList[0].ilmd']);
+});
+
+const reserved = ['UNREADABLE_IDENTIFIER', 'IdentifierSyntax error', 'IdentifierSyntax warning'], wrong = ['UNREADABLE_IDENTIFIER', 'IdentifierSyntax error', 'IdentifierSyntax error'];
+const process = transformationID => own({ type: 'TransformationEvent', action: undefined, epcList: undefined, outputEPCList: [SERIAL], transformationID });
+const probe = (more, meta) => own({ sensorElementList: [clean({ sensorMetadata: meta, sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL', ...more }] })] });
+judged('only GS1 gives out names below urn:epcglobal:, and two kinds of them are numbers of your own', [
+  ['a transformation of a site', ...fine, process('urn:epcglobal:cbv:xform:9520123456788:W-1')],
+  ['the same in capitals', ...fine, process('URN:EPCGLOBAL:CBV:XFORM:9520123456788:W-1')],
+  ['a wrong check digit', ...wrong, process('urn:epcglobal:cbv:xform:9520123456789:W-1')],
+  ['no site', ...wrong, process('urn:epcglobal:cbv:xform:W-1')],
+  ['a colon in its number', ...wrong, process('urn:epcglobal:cbv:xform:9520123456788:W:1')],
+  ['an order without a site', ...wrong, own({ bizTransactionList: [{ type: 'po', bizTransaction: 'urn:epcglobal:cbv:bt:PO-1' }] })],
+  ['a third kind', ...reserved, process('urn:epcglobal:cbv:process:9520123456788:W-1')],
+  ['a thing', ...reserved, own({ epcList: ['urn:epcglobal:acme:1'] })],
+  ['a place', ...reserved, own({ readPoint: { id: 'urn:epcglobal:acme:1' } })],
+  ['a URN of your own', ...fine, own({ epcList: ['urn:example:acme:1'] })],
+  ['a certificate', ...reserved, own({ certificationInfo: 'urn:epcglobal:acme:1' })],
+  ['the second of two', ...reserved, own({ certificationInfo: ['https://example.com/certificates/1', 'urn:epcglobal:acme:1'] })],
+  ...['deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules', 'coordinateReferenceSystem'].map(k => ['a sensor: ' + k, ...reserved, probe({ [k]: 'urn:epcglobal:acme:1' })]),
+  ['the head of a sensor', ...reserved, probe({}, { rawData: 'urn:epcglobal:acme:1' })],
+]);
+
+const twice = plain => [plain, 'SensorFieldTwice error', 'SensorFieldTwice warning'];
+const DEVICE = 'https://id.gs1.org/8004/9520123ABC';
+judged('a field of a sensor stands in its head or in its report', [
+  ['the head', ...fine, probe({}, { deviceID: DEVICE, time: WHEN })],
+  ['the report', ...fine, probe({ deviceID: DEVICE, time: WHEN })],
+  ['one here and one there', ...fine, probe({ time: WHEN }, { deviceID: DEVICE })],
+  ['a time after the event', 'SENSOR_TIME_AFTER_EVENT', 'SensorTimeAfterEvent error', 'SensorTimeAfterEvent warning', probe({ time: '2026-12-16T13:00:01+09:00' })],
+  ['rules may stand in both', ...fine, probe({ bizRules: NS + 'a' }, { bizRules: NS + 'b' })],
+  ['one device in both', ...twice('SENSOR_FIELD_REPEATED'), probe({ deviceID: DEVICE }, { deviceID: DEVICE })],
+  ['in two spellings', ...twice('SENSOR_FIELD_REPEATED'), probe({ deviceID: DEVICE }, { deviceID: 'urn:epc:id:giai:9520123.ABC' })],
+  ['two devices', ...twice('SENSOR_FIELD_CONFLICT'), probe({ deviceID: DEVICE }, { deviceID: DEVICE + '2' })],
+  ['one moment in both', ...twice('SENSOR_FIELD_REPEATED'), probe({ time: WHEN }, { time: '2026-12-16T04:00:00Z' })],
+  ['two moments', ...twice('SENSOR_FIELD_CONFLICT'), probe({ time: WHEN }, { time: '2026-12-16T12:59:59+09:00' })],
+  ...['deviceMetadata', 'rawData', 'dataProcessingMethod'].map(k => ['two addresses: ' + k, ...twice('SENSOR_FIELD_CONFLICT'), probe({ [k]: NS + 'a' }, { [k]: NS + 'b' })]),
+]);
+
+const escaped = ['IDENTIFIER_NOT_ENCODED', 'IdentifierNotEncoded warning', 'IdentifierNotEncoded warning'];
+const ownTerm = [escaped[0], 'PrivateTerm error, ' + escaped[1], 'PrivateTerm warning, ' + escaped[2]];
+judged('an identifier has the characters of a URI, or a word about it', [
+  ['letters of another script', ...escaped, own({ epcList: ['https://example.com/\uC81C\uD488/1'] })],
+  ['the same, escaped', ...fine, own({ epcList: ['https://example.com/%EC%A0%9C%ED%92%88/1'] })],
+  ...['{', '}', '|', '^', '`'].map(x => ['the character ' + x, ...escaped, own({ epcList: ['https://example.com/a' + x + 'b'] })]),
+  ['every allowed one', ...fine, own({ epcList: ["https://example.com/a-b._~!$&'()*+,;=:@/?q=[1]#x"] })],
+  ['at a place', ...escaped, own({ readPoint: { id: 'https://example.com/\uCC3D\uACE0' } })],
+  ['a business step of your own', ...ownTerm, own({ bizStep: 'https://example.com/\uD3EC\uC7A5' })],
+  ['the same with a prefix', ...ownTerm, own({ bizStep: 'ext:\uD3EC\uC7A5' })],
+  ['an exception of your own', 'IDENTIFIER_NOT_ENCODED OWN_SENSOR_TERM', ownTerm[1] + ', AlertValue error', ownTerm[2] + ', AlertValue warning', probe({ exception: 'https://example.com/\uACE0\uC7A5' })],
+  ['in a number of GS1, where no escape helps', ...wrong, own({ epcList: ['urn:epc:id:sgtin:9520123.045678.\uAC00'] })],
 ]);
 
 const wide = n => own({ 'ext:wide': Array(n).fill(1) });
@@ -105,6 +197,9 @@ table('identifiers are full addresses, and one that is written twice is mentione
   ['one object twice', /^InvalidInput: .*duplicate list member/, own({ epcList: [SERIAL, SERIAL] })],
   ['two lots', 'quiet', lots({ epcClass: LOT, quantity: 1 }, { epcClass: LOT + 'B', quantity: 1 })],
   ['a product with an amount', 'quiet', lots({ epcClass: 'https://id.gs1.org/01/09520123456788', quantity: 1 })],
+  ['one child in two spellings', 'REPEATED_MEMBER', packed([SERIAL, URN])],
+  ['one object in two spellings', 'REPEATED_MEMBER', own({ epcList: [SERIAL, URN] })],
+  ['one lot in two spellings', 'REPEATED_MEMBER', lots({ epcClass: LOT, quantity: 1 }, { epcClass: 'urn:epc:class:lgtin:9520123.045678.R7', quantity: 1 })],
   ['one lot in two amounts', 'REPEATED_MEMBER', lots({ epcClass: LOT, quantity: 1 }, { epcClass: LOT, quantity: 2 })],
   ['no list', /^InvalidInput: .*expected an array/, own({ epcList: SERIAL })],
 ]);
@@ -171,6 +266,12 @@ table('every type of event names what it is about', [
   ['a pallet in itself', /^InvalidInput: .*parent cannot contain itself/, packed([SERIAL, SSCC])],
 ]);
 
+judged('a container is not in itself, however it is spelled', [
+  ['another pallet', ...fine, packed(['https://id.gs1.org/00/195201234567891232'])],
+  ['its own number as a URN', 'CONTAINER_IN_ITSELF', 'ContainerInItself error', 'ContainerInItself error', packed([SERIAL, 'urn:epc:id:sscc:9520123.0456789123'])],
+  ['a pallet without a number', ...fine, packed([SERIAL], { action: 'OBSERVE', parentID: undefined })],
+]);
+
 const said = { declarationTime: '2026-12-16T14:00:00+09:00', reason: 'incorrect_data' };
 const shares = more => own({ sourceList: [clean({ type: 'owning_party', source: PLACE.replace('414', '417'), ...more })] });
 table('the other fields of an event are checked where they are given', [
@@ -220,7 +321,8 @@ table('a measurement lies before its event, in an interval that is not empty', [
   ['an interval', 'quiet', metered({ startTime: at(1), endTime: at(2) })],
   ['an empty one', /^InvalidInput: .*empty or inverted/, metered({ startTime: at(1), endTime: at(1) })],
   ['the end first', /^InvalidInput: .*empty or inverted/, metered({ startTime: at(2), endTime: at(1) })],
-  ['a device', 'quiet', metered({ deviceID: 'https://id.gs1.org/8004/9520123ABC' }, { deviceID: 'https://id.gs1.org/8004/9520123ABC' })],
+  ['a device', 'quiet', metered({ deviceID: 'https://id.gs1.org/8004/9520123ABC' })],
+  ['a device in the report', 'quiet', metered(undefined, { deviceID: 'https://id.gs1.org/8004/9520123ABC' })],
   ['a device without an address', /^InvalidInput: .*deviceID — expected an absolute URI/, metered({ deviceID: 'A1' })],
   ['the same in the report', /^InvalidInput: .*deviceID — expected an absolute URI/, metered(undefined, { deviceID: 'A1' })],
   ['an unknown field', /^InvalidInput: .*unknown field "unit"/, metered(undefined, { unit: 'CEL' })],
@@ -297,8 +399,12 @@ table('master data is checked and mentioned, and an empty head is not', [
   ['a place without a number', /^InvalidInput: .*id — expected an absolute URI/, element({ id: 'Dock 1' })],
   ...['Dock 1', 5, { 'ext:name': 'Dock 1' }, undefined].map(value => ['an attribute ' + typeof value, 'MASTER_DATA_NOT_READ', attribute(value)]),
   ...[true, null, ['Dock 1']].map(value => ['an attribute ' + JSON.stringify(value), /^InvalidInput: .*expected an object/, attribute(value)]),
+  ['an attribute that the CBV does not have', 'UNKNOWN_CBV_ATTRIBUTE MASTER_DATA_NOT_READ', element({ attributes: [{ id: 'cbvmda:nmae', attribute: 'Dock 1' }] })],
+  ['one of your own', 'MASTER_DATA_NOT_READ', element({ attributes: [{ id: NS + 'nmae', attribute: 'Dock 1' }] })],
   ['an attribute without a name', /^InvalidInput: .*id — expected an absolute URI/, element({ attributes: [{ attribute: 'Dock 1' }] })],
   ['children', 'MASTER_DATA_NOT_READ', element({ children: [PLACE] })],
+  ['a place with letters of another script', 'IDENTIFIER_NOT_ENCODED MASTER_DATA_NOT_READ', element({ id: 'https://example.com/\uCC3D\uACE0' })],
+  ['such a child', 'IDENTIFIER_NOT_ENCODED MASTER_DATA_NOT_READ', element({ children: ['https://example.com/\uCC3D\uACE0'] })],
   ['a child that is no address', /^InvalidInput: .*children\[0\] — expected an absolute URI/, element({ children: ['Dock 1'] })],
 ]);
 
@@ -349,6 +455,13 @@ test('the CBV check counts every finding and every term, and shows the first 200
   assert.deepEqual(r.usage.map(u => [u.term, u.compact, u.web]), [['shipping', 2, 0]]);
   const more = review([having({ epcisBody: { eventList: [...many.slice(1), { ...many[1], eventID: event().eventID }] } })]);
   assert.deepEqual([more.errors, more.findings.length, more.omittedFindings], [201, 200, 1]);
+  // An error behind 200 warnings is shown in place of the last of them.
+  const warned = many.map(e => ({ ...e, bizStep: 'shipping', epcList: ['https://example.com/a|b'] })), at = r => r.findings.map((f, i) => f.severity[0] + (f.severity === 'error' ? i : '')).join('').replace(/w+/g, x => x.length + 'w');
+  const shown = (...list) => { const r = review([having({ epcisBody: { eventList: list } })]); return [r.errors, r.warnings, r.findings.length, r.omittedFindings, at(r)]; };
+  assert.deepEqual(shown(...warned), [0, 201, 200, 1, '200w']);
+  assert.deepEqual(shown(...warned.slice(1), many[0], many[1]), [1, 200, 200, 1, '199we199']);
+  assert.deepEqual(shown(...warned.slice(2), many[1]), [1, 199, 200, 0, '199we199']);
+  assert.deepEqual(shown(warned[0], ...many.slice(1)), [200, 1, 200, 1, many.slice(1).map((_, i) => 'e' + i).join('')]);
 });
 
 test('a private term has to be settled before it is sent, and is a warning when it was received or measured', () => {

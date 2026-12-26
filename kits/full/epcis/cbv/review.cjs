@@ -41,11 +41,14 @@ function identityRole(id) {
   return level === 'instance' ? 'object' : 'class';
 }
 
-function roles(event, at, issue) {
+// Fields of a sensor element that hold an identifier or an address. The rules
+// below check a microorganism and a substance.
+const LINKS = ['deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules', 'uriValue', 'coordinateReferenceSystem'];
+function roles(event, at, issue, strict) {
   function readable(value, path) {
     const wrong = !/^urn:epc:(?:tag|raw):/i.test(value) && flaw(value);
     if (!wrong) return true;
-    if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.');
+    if (wrong.sure) issue('IdentifierSyntax', path, 'Not a valid GS1 identifier: ' + wrong.reason + '.', !!wrong.reserved && !strict);
     else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
     return !wrong.sure;
   }
@@ -85,8 +88,9 @@ function roles(event, at, issue) {
   event.sensorElementList?.forEach((element, i) => {
     const base = at('sensorElementList') + '[' + i + '].';
     [['sensorMetadata', element.sensorMetadata || {}], ...element.sensorReport.map((r, j) => ['sensorReport[' + j + ']', r])]
-      .forEach(([name, part]) => { if (part.deviceID) readable(part.deviceID, base + name + '.deviceID'); });
+      .forEach(([name, part]) => { for (const k of LINKS) if (part[k]) readable(part[k], base + name + '.' + k); });
   });
+  if (event.certificationInfo) [].concat(event.certificationInfo).forEach((v, i) => readable(v, at('certificationInfo') + '[' + i + ']'));
 }
 
 function physicalMeaning(event, at, issue, strict, unitChecks) {
@@ -170,18 +174,25 @@ const advice = {
   MeasurementURI: 'Use a web URI or a declared prefix for a measurement of your own.',
 };
 
-// Alerts of the plain check that the rules below do not repeat, with the
-// mode in which one is an error.
+// What the plain check says and the rules below do not repeat, with the modes
+// in which it is an error.
+const BOTH = ['compliant', 'compatible'];
 const NOTED = {
   NAME_WITHOUT_PREFIX: { code: 'NameWithoutPrefix' },
-  SENSOR_TIME_AFTER_EVENT: { code: 'SensorTimeAfterEvent', wrong: 'compliant' },
+  SENSOR_TIME_AFTER_EVENT: { code: 'SensorTimeAfterEvent', wrong: ['compliant'] },
   CONTEXT_NOT_READ: { code: 'ContextNotRead' },
   UNREAD_FIELD: { code: 'UnreadField' },
+  UNKNOWN_CBV_ATTRIBUTE: { code: 'UnknownCbvAttribute', wrong: BOTH },
+  LOCATION_ATTRIBUTE_IN_ILMD: { code: 'LocationAttributeInIlmd', wrong: ['compliant'] },
+  SENSOR_FIELD_CONFLICT: { code: 'SensorFieldTwice', wrong: ['compliant'] },
+  SENSOR_FIELD_REPEATED: { code: 'SensorFieldTwice', wrong: ['compliant'] },
+  CONTAINER_IN_ITSELF: { code: 'ContainerInItself', wrong: BOTH },
+  IDENTIFIER_NOT_ENCODED: { code: 'IdentifierNotEncoded' },
 };
 const noted = (issue, mode, root = '') => (kind, reason, detail, { path }) => {
-  if (kind !== 'alert' || !Object.hasOwn(NOTED, reason)) return;
-  const { code: id, wrong } = NOTED[reason];
-  issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', mode !== wrong);
+  if (!Object.hasOwn(NOTED, reason)) return;
+  const { code: id, wrong = [] } = NOTED[reason];
+  issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', !wrong.includes(mode));
 };
 
 function inspect(event, ext, path, mode, issue, seen, unitChecks) {
@@ -228,7 +239,7 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
   } else if (!UUID.test(event.eventID) && !HASH.test(event.eventID)) {
     issue('EventIDShape', at('eventID'), 'Use a UUID v1 or v4 URN or a CBV 2.0 Event Hash ID.', !strict);
   }
-  roles(event, at, issue);
+  roles(event, at, issue, strict);
   physicalMeaning(event, at, issue, strict, unitChecks);
 }
 
@@ -249,7 +260,10 @@ function review(documents, mode = 'compliant') {
   function report(code, path, message, warning = false) {
     if (warning) warnings++;
     else errors++;
-    if (findings.length < 200) findings.push({ severity: warning ? 'warning' : 'error', code, path, message });
+    // An error takes the place of the last warning when the list is full.
+    const full = findings.length === 200, last = full && !warning ? findings.findLastIndex(x => x.severity === 'warning') : -1;
+    if (last >= 0) findings.splice(last, 1);
+    if (!full || last >= 0) findings.push({ severity: warning ? 'warning' : 'error', code, path, message });
   }
   function count(entry, form) {
     if (!usage.has(entry.term)) usage.set(entry.term, { group: entry.group, term: entry.term, compact: 0, web: 0 });

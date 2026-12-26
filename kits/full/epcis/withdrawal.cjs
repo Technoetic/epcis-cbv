@@ -17,12 +17,12 @@ const SCHEMA = 'epcis/withdrawals/1.0';
 
 // Every code the review can report. Keep a code here after its rule is gone:
 // receipts issued with it can still need a withdrawal.
-const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ContextNotRead ' +
+const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ContainerInItself ContextNotRead ' +
   'CurieRequiresWeb DeprecatedTerm DidNotOccurWithCorrection DigitalLinkNotRead EPCISProfile EventHashNotRecomputed ' +
-  'EventIDShape ExclusiveSensorSubjects IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN ' +
-  'LegacyUrn LegacyVocNamespace MeanRequired MeasurementURI MissingBizStep NameWithoutPrefix NoEventID NoEvents ' +
-  'PercentilePair PrivateTerm ReceivingInTransit RemovedTerm ReservedNamespace SensorTimeAfterEvent SubstanceIdentifier ' +
-  'TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownTerm UnreadField ' +
+  'EventIDShape ExclusiveSensorSubjects IdentifierNotEncoded IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN ' +
+  'LegacyUrn LegacyVocNamespace LocationAttributeInIlmd MeanRequired MeasurementURI MissingBizStep NameWithoutPrefix NoEventID NoEvents ' +
+  'PercentilePair PrivateTerm ReceivingInTransit RemovedTerm ReservedNamespace SensorFieldTwice SensorTimeAfterEvent SubstanceIdentifier ' +
+  'TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownCbvAttribute UnknownTerm UnreadField ' +
   'UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
 // Codes of rules that are gone. v0.16.0 reads https://gs1.org/voc/, which CBV
 // 2.0 itself uses, as the measurement types of the standard.
