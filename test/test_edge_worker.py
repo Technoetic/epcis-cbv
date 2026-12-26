@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import types
@@ -393,6 +394,49 @@ class RejectedRowTests(unittest.TestCase):
             worker.run_once(self.conn)
         self.assertEqual(seen, [10, 20, 30, 10, 20])  # no use asking plant 30 on a lost connection
 
+    def test_a_full_disk_is_named_and_loses_nothing(self):
+        self.conn.execute("PRAGMA max_page_count = 40")
+        accepted = []
+        with self.assertRaisesRegex(sqlite3.OperationalError, "full"):
+            for _ in range(2000):
+                accepted.append(worker.enqueue_local(self.conn, row(measurements={"a": "x" * 400})))
+        self.assertGreater(len(accepted), 5)
+        self.assertFalse(self.conn.in_transaction)
+        kept = {r[0] for r in self.conn.execute("SELECT meas_id FROM pending_measurements")}
+        self.assertEqual(kept, set(accepted))
+        self.conn.execute("PRAGMA max_page_count = 4000")
+        worker.enqueue_local(self.conn, row())
+        self.assertEqual(self.count("pending_measurements"), len(accepted) + 1)
+
+    def test_every_local_transaction_reports_the_first_error(self):
+        """SQLite ends the transaction itself when the disk is full, but not after every error."""
+        def broken(ended):
+            def fail(conn, *rest):
+                if ended:
+                    conn.execute("ROLLBACK")
+                raise sqlite3.OperationalError("database or disk is full")
+            return fail
+
+        worker.enqueue_local(self.conn, row())
+        with self.assertRaises(worker.MeasurementRejected):
+            worker.enqueue_local(self.conn, row(test_step_code="x" * 49))
+        conflict = mock.patch.object(worker, "_merge", lambda cur, rows, plant: (
+            set(), {str(uuid.UUID(r[1])): "PAYLOAD_CONFLICT" for r in rows}))
+        fake = types.SimpleNamespace(connect=lambda *a, **k: FakeConn([], []))
+        for ended in (True, False):
+            for name, call in (
+                ("_enqueue", lambda: worker.enqueue_local(self.conn, row())),
+                ("_enqueue", lambda: worker.requeue_rejected(self.conn)),
+                ("_reject", lambda: self.flush(lambda rows: ServerError("23514"))),
+                ("_quarantine", lambda: worker.flush_batch_report(self.conn, pg_dsn=LOCAL)),
+            ):
+                with self.subTest(name, ended=ended), mock.patch.object(worker, name, broken(ended)), conflict, \
+                        mock.patch.dict(sys.modules, {"psycopg": fake}), \
+                        self.assertRaisesRegex(sqlite3.OperationalError, "disk is full"):
+                    call()
+                self.assertFalse(self.conn.in_transaction)
+                self.assertEqual((self.count("pending_measurements"), self.count("rejected")), (1, 1))
+
     def test_the_pause_grows_and_has_a_ceiling(self):
         with mock.patch.object(worker.random, "uniform", return_value=1.0):
             self.assertEqual([worker.retry_pause(n) for n in (1, 2, 3, 4, 5, 6, 5000)], [3, 6, 12, 24, 48, 60, 60])
@@ -426,6 +470,34 @@ class ConnectionSecurityTests(unittest.TestCase):
                     "service=plant sslmode=verify-full", "postgresql://u@%2Ftmp/mes"):
             with self.subTest(dsn):
                 self.assertIsNone(worker.check_connection_security(dsn))
+
+    def test_a_uri_is_split_where_libpq_splits_it(self):
+        """PostgreSQL 17, chapter 32.1.1.2: user and password end at the first @ before a slash."""
+        for password in ("pa#ss", "7#Tr!x", "pa?ss", "pa[1]", "a:b", "a,b", "a=b&c", "%2F%40", "1?sslmode=verify-full"):
+            address = f"postgresql://edge:{password}@"
+            with self.subTest(password):
+                for place in ("127.0.0.1:6432/mes", "[::1]:5432/mes", "localhost", "/mes?host=%2Ftmp",
+                              "db.example.com/mes?sslmode=verify-full", "db.example.com?sslmode=verify-ca&",
+                              "db.example.com/mes#x?sslmode=verify-full"):
+                    self.assertIsNone(worker.check_connection_security(address + place), place)
+                for place in ("db.example.com:6432/mes", "db.example.com", "localhost,db.example.com:5432/mes",
+                              "localhost%2Cdb.example.com/mes", "/mes?host=db.example.com",
+                              "127.0.0.1/mes?hostaddr=192.0.2.7", "db.example.com/mes?sslmode=verify-full&sslmode=prefer",
+                              "db.example.com/mes?connect_timeout=5&ssl=true"):
+                    with self.assertRaisesRegex(worker.InsecureConnection, "another host") as caught:
+                        worker.check_connection_security(address + place)
+                    self.assertNotIn(password, str(caught.exception))
+        with self.assertRaisesRegex(worker.InsecureConnection, "another host"):
+            worker.check_connection_security("postgresql://:12#x@db.example.com/mes")
+
+    def test_an_address_that_libpq_cannot_read_is_named_with_the_remedy(self):
+        for dsn in ("postgresql://edge:s3/cret@127.0.0.1/mes", "postgresql://edge:s3@cret@127.0.0.1/mes",
+                    "postgresql://edge:s3cret@[::1/mes", "postgresql://edge@[]/mes", "postgresql://edge@[::1]x/mes",
+                    "postgresql://edge@127.0.0.1:s3cret/mes", "postgresql://edge@127.0.0.1/mes?sslmode",
+                    "postgresql://edge@127.0.0.1/mes?a=s3=b", "postgresql://edge@127.0.0.1/mes?a=1&&b=2"):
+            with self.subTest(dsn), self.assertRaisesRegex(worker.InsecureConnection, "%2F for / and %40 for @") as caught:
+                worker.check_connection_security(dsn)
+            self.assertNotIn("s3", str(caught.exception))
 
     def test_the_environment_counts_like_in_libpq(self):
         with mock.patch.dict(os.environ, {"PGSSLMODE": "verify-full"}):
@@ -465,6 +537,71 @@ class ConnectionSecurityTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def command(self, path, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(worker, "SQLITE_PATH", path), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = worker.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_store_that_is_not_there_is_named_and_not_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text, empty, other = (os.path.join(tmp, name) for name in ("notes.txt", "empty.db", "other.db"))
+            Path(text).write_text("not a database " * 100, encoding="utf-8")
+            Path(empty).touch()
+            with contextlib.closing(sqlite3.connect(other)) as conn:
+                conn.execute("CREATE TABLE something_else (a)")
+            before = {name: Path(tmp, name).read_bytes() for name in os.listdir(tmp)}
+            for path, reason in ((os.path.join(tmp, "no", "such", "q.db"), "no local store"),
+                                 (os.path.join(tmp, "q.db"), "no local store"), (tmp, "no local store"),
+                                 (text, "cannot be read"), (empty, "not a local store"), (other, "not a local store")):
+                for args in (("status",), ("rejected",), ("requeue", "--all"), ("requeue", "--id", "1")):
+                    with self.subTest(path, args=args):
+                        code, out, err = self.command(path, *args)
+                        self.assertEqual((code, out), (3, ""))
+                        for part in (reason, path, "EDGE_SQLITE_PATH"):
+                            self.assertIn(part, err)
+            self.assertEqual({name: Path(tmp, name).read_bytes() for name in os.listdir(tmp)}, before)
+
+    def test_a_store_that_cannot_be_opened_is_an_error_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "q.db")
+            worker.init_sqlite_buffer(path).close()
+            for error in (PermissionError(13, "Permission denied"), sqlite3.OperationalError("disk I/O error")):
+                for args, expected in ((("status",), 3), (("requeue", "--all"), 3), (("run",), 1), ((), 1)):
+                    with self.subTest(str(error), args=args), mock.patch.object(worker, "init_sqlite_buffer", side_effect=error):
+                        code, out, err = self.command(path, *args)
+                        self.assertEqual((code, out), (expected, ""))
+                        self.assertIn(f"[ERROR] The local store at {path} cannot be opened: ", err)
+
+    def test_run_says_when_it_starts_with_a_new_store(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(worker, "PG_DSN", ""):
+            path = os.path.join(tmp, "buffer", "q.db")
+            self.assertEqual(self.command(path, "run")[:2], (1, f"[INFO] Creating a new local store at {path}\n"))
+            self.assertEqual(self.command(path, "run")[:2], (1, ""))
+
+    def test_answers_name_the_store_with_its_whole_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "q.db")
+            worker.init_sqlite_buffer(path).close()
+            relative = os.path.join(tmp, "x", "..", "q.db")
+            for args in (("status",), ("rejected",), ("requeue", "--all")):
+                code, out, _ = self.command(relative, *args)
+                self.assertEqual((code, json.loads(out)["store"]), (0, path))
+            with mock.patch.object(worker, "PG_DSN", LOCAL), mock.patch.object(worker.time, "sleep", side_effect=KeyboardInterrupt):
+                for error, line in ((sqlite3.OperationalError("database or disk is full"),
+                                     "[ERROR] The local store does not work (database or disk is full)"),
+                                    (ServerError("08006", "password s3cret"),
+                                     "[WARN] Flush deferred for plant 10 (ServerError, SQLSTATE 08006)")):
+                    out = io.StringIO()
+                    with mock.patch.object(worker, "run_once", return_value=(worker.FlushResult(0, 0, 0), [(10, error)])), \
+                            mock.patch.object(worker, "SQLITE_PATH", relative), contextlib.redirect_stdout(out), \
+                            self.assertRaises(KeyboardInterrupt):
+                        worker.main(["run"])
+                    self.assertIn(f"0 waiting, 0 rejected, 0 conflicts in the local store {path}\n", out.getvalue())
+                    self.assertIn(line, out.getvalue())
+                    self.assertNotIn("s3cret", out.getvalue())
+
     def test_commands_list_and_requeue(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "q.db")
@@ -474,11 +611,7 @@ class CommandTests(unittest.TestCase):
             conn.close()
 
             def call(*args):
-                out = io.StringIO()
-                with mock.patch.object(worker, "SQLITE_PATH", path), contextlib.redirect_stdout(out), \
-                        contextlib.redirect_stderr(io.StringIO()):
-                    code = worker.main(list(args))
-                return code, out.getvalue()
+                return self.command(path, *args)[:2]
 
             code, text = call("status")
             self.assertEqual((code, json.loads(text)["rejected"]), (0, 1))

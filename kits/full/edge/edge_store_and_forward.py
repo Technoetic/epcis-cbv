@@ -6,7 +6,8 @@ Requires: Python 3.11+, psycopg[binary] >= 3.2 (optional when testing SQLite hel
 Environment variables (never hardcode production credentials in source):
   EDGE_SQLITE_PATH        Local SQLite WAL buffer path (default: ./edge_buffer/trace_buffer.db)
   EDGE_PG_DSN             PostgreSQL/PgBouncer DSN. A server on another host needs
-                          sslmode=verify-full (or verify-ca), otherwise the worker stops
+                          sslmode=verify-full (or verify-ca), otherwise the worker stops.
+                          In a postgresql:// address write / and @ of the password as %2F and %40
   EDGE_PG_CONNECT_TIMEOUT Connection timeout in seconds (default: 5)
   EDGE_PG_ALLOW_PLAINTEXT 1 = accept a connection that is not verified, with a warning
 
@@ -18,11 +19,15 @@ Commands:
 
 A row the server can never accept does not stop the rows behind it. It is moved
 to the local table "rejected" with the reason and the time, and is never deleted.
+
+"status", "rejected" and "requeue" name the store they read. They never create one:
+without a store they end with exit code 3 instead of answering 0 rows.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -35,7 +40,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from typing import NamedTuple
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote
 
 SQLITE_PATH = os.environ.get("EDGE_SQLITE_PATH", "./edge_buffer/trace_buffer.db")
 PG_DSN = os.environ.get("EDGE_PG_DSN", "")
@@ -145,6 +150,23 @@ class FlushResult(NamedTuple):
     @property
     def acknowledged(self) -> int:
         return self.inserted + self.replayed
+
+
+@contextlib.contextmanager
+def _transaction(conn: sqlite3.Connection):
+    """One transaction in the local store, all or nothing.
+
+    After a full disk SQLite has already ended it. A ROLLBACK would then fail
+    itself and hide the reason from the producer.
+    """
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        yield
+        conn.execute("COMMIT;")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
 
 
 def _instant(value: str) -> str:
@@ -258,13 +280,8 @@ def enqueue_local(sqlite_conn: sqlite3.Connection, payload: dict) -> str:
     A row the server could not store is kept in the table "rejected", and
     MeasurementRejected tells the producer why.
     """
-    sqlite_conn.execute("BEGIN IMMEDIATE;")
-    try:
+    with _transaction(sqlite_conn):
         result = _enqueue(sqlite_conn, payload)
-        sqlite_conn.execute("COMMIT;")
-    except Exception:
-        sqlite_conn.execute("ROLLBACK;")
-        raise
     if isinstance(result, ValueError):
         raise result
     return result
@@ -319,8 +336,7 @@ def requeue_rejected(sqlite_conn: sqlite3.Connection, ids: list[int] | None = No
         rows = [row for row in rows if row[0] in set(ids)]
     done = {"requeued": 0, "stillRejected": 0, "conflicts": 0}
     for rejected_id, attempted in rows:
-        sqlite_conn.execute("BEGIN IMMEDIATE;")
-        try:
+        with _transaction(sqlite_conn):
             # Another process may have moved it since the list was read.
             if sqlite_conn.execute("SELECT 1 FROM rejected WHERE rejected_id = ?", (rejected_id,)).fetchone():
                 payload = json.loads(attempted)
@@ -330,10 +346,6 @@ def requeue_rejected(sqlite_conn: sqlite3.Connection, ids: list[int] | None = No
                 else:
                     sqlite_conn.execute("DELETE FROM rejected WHERE rejected_id = ?", (rejected_id,))
                     done["conflicts" if isinstance(result, MeasurementConflict) else "requeued"] += 1
-            sqlite_conn.execute("COMMIT;")
-        except Exception:
-            sqlite_conn.execute("ROLLBACK;")
-            raise
     return done
 
 
@@ -349,25 +361,44 @@ def _refused_counts(sqlite_conn: sqlite3.Connection) -> dict:
             "conflicts": sqlite_conn.execute("SELECT count(*) FROM measurement_conflicts").fetchone()[0]}
 
 
+def _uri_parameters(uri: str) -> dict:
+    """Split a connection URI where libpq does, so that the check sees the server that will be used.
+
+    User and password reach to the first "@" before a "/", whatever "#", "?" or brackets they
+    hold. urllib splits such an address elsewhere.
+    """
+    broken = InsecureConnection(
+        "EDGE_PG_DSN is not a readable PostgreSQL URI. Write special characters of the password "
+        "percent-encoded, for example %2F for / and %40 for @")
+    rest = re.sub(r"\A[^@/]*@", "", uri.partition("://")[2])
+    hosts = []
+    while True:
+        m = re.match(r"(?:\[([^\]]+)\]|(?!\[)([^:/?,]*))(?::[0-9]*)?(?=[/?,]|\Z)", rest)
+        if not m or "@" in (m[2] or "")[1:]:  # a leading @ is an abstract socket
+            raise broken
+        hosts.append(m[1] or m[2])
+        rest = rest[m.end():]
+        if not rest.startswith(","):
+            break
+        rest = rest[1:]
+    host = unquote(",".join(hosts))
+    found = {"host": host} if host else {}
+    query = rest.partition("?")[2]
+    for item in query.removesuffix("&").split("&") if query else ():
+        key, equals, value = item.partition("=")
+        if not equals or "=" in value:
+            raise broken
+        key, value = unquote(key), unquote(value)
+        if (key, value) == ("ssl", "true"):  # libpq accepts this JDBC spelling
+            key, value = "sslmode", "require"
+        found[key] = value
+    return found
+
+
 def _dsn_parameters(dsn: str) -> dict:
     """Read a libpq URI or keyword/value string. Error messages never repeat the string."""
     if re.match(r"postgres(?:ql)?://", dsn):
-        try:
-            parts = urlsplit(dsn)
-        except ValueError:
-            raise InsecureConnection("EDGE_PG_DSN is not a readable PostgreSQL URI") from None
-        hosts, ports = [], []
-        for item in parts.netloc.rpartition("@")[2].split(","):
-            m = re.fullmatch(r"(\[[^\]]*\]|[^:]*)(?::(\d*))?", item)
-            if not m:
-                raise InsecureConnection("EDGE_PG_DSN is not a readable PostgreSQL URI")
-            hosts.append(unquote(m[1].strip("[]")))
-        found = {"host": ",".join(hosts)} if any(hosts) else {}
-        for key, value in parse_qsl(parts.query, keep_blank_values=True):
-            if key == "ssl" and value == "true":  # libpq accepts this JDBC spelling
-                key, value = "sslmode", "require"
-            found[key] = value
-        return found
+        return _uri_parameters(dsn)
     found, at = {}, 0
     pattern = re.compile(r"\s*([A-Za-z_]+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|((?:[^\s'\\]|\\.)*))(?=\s|$)", re.S)
     while dsn[at:].strip():
@@ -502,8 +533,7 @@ def _send(pg_conn, rows):
 def _acknowledge(sqlite_conn, rows, inserted, statuses) -> FlushResult:
     # A crash before this leaves the originals pending. The next run verifies the replay.
     inserted_count = replayed = quarantined = 0
-    sqlite_conn.execute("BEGIN IMMEDIATE;")
-    try:
+    with _transaction(sqlite_conn):
         for row in rows:
             deleted = sqlite_conn.execute(
                 "DELETE FROM pending_measurements WHERE seq_id = ? AND meas_id = ?", row[:2]
@@ -518,16 +548,11 @@ def _acknowledge(sqlite_conn, rows, inserted, statuses) -> FlushResult:
                 inserted_count += 1
             else:
                 replayed += 1
-        sqlite_conn.execute("COMMIT;")
-    except Exception:
-        sqlite_conn.execute("ROLLBACK;")
-        raise
     return FlushResult(inserted_count, replayed, quarantined)
 
 
 def _reject_pending(sqlite_conn, row, refused_by, reason, sqlstate=None) -> FlushResult:
-    sqlite_conn.execute("BEGIN IMMEDIATE;")
-    try:
+    with _transaction(sqlite_conn):
         deleted = sqlite_conn.execute(
             "DELETE FROM pending_measurements WHERE seq_id = ? AND meas_id = ?", row[:2]
         )
@@ -535,10 +560,6 @@ def _reject_pending(sqlite_conn, row, refused_by, reason, sqlstate=None) -> Flus
             payload = json.loads(_evidence(row[1:]))
             payload["overall_pass"] = bool(payload["overall_pass"])
             _reject(sqlite_conn, payload, refused_by, reason, sqlstate)
-        sqlite_conn.execute("COMMIT;")
-    except Exception:
-        sqlite_conn.execute("ROLLBACK;")
-        raise
     return FlushResult(0, 0, 0, deleted.rowcount)
 
 
@@ -654,6 +675,19 @@ def run_once(sqlite_conn: sqlite3.Connection, **options) -> tuple[FlushResult, l
     return total, errors
 
 
+def _store_problem(path: str) -> str | None:
+    """Say why this file cannot answer for the worker. Asking does not create it."""
+    if not os.path.isfile(path):
+        return f"There is no local store at {path}"
+    try:
+        with contextlib.closing(sqlite3.connect(path, timeout=5.0)) as conn:
+            ours = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_measurements'").fetchone()
+    except sqlite3.Error as exc:
+        return f"The local store at {path} cannot be read ({exc})"
+    return None if ours else f"{path} is not a local store of this worker"
+
+
 def _run(sqlite_conn: sqlite3.Connection, allow_plaintext: bool | None) -> int:
     if not PG_DSN:
         print("[ERROR] EDGE_PG_DSN is not set. Nothing was sent.", file=sys.stderr, flush=True)
@@ -667,7 +701,7 @@ def _run(sqlite_conn: sqlite3.Connection, allow_plaintext: bool | None) -> int:
         print(f"[WARN] {warning}", flush=True)
     state = queue_status(sqlite_conn)
     print(f"[INFO] {state['pending']} waiting, {state['rejected']} rejected, "
-          f"{state['conflicts']} conflicts in the local store", flush=True)
+          f"{state['conflicts']} conflicts in the local store {os.path.abspath(SQLITE_PATH)}", flush=True)
     failures = 0
     seen = {name: state[name] for name in ("rejected", "conflicts")}
     while True:
@@ -694,6 +728,10 @@ def _run(sqlite_conn: sqlite3.Connection, allow_plaintext: bool | None) -> int:
         failures = 1 if any(result) else failures + 1
         pause = retry_pause(failures)
         for plant, exc in errors:
+            if isinstance(exc, sqlite3.Error):  # its messages name tables at most, never a value
+                print(f"[ERROR] The local store does not work ({exc}). New measurements may not be kept, "
+                      f"next attempt in {pause:.0f} s.", flush=True)
+                continue
             print(f"[WARN] Flush deferred for plant {plant} ({_describe(exc)}). Edge buffering active, "
                   f"next attempt in {pause:.0f} s.", flush=True)
         time.sleep(pause)
@@ -714,9 +752,21 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--id", type=int, action="append")
     which.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
-    conn = init_sqlite_buffer()
+    sending, place = args.command in (None, "run"), os.path.abspath(SQLITE_PATH)
+    if not sending:
+        problem = _store_problem(place)
+        if problem:
+            print(f"[ERROR] {problem}. Set EDGE_SQLITE_PATH to the file that the worker writes.", file=sys.stderr)
+            return 3
+    elif not os.path.exists(place):
+        print(f"[INFO] Creating a new local store at {place}", flush=True)
     try:
-        if args.command in (None, "run"):
+        conn = init_sqlite_buffer()
+    except (OSError, sqlite3.Error) as exc:
+        print(f"[ERROR] The local store at {place} cannot be opened: {exc}", file=sys.stderr)
+        return 1 if sending else 3
+    try:
+        if sending:
             return _run(conn, True if getattr(args, "allow_plaintext", False) else None)
         if args.command == "status":
             answer = queue_status(conn)
@@ -733,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as exc:
                 print(f"[ERROR] {exc}", file=sys.stderr)
                 return 1
-        print(json.dumps(answer, indent=2))
+        print(json.dumps({"store": place, **answer}, indent=2))
         return 2 if answer.get("stillRejected") else 0
     finally:
         conn.close()

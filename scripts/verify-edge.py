@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psycopg
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kits" / "full" / "edge"))
@@ -57,6 +57,36 @@ def flush(dsn, payloads, barrier=None):
         for _, attempt in reasons:
             check(json.loads(attempt)["meas_id"] in {x["meas_id"] for x in payloads}, "wrong quarantine ID")
         return report, [r[0] for r in reasons]
+
+
+def verify_connection_strings():
+    """The security check has to read a connection string the way libpq reads it."""
+    passwords = ("", ":plain", ":pa#ss", ":7#x", ":pa?ss", ":pa[1]", ":a:b", ":a,b", ":a=b&c", ":%2F%40", ":a/b", ":a@b")
+    places = ("127.0.0.1", "db.example.com:6432", "[::1]:5432", "[::1", "[]", "[::1]x", "", "localhost,db.example.com:1",
+              "localhost%2Cdb.example.com", ",", "%2Ftmp", "db.example.com:x")
+    tails = ("", "/", "/mes", "?sslmode=verify-full", "/mes?host=db.example.com&sslmode=verify-ca", "/mes#x?sslmode=prefer",
+             "/mes?hostaddr=192.0.2.7&ssl=true", "/mes?sslmode=require&", "/mes?sslmode", "/mes?sslmode=a=b",
+             "/mes?sslmode=verify-full&&host=x", "/mes?service=plant", "/mes?host=%2Ftmp")
+    strings = [f"postgresql://edge{password}@{place}{tail}" for password in passwords for place in places for tail in tails]
+    strings += ["postgresql://", "postgres:///mes", "postgresql://:1#x@db.example.com/mes", "postgresql://a?b=c@d&host=x",
+                "host = 'db.example.com'  sslmode=verify-full", "host='a\\'b' password='x y'", "host=", "mes", "host='a"]
+    both = 0
+    for text in strings:
+        try:
+            theirs = conninfo_to_dict(text)
+        except psycopg.ProgrammingError:
+            continue  # no connection can come from it, whatever the check says
+        try:
+            ours = edge._dsn_parameters(text)
+        except edge.InsecureConnection:
+            # Only addresses that no server can answer to may be refused here.
+            check(":x" in text or "@" in theirs.get("host", "")[1:] or not str(theirs.get("port", "0")).replace(",", "").isdigit(),
+                  "libpq reads what the worker refuses: " + text)
+            continue
+        both += 1
+        for key in ("host", "hostaddr", "sslmode", "service"):
+            check(ours.get(key) == theirs.get(key), f"{key} of {text}: {ours.get(key)!r} and {theirs.get(key)!r}")
+    check(both > 500, "too few connection strings compared")
 
 
 def verify_refusals(dsn):
@@ -201,6 +231,7 @@ def main():
     edge_dsn = make_conninfo(dsn, options="-c role=edge_ingest_rw -c statement_timeout=10000")
     with tempfile.TemporaryDirectory() as tmp, psycopg.connect(dsn, autocommit=True) as db:
         os.environ["HYPOTHESIS_STORAGE_DIRECTORY"] = tmp
+        verify_connection_strings()
         verify_edge(db, edge_dsn)
         verify_races(db, dsn, edge_dsn)
         verify_histories(db)
