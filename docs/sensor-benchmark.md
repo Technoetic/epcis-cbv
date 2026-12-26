@@ -85,12 +85,25 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 
 | 옵션 | 뜻 | 처음부터 높은 온도 |
 |---|---|---|
-| `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`·`maxValue`도 봅니다. | 첫 표본부터 `LIMIT_EXCEEDED` |
+| `--min 2 --max 8` | 제품의 허용 범위. 통계 없이 표본 하나하나를 견줍니다. `knn`과 `focus-online` 모두에서 됩니다. 요약 보고의 `minValue`·`maxValue`도 봅니다. 백분위 값 `percValue`가 범위를 벗어나도 벗어난 것으로 셉니다. (NACH) | 첫 표본부터 `LIMIT_EXCEEDED` |
 | `--baseline-from 정상기록.json` | 정상으로 확인한 다른 출하의 기록(같은 측정·단위 12점 이상)을 기준으로 삼습니다. | 첫 표본부터 경보 |
 | `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
 | 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `BASELINE_FROM_FIRST_SAMPLES` 안내가 붙고, 뒤의 하락 경보에는 `possible recovery from an abnormal start`가 붙습니다. |
 
-측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위를 준 실행은 종료 코드로 판정합니다. `0`은 범위 안, `2`는 벗어남, `3`은 견줄 측정값이 없다는 뜻입니다.
+측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. (NACH) 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다. (NACH)
+
+허용 범위를 준 실행은 종료 코드로 판정합니다.
+
+| 종료 코드 | `limitCheck.verdict` | 뜻 |
+|---:|---|---|
+| 0 | `within` | 그 측정의 보고를 모두 견줬고 전부 범위 안입니다. 센서가 스스로 알린 경보나 오류도 없습니다. (NACH) |
+| 2 | `exceeded` | 하나라도 범위를 벗어났습니다. 다른 문제가 함께 있어도 2입니다. |
+| 3 | `incomplete` | 벗어난 값은 없지만 견주지 못한 보고가 있거나, 센서가 경보나 오류를 알렸습니다. (NACH) |
+| 3 | `not-checked` | 견줄 보고가 하나도 없습니다. |
+
+숫자가 없어 견주지 못한 보고는 `NOT_COMPARED`가 건수와 함께 사건 ID를 다섯 개까지 알려 줍니다. (NACH) 센서가 알린 경보와 오류는 `SENSOR_REPORTED_ALARM`과 `SENSOR_REPORTED_ERROR`로 나옵니다. (NACH) 센서가 오류라고 표시한 값은 쓰지 않고, 경보라고 표시한 값은 씁니다. (NACH) `booleanValue: false`는 경보나 오류가 없다는 뜻으로 읽습니다. (NACH)
+
+**측정하지 않은 시간은 종료 코드에 들어가지 않습니다.** 두 시간 동안 기록이 없어도 나머지 값이 범위 안이면 0입니다. 출하를 통과시키기 전에 `TIME_GAP`과 `reviewRequired`를 함께 보세요. `focus-online`은 처음 `warmup`개 표본 사이의 공백도 알려 줍니다. (NACH)
 
 아래는 표본 36개짜리 합성 출하를 종류별로 100건씩 돌린 결과입니다. 정상은 4도, 높은 구간은 9~12도이며 1~20표본 동안 이어집니다.
 
