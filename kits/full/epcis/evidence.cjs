@@ -57,7 +57,7 @@ function evidenceCoverage() {
     {
       id: 'planted-errors',
       tier: 'planted-error',
-      cases: 530,
+      cases: 534,
       kinds: ['rename', 'silence', 'severity', 'compare', 'logic', 'bound', 'negate'],
       files: 7,
       runsHere: false,
