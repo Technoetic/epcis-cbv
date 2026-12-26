@@ -63,7 +63,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 <a id="document"></a>
 ### 문서를 읽을 때
 
-`epcis validate`는 아래 이유를 모두 냅니다. 다른 명령은 그 답에 영향을 줄 수 있는 것만 냅니다.
+`validate`는 아래 이유를 모두 냅니다. 다른 명령은 그 답에 영향을 줄 수 있는 것만 냅니다.
 
 | `alerts`의 `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
