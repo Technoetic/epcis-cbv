@@ -147,6 +147,8 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 
 ## 4. 엣지 Store-and-Forward·배치 적재 (`T13`–`T15`)
 
+현장 수집기가 연결이 끊긴 동안 기록을 쌓아 두었다가 다시 보내는 부분입니다.
+
 | ID | 범위 | 심각도 | 무엇을 찾나 | 고치는 기준 | 보지 못하는 것 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `T13` | 일반 | `blocking` | 매개변수를 준 `SET LOCAL app.plant_id = %s`(구문 오류. 값을 직접 끼워 넣는 `psycopg2`에서는 맞는 문장이라 지적하지 않습니다), 세션 전체에 공장을 남기는 `set_config(..., false)` | `SELECT set_config('app.plant_id', %s, true)`를 씁니다. | 정책이 공장 값을 요구하는데 `set_config`가 보이지 않는 수집기, Python·JavaScript가 아닌 코드(`not_checked`) |
@@ -165,7 +167,7 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 
 `changeme`, `password`, `secret`처럼 약한 값도 비밀번호입니다. 그 값으로 띄운 데이터베이스는 실제로 그 비밀번호를 받습니다.
 
-지적하지 않는 것은 환경 변수(`${DB_PASSWORD}`, `os.environ`), 명령 결과(`$(...)`), 빈 값, 자리 표시(`REPLACE_WITH_...`, `<...>`, `{{...}}`, `%(...)s`), 비밀 저장소를 가리키는 값(`!vault`, `vault:`, `ENC(...)`), 이미 해시한 값(`SCRAM-SHA-256$...`)입니다. 번역 파일의 `password: 비밀번호`나 코드의 `password: 'Password'` 같은 화면 문구, `password: x ? 'set' : 'missing'`처럼 있는지만 알리는 말, `config.get("db", "password")`처럼 묶음과 항목의 이름을 적은 호출, `dbPassword: 'DB_PASSWORD'`처럼 변수 이름을 적은 값, SealedSecret의 `encryptedData`에 든 암호문도 지적하지 않습니다. 데이터베이스와 함께 있지 않은 `password` 항목, 시험·예제 폴더와 `.github` 폴더의 파일, CI 파일(`.gitlab-ci.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml` 등), 이름에 `test`, `testing`, `integration`, `ci`, `e2e`가 붙은 시험용 Compose 파일(`docker-compose.test.yml`, `compose.ci.yaml` 등)은 지적하지 않고 개수와 파일 이름만 `evidence`에 적습니다. 찾은 비밀번호는 결과에 다시 쓰지 않습니다. 이름이 `password`가 아닌 비밀(API 키 등)은 찾지 않습니다. 코드는 그 파일 안에 PostgreSQL이나 그 드라이버의 이름이 있을 때만 찾습니다. 설정만 모아 둔 코드 파일에 그 이름이 없으면 비밀번호가 있어도 지적하지 않습니다.
+지적하지 않는 것은 환경 변수(`${DB_PASSWORD}`, `os.environ`), 명령 결과(`$(...)`), 빈 값, 자리 표시(`REPLACE_WITH_...`, `<...>`, `{{...}}`, `%(...)s`), 비밀 저장소를 가리키는 값(`!vault`, `vault:`, `ENC(...)`), 이미 해시한 값(`SCRAM-SHA-256$...`)입니다. 번역 파일의 `password: 비밀번호`나 코드의 `password: 'Password'` 같은 화면 문구, `password: x ? 'set' : 'missing'`처럼 있는지만 알리는 말, `config.get("db", "password")`처럼 묶음과 항목의 이름을 적은 호출, `dbPassword: 'DB_PASSWORD'`처럼 변수 이름을 적은 값, SealedSecret의 `encryptedData`에 든 암호문도 지적하지 않습니다. 데이터베이스와 함께 있지 않은 `password` 항목, 시험·예제 폴더와 `.github` 폴더의 파일, CI 파일(`.gitlab-ci.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml` 등), `compose` 바로 뒤에 `test`, `testing`, `integration`, `ci`, `e2e`를 붙인 시험용 Compose 파일(`docker-compose.test.yml`, `compose.ci.yaml` 등)은 지적하지 않고 개수와 파일 이름만 `evidence`에 적습니다. 찾은 비밀번호는 결과에 다시 쓰지 않습니다. 이름이 `password`가 아닌 비밀(API 키 등)은 찾지 않습니다. 코드는 그 파일 안에 PostgreSQL이나 그 드라이버의 이름이 있을 때만 찾습니다. 설정만 모아 둔 코드 파일에 그 이름이 없으면 비밀번호가 있어도 지적하지 않습니다.
 
 ---
 

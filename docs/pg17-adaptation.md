@@ -15,7 +15,7 @@
 | 데이터 체크섬 초기화 | `initdb` 기본 활성 | `initdb --data-checksums` 명시 필수 (`ops/` 안내 및 CI/검증 스크립트에 반영) |
 | PG 17에서도 네이티브 지원되는 핵심 기능 | `LOCALE_PROVIDER = builtin` (`C.UTF-8`), `transaction_timeout`, `summarize_wal`, `io_combine_limit`, `pg_stat_checkpointer` | **PG 17 네이티브 그대로 활용** |
 
-## 2. 검증 범위와 정직한 경계
+## 2. 실행해 본 것과 문서로만 대조한 것
 
 ### 라이브 실행 검증 항목 (`scripts/verify-postgres.cjs` + GitHub Actions `postgres:17`)
 - Full 기본 38건이 설치, 교정, 인터락, 계보, 출하 시점과 재작업, GS1, 설비·공장 분리, 감사 원장, 월별 보관과 복원, EPCIS 5종·수량·정정·로컬 HTTP 수집·조회·CBV 단위 검사와 읽기 전용 로그인을 검증합니다. 중간품과 로트를 받은 고객, 월별 파티션의 생성·경고·이동, Superuser 없는 설치도 포함합니다.

@@ -140,7 +140,7 @@ node scripts/epcis.cjs trace --file 내-문서.json --root "https://id.gs1.org/0
 | 원료와 제품을 잇는 `TransformationEvent`(투입과 산출) | 추적이 원료에서 멈춥니다. 찾는 로트가 다른 사건에도 없으면 `ROOT_NOT_OBSERVED`가 나옵니다. |
 | 상자나 팔레트만 스캔했다면 포장과 해체의 `AggregationEvent` | 출하가 0이 되고 `NO_KNOWN_CONTENTS`가 나옵니다. |
 | 출하 사건의 `bizStep`(`shipping`)과 수령 사건의 `bizStep`(`receiving`) | 출하로 세지 않고 `POSSIBLE_SHIPMENT`나 `OBSERVED_WITHOUT_STEP`으로 알립니다. |
-| `eventID` (권장) | 읽을 수는 있지만, 나중에 그 사건을 정정할 수 없습니다. |
+| `eventID` (권장) | 읽을 수는 있지만, 내용이 똑같은 사건 둘을 하나로 세고, 나중에 그 사건을 정정할 수 없습니다. |
 
 빠진 것이 있으면 이렇게 나옵니다. 앞부분이 고칠 자리이고, 번호는 0부터 셉니다. 모든 오류는 결과의 `errors`에 있습니다.
 
