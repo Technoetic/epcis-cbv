@@ -205,16 +205,26 @@ test('two names that nobody can tell apart on a screen are two, and somebody is 
 const TYPED = 'IDENTIFIER_ALMOST_THE_SAME', LOTS = GTIN + '09521000000001/10/', UNITS = GTIN + '09521000000001/21/', PLACE = 'https://example.com/lot/';
 test('one number that was typed in two ways is known by its letters and digits', () => {
   const wide = encodeURIComponent('\uFF32\uFF2D\uFF0D\uFF17\uFF17'), lot = encodeURIComponent('\uB85C\uD2B8');
-  const one = [['RM-77', 'rm-77'], ['RM-77', 'RM77'], ['RM-77', 'RM_77'], ['RM-77', 'RM.77'], ['RM-77', 'RM-077'], ['RM-77', 'rm0077'], ['0000012345', '12345'], ['2026-12-01', '20261201'], ['26.12.01-3', '261201-03'], ['26-1-11', '26_1_11']];
+  const one = [['RM-77', 'rm-77'], ['RM-77', 'RM77'], ['RM-77', 'RM_77'], ['RM-77', 'RM.77'], ['RM-77', 'RM-077'], ['RM-77', 'rm0077'], ['0000012345', '12345'], ['2026-12-01', '20261201'], ['26.12.01-3', '261201-03'], ['26-1-11', '26_1_11'],
+    // Zeros that a table drops in a date, a number that it took for one, and what it or a label puts around a number.
+    ['2026-01-11', '2026-1-11'], ['20260111', '2026.1.11.'], ['26.05', '26-5'], ['12345', '12345.0'], ['0012345', "'0012345"], ['RM-77', '*RM-77*'], ['RM-77', 'RM-77-']];
+  const GS = 'https://id.example.com/01/09521000000001/10/', PART = 'https://id.gs1.org/8010/9521234';
   for (const [a, b] of [...one.flatMap(([a, b]) => [LOTS, UNITS, PLACE].map(x => [x + a, x + b])), [LOTS + 'RM-77', LOTS + 'RM%2F77'], ['urn:epc:class:lgtin:9521000.000000.RM-77', LOTS + 'rm77'],
     [PLACE + 'RM-77', PLACE + 'RM%2077'], [PLACE + 'RM-77', PLACE + 'RM-77%20'], [PLACE + 'RM-77', PLACE + 'RM%C2%A077'], [PLACE + 'RM-77', PLACE + 'RM-77/'], [PLACE + 'RM-77', 'http://example.com/lot/RM-77'], [PLACE + wide, PLACE + 'RM-77'],
-    [PLACE + lot + '%207', PLACE + lot + '7'], ['acme:drum:7', 'ACME:drum:07'], ['urn:example:lot:RM-77', 'urn:example:lot:rm-77'], [CRATE + 'A-1', CRATE + 'a1'], ['https://id.gs1.org/8004/9521234A-1', 'https://id.gs1.org/8004/9521234a1']]) {
+    [PLACE + lot + '%207', PLACE + lot + '7'], ['acme:drum:7', 'ACME:drum:07'], ['urn:example:lot:RM-77', 'urn:example:lot:rm-77'], [CRATE + 'A-1', CRATE + 'a1'], ['https://id.gs1.org/8004/9521234A-1', 'https://id.gs1.org/8004/9521234a1'],
+    [CRATE + '0007', CRATE + '7'], [PART + 'AB-1/8011/7', PART + 'AB1/8011/7'], [PART + 'PQ07', PART + 'PQ7'],
+    // Signs that GS1 does not allow in a lot stand in master data all the same.
+    [LOTS + 'RM-77', LOTS + 'RM%2077'], [LOTS + 'RM-77', LOTS + 'RM%E2%80%9377'], [LOTS + 'rm77', 'urn:epc:class:lgtin:9521000.000000.RM%2077'], [LOTS + 'RM-77', GS + 'RM%2077'], [UNITS + 'A-1', UNITS + 'a%201'],
+    ...['%E2%80%93', '%E2%80%91', '%E2%88%92', '%2F', '%E3%83%BC', '~'].map(sign => [PLACE + 'RM-77', PLACE + 'RM' + sign + '77']), [PLACE + 'RM-77', PLACE + 'RM-77%1D'], [PLACE + 'RM-77', 'https://www.example.com/lot/RM-77'],
+    ['https://example.com/lot?id=RM+77', 'https://example.com/lot?id=RM%2077']]) {
     assert.deepEqual([almostTheSame(a, b), almostTheSame(b, a), keyOf(a) === keyOf(b)], [true, true, false], a + ' ' + b);
   }
   // A part of a lot, a counter behind a sign, a sign in another place, zeros in another place, another number.
-  const two = [['L1-1', 'L11'], ['1-11', '11-1'], ['1-1', '11'], ['1.10', '11.0'], ['v1.0', 'v10'], ['AB-1', 'A-B1'], ['A01B1', 'A1B01'], ['A001B1', 'A1B01'], ['RM-77', 'RM-78'], ['RM-77', 'RM-770'], ['100', '10'], ['2026-13-01', '20261301'], ['RM-77', 'RM-77']];
+  const two = [['L1-1', 'L11'], ['1-11', '11-1'], ['1-1', '11'], ['1.10', '11.0'], ['v1.0', 'v10'], ['AB-1', 'A-B1'], ['A01B1', 'A1B01'], ['A001B1', 'A1B01'], ['RM-77', 'RM-78'], ['RM-77', 'RM-770'], ['100', '10'], ['2026-13-01', '20261301'], ['RM-77', 'RM-77'],
+    ['1.05', '1.5'], ['W-0.5', 'W-0.05'], ['10.0', '10'], ['1.0', '1'], ['A', 'A+'], ['A+B', 'AB'], ['2026-1-11', '2026-11-1'], ['2612-001', '2612001']];
   for (const [a, b] of [...two.flatMap(([a, b]) => [LOTS, UNITS, PLACE].map(x => [x + a, x + b])), [LOTS + 'RM-77', UNITS + 'rm-77'], [LOTS + 'RM-77', ITEM + '/10/rm-77'], [PLACE + 'RM/77', PLACE + 'RM-77'], [PLACE + 'RM-77', 'https://other.example.com/lot/rm-77'],
-    ['https://a-b.example.com/1', 'https://ab.example.com/1'], ['acme:7', 'acne:7'], ['urn:uuid:00000000-0000-4000-8000-00000000a010', 'urn:uuid:00000000-0000-4000-8000-0000000a0010'], [PLACE + '00000a0001b00', PLACE + '0000a00001b00'], [PALLET, SECOND]]) {
+    ['https://a-b.example.com/1', 'https://ab.example.com/1'], ['acme:7', 'acne:7'], ['urn:uuid:00000000-0000-4000-8000-00000000a010', 'urn:uuid:00000000-0000-4000-8000-0000000a0010'], [PLACE + '00000a0001b00', PLACE + '0000a00001b00'], [PALLET, SECOND],
+    [PLACE + '\u30D3\u30FC\u30EB', PLACE + '\u30D3\u30EB'], ['https://id.gs1.org/8004/95212340012', 'https://id.gs1.org/8004/952123412'], ['https://example.com/lot?id=1&n=1', 'https://example.com/lot?id=1&n=11'], [LOTS + 'RM%2077', ITEM + '/10/RM-77']]) {
     assert.deepEqual([almostTheSame(a, b), almostTheSame(b, a)], [false, false], a + ' ' + b);
   }
 });
@@ -239,6 +249,10 @@ test('a number under two names cuts a trace, and somebody is asked on both sides
     ['a process', RAW, run('https://example.com/run/R-7', { inputQuantityList: [some(RAW, 1)] }), run('https://example.com/run/r7', { outputEPCList: [A] })],
     ['the lot of units', RM, scan('receiving', [some(RM, 1)]), unit],
     ['the lot in a number', RM, scan('receiving', [some(RM, 1)]), scan('receiving', [LOTS + 'rm77/21/1'])],
+    ['a lot with a space', RM, scan('receiving', [some(RM, 1)]), { ...unit, ilmd: { 'cbvmda:lotNumber': 'RM 77' } }],
+    ['the lot of a unit in a list of amounts', RM, scan('receiving', [some(RM, 1)]), scan('commissioning', [some(UNITS + '1', 1)], { action: 'ADD', ...label })],
+    ['the lot of a unit that was made', RAW, make([some(RAW, 1)], [LOTS + 'RM-77/21/1']), scan('shipping', [some(small, 1)])],
+    ['a component', RAW, make([some(RAW, 1)], ['https://id.gs1.org/8010/9521234AB-1/8011/7']), scan('shipping', ['https://id.gs1.org/8010/9521234AB1/8011/7'])],
   ]) assert.deepEqual([reasons(history([doc(events)]).alerts).includes(TYPED), left([doc(events)], root)[2].includes(TYPED)], [true, true], what);
   // Only the second copy of an event names the lot of the unit.
   const plain = scan('storing', [UNITS + '1']), copies = history([doc([scan('receiving', [some(RM, 1)]), plain]), doc([{ ...plain, epcList: [LOTS + 'rm77/21/1'] }])]);
@@ -257,6 +271,34 @@ test('a number under two names is no question where it changes nothing', () => {
   const recorded = plant.map((x, i) => ({ ...x, recordTime: '2026-12-0' + (3 + i) + 'T00:00:00Z' }));
   const asOf = options => reasons(foldState([doc(recorded)], options).alerts);
   assert.deepEqual([asOf({ recordTime: '2026-12-03T12:00:00Z' }), asOf({ recordTime: '2026-12-05T00:00:00Z' }), asOf({ eventTime: plant[0].eventTime })], [[], [TYPED], []]);
+});
+
+test('two names that one event keeps apart are no question, unless something is missing all the same', () => {
+  const RM = LOTS + 'RM-77', small = LOTS + 'rm77', U = 'https://example.com/unit/', got = scan('receiving', [some(RM, 5)]), out = scan('shipping', [A]);
+  const run = more => event('TransformationEvent', { bizStep: 'repackaging', transformationID: 'https://example.com/run/1', ...more });
+  for (const [what, root, wanted, ...events] of [
+    ['a lot with another label', RM, [], got, make([some(RM, 5)], [some(small, 5)]), make([some(small, 5)], [A]), out],
+    ['the same, asked for the new name', small, [], got, make([some(RM, 5)], [some(small, 5)]), make([some(small, 5)], [A]), out],
+    ['in two events of one process', RM, [], got, run({ inputQuantityList: [some(RM, 5)] }), run({ outputQuantityList: [some(small, 5)] }), make([some(small, 5)], [A]), out],
+    ['a unit in a case', RAW, [], make([some(RAW, 1)], [U + 'c1']), pack(U + 'C-1', [U + 'c1']), scan('shipping', [U + 'C-1'])],
+    ['two units that got their numbers together', RAW, [], make([some(RAW, 2)], [U + '00a', U + '00A']), scan('shipping', [U + '00a']), scan('shipping', [U + '00A'])],
+    // Some of it was used under the first name, or had left under it.
+    ['a part of the lot got no other label', small, [TYPED], got, make([some(RM, 2)], [B]), make([some(RM, 3)], [some(small, 3)]), make([some(small, 3)], [A]), out],
+    ['a unit that came back', U + 'c1', [TYPED], make([some(RAW, 1)], [U + 'C-1']), scan('shipping', [U + 'C-1']), scan('receiving', [U + 'C-1']), make([U + 'C-1'], [U + 'c1']), scan('storing', [U + 'c1'])],
+    ['two units that were only counted together', RAW, [TYPED], make([some(RAW, 1)], [U + 'C-1']), scan('cycle_counting', [U + 'C-1', U + 'c1']), scan('shipping', [U + 'c1'])],
+    ['two lots in one departure', RM, [TYPED], got, scan('shipping', [some(RM, 2), some(small, 3)])],
+  ]) assert.deepEqual(left([doc(events)], root)[2].filter(x => x === TYPED), wanted, what);
+});
+
+test('a number under two names is no question about the goods beside it', () => {
+  const X = 'https://example.com/unit/X-1', other = [make([some(GTIN + '09521000000018/10/Q', 1)], [X]), make([some(RAW, 1)], [A])], again = scan('storing', ['https://example.com/unit/x1']);
+  const truck = [doc([...other, scan('shipping', [A, X]), again])], box = [doc([...other, pack(PALLET, [A, X]), scan('shipping', [PALLET]), again])];
+  assert.deepEqual([said(TYPED, truck), said(TYPED, truck, X)], [everywhere(null), everywhere('alerts', 'alerts')].map((x, i) => (i ? { ...x, leadTime: said(TYPED, truck, X).leadTime } : x)));
+  // The blast radius lists what was on one pallet.
+  assert.deepEqual(said(TYPED, box), { ...everywhere(null), blast: 'alerts', weighted: 'alerts', judgment: 'alerts' });
+  // The name of the pallet is about everything on it, at any depth.
+  const P1 = 'https://example.com/box/P-1', load = [doc([...other, pack(PALLET, [A]), pack(P1, [PALLET]), scan('shipping', ['https://example.com/box/p1'])])];
+  assert.deepEqual(said(TYPED, load), everywhere('alerts'));
 });
 
 test('a lot under another name is not missing from a count, and a trace of a third name offers both', () => {

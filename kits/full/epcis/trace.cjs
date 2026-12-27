@@ -1783,9 +1783,9 @@ function trace(h, root, at, options = {}) {
   // What the reader noticed. A disposition whose prefix nobody declared may be
   // one that this report would have listed.
   const seen = new Map(events.map(({ ev }) => [ev.eventID, ev]));
-  const noted = passOn(h, (id, gone) => {
+  const noted = passOn(h, (id, gone, name) => {
     const ev = seen.get(id) || (gone && (until === null || instant(gone.eventTime) <= until) ? gone : null);
-    return ev ? about(keysOf(ev)) : undefined;
+    return ev ? about(name === undefined ? keysOf(ev) : [keyOf(name), ...reading.lots.get(keyOf(name))?.keys() || []]) : undefined;
   }, {
     UNDECLARED_PREFIX: (close, where) => close && /\.(?:disposition|persistentDisposition)$/.test(where) && 'alert' });
   finished.push(...noted.alerts);
@@ -1877,7 +1877,8 @@ function lineageLeadTime(input, root, options = {}) {
   const doubts = known ? trace(h, root, options.at ?? undefined).alerts.filter(x => !ABOUT_THE_COUNT.has(x.reason) &&
     (MAY_HIDE_A_PROCESS.has(x.reason) || process(x) || x.examples?.some(process) || x.count > EXAMPLES)) : [];
   const way = new Set(rest.criticalPath.map(x => x.node));
-  const noted = passOn(h, id => (events.has(id) ? way.has(processID(events.get(id))) : undefined), NOTHING_ADDED_UP);
+  // The trace has said which goods may have another name.
+  const noted = passOn(h, (id, gone, name) => (events.has(id) ? name === undefined && way.has(processID(events.get(id))) : undefined), NOTHING_ADDED_UP);
   const told = new Set([...rest.missing, ...noted.alerts].map(x => x.reason));
   const alerts = [...merge(rest.missing), ...doubts.filter(x => !told.has(x.reason)), ...noted.alerts];
   return { schema, root: key, complete, reviewRequired: alerts.length > 0, ...rest, alerts, notices: noted.notices };

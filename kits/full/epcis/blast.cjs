@@ -568,7 +568,10 @@ function review(r, more) {
   }
 
   const inUse = new Map(h.effective.map(ev => [ev.eventID, ev])), shown = new Set([root, ...r.affected.map(x => x.id)]);
-  const noted = passOn(h, (id, gone) => { const ev = inUse.get(id) || gone; return ev ? names(ev, shown) : undefined; }, more);
+  const noted = passOn(h, (id, gone, name) => {
+    const ev = inUse.get(id) || gone;
+    return ev ? (name === undefined ? names(ev, shown) : [keyOf(name), ...J.lots.get(keyOf(name))?.keys() || []].some(x => shown.has(x))) : undefined;
+  }, more);
   alerts.push(...noted.alerts);
   notices.push(...noted.notices);
 

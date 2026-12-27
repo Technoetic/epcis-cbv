@@ -68,6 +68,8 @@ const GOODS = {
   // An amount that is counted once and may have been there twice, or the other way round.
   EQUAL_EVENTS_WITHOUT_ID: asked, POSSIBLE_COPY_OF_EVENT: asSaid,
 };
+// A container, a process or the lot in master data is about all goods of its event.
+const aboutGoods = (reason, path) => reason === 'IDENTIFIER_ALMOST_THE_SAME' && /(?:\]|\.epcClass)$/.test(path);
 // Such events reach the same things, whether they are one or two. For a report
 // that adds no amounts up that is a normal fact.
 const NOTHING_ADDED_UP = { EQUAL_EVENTS_WITHOUT_ID: named, POSSIBLE_COPY_OF_EVENT: named };
@@ -79,8 +81,9 @@ const perReason = list => Object.values(Object.groupBy(list, x => x.reason)).map
 
 /**
  * The findings of the reader that can matter to one report: { alerts, notices }.
- * near  (eventID, event) -> true, false or undefined, as above. event is there
- *       for a finding that counts although its event was withdrawn
+ * near  (eventID, event, id) -> true, false or undefined, as above. event is there
+ *       for a finding that counts although its event was withdrawn. id is there
+ *       for one that is about these goods alone: others on the truck are no news
  * more  rules of this report: { REASON: (near, path, { kind, type }) => 'alert', 'notice' or nothing }
  *       kind is what the reader said, and type() is the type of the event
  */
@@ -93,7 +96,7 @@ function passOn(state, near, more = {}) {
   let types;
   const typeOf = eventID => (types ||= new Map((state.raw || state.effective || []).map(ev => [ev.eventID, ev.type]))).get(eventID);
   const { alerts, notices } = merged(all.map(({ kind, reason, detail, example, event }) => {
-    const { eventID, path } = example || {}, close = eventID !== undefined ? near(eventID, event) : example ? undefined : false;
+    const { eventID, path, id } = example || {}, close = eventID !== undefined ? near(eventID, event, aboutGoods(reason, path) ? id : undefined) : example ? undefined : false;
     return { reason, detail, example, kind: Object.hasOwn(rules, reason) && rules[reason](close, path, { kind, type: () => typeOf(eventID) }) };
   }));
   return { alerts: perReason(alerts), notices: perReason(notices) };

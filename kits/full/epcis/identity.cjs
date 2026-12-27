@@ -195,40 +195,41 @@ function flaw(value) {
 }
 
 // What becomes of a number when another system, a spreadsheet or a person
-// writes it again: small letters, other signs between its parts or none, a space
-// that came along, wide letters, no zeros in front. A sign between two digits
-// says something, because lot 1-1 is a part of lot 1 and lot 11 is another one.
-// Only a date is the same with signs and without.
-const NOT_SEEN = /%(?:0[9AD]|20|C2%A0|E2%80%(?:8[B-F]|AF)|E3%80%80|EF%BB%BF)/g;
-const DATE = /(?<!\d)(\d{4}|\d\d)([-_./ ])(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)/g;
-const ZEROS = /(?<!\d)0+(?=\d)/g;
+// writes it again: small letters, other signs between its parts or none, what a
+// scanner or a table puts around it, wide letters, no zeros in front, 12345.0. A
+// sign between two digits says something, because lot 1-1 is a part of lot 1
+// and lot 11 is another one. Only a date is the same with signs and without.
+const UNSEEN = /[\p{Cc}\p{Cf}]+/gu, SPACE = /(?:[\s\p{Pd}\u2212\u00B7\u30FB_~]|(?<=[\da-z])\u30FC)+/giu;
+const QUOTED = /(?<![^/:=#])(["'*])(.+)\1$/, QUOTE = /(?<![^/:=#])'(?=\d+$)/, WHOLE = /(?<![^/:=#])(\d{3,})\.0+$/;
+const DATE = /(?<!\d)(\d{4}|\d\d)([-./]+)(0?[1-9]|1[0-2])\2(0?[1-9]|[12]\d|3[01])(?!\d)/g;
+const ZEROS = /(?<!\d)0+(?=\d)/g, FRACTION = /(?<![\d.])\d+\.(\d+)(?![\d.])/g;
+const decoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
 
-// The part of a name that has to be equal, the part that is typed, and the
-// signs in it that may differ. A UUID and a number of digits with a fixed length
-// have nothing to leave out.
-function halves(id) {
-  const { gs1, key, parts } = describe(id);
-  if (gs1) {
-    const [[ai, value], fine] = parts, { split = 0 } = PRIMARY[ai];
-    if (fine) return [ai + ' ' + value + ' ' + fine[0], fine[1], /[-_./ ]+/g];
-    return split || /\D/.test(value) ? [ai + ' ' + value.slice(0, split), value.slice(split), /[-_./ ]+/g] : null;
-  }
-  if (/^urn:uuid:/.test(key)) return null;
-  const [owner] = /^(?:https?:\/\/[^/?#]*|urn:[^:]*:|[^:]*:)/i.exec(key) || [''];
-  return [owner.toLowerCase().replace(/^https?:/, ''), key.slice(owner.length).replace(/\/+$/, ''), /[-_. ]+/g];
+// The address of a name, also of a GS1 number with a sign that GS1 does not
+// allow: a lot in master data may be RM 77, and it stands where RM-77 does.
+function address(id) {
+  const { key, gs1 } = describe(id);
+  if (gs1) return key;
+  const [, start, rest] = /^(urn:epc:(?:class:lgtin|id:(?:sgtin|upui|grai|gdti|sgcn)):\d+\.\d+\.)(.+)$/i.exec(key) || [];
+  return (start ? describe(start + '1').key.slice(0, -1) + rest : key).replace(/^https?:\/\/[^?#]*?(\/01\/\d{8,14}\/(?:10|21|235)\/[^/?#]+)(?:[?#].*)?$/, 'https://id.gs1.org$1');
 }
 
 /**
- * A name without what may differ when it is typed twice, or null. Names that may
- * be one have the same group; almostTheSame() decides about the two.
+ * A name without what may differ when it is typed twice, or null for a UUID.
+ * Names that may be one have the same group; alike() decides about the two.
  */
 function typed(id) {
-  const [owner, text, signs] = halves(id) || [];
-  if (!text) return null;
-  const all = text.replace(NOT_SEEN, ' ').normalize('NFKC').toLowerCase().replace(DATE, '$1$3$4')
-    .replace(signs, (run, at, whole) => (/\d/.test(whole[at - 1]) && /\d/.test(whole[at + run.length]) ? '~' : '-'));
-  const short = all.replace(ZEROS, '');
-  return { group: owner + ' ' + short.replaceAll('-', ''), signs: short, zeros: all.replaceAll('-', '') };
+  const link = address(id);
+  if (/^urn:uuid:/i.test(link)) return null;
+  const [start, host, scheme] = /^(?:https?:\/\/(?:www\.)?([^/?#]*)|(urn:[^:]*:|[^:]*:))/i.exec(link) || ['', ''];
+  // The serial number of a crate or a document has no sign in front of it.
+  const text = link.slice(start.length).replace(/\/+$/, '').replace(/^(\/8003\/\d{14}|\/25[35]\/\d{13})(?=.)/, '$1/');
+  const said = decoded(text.replace(/(?<=\?.*)\+/g, ' ').replace(/%2F/gi, '-')).normalize('NFKC').replace(UNSEEN, '').replace(SPACE, '-')
+    .replace(QUOTED, '$2').replace(QUOTE, '').replace(WHOLE, '$1').toLowerCase();
+  const all = said.replace(DATE, (date, y, sign, m, d) => y + m.padStart(2, '0') + d.padStart(2, '0'))
+    .replace(/[-.]+/g, (run, at, whole) => (/\d/.test(whole[at - 1]) && /\d/.test(whole[at + run.length]) ? '~' : '-'));
+  const signs = all.replace(ZEROS, '');
+  return { group: (scheme || '//' + host).toLowerCase() + ' ' + signs.replaceAll('-', ''), signs, zeros: all.replaceAll('-', ''), fraction: [...said.matchAll(FRACTION)].map(x => x[1]).join() };
 }
 
 // Whether one text is the other with some of these signs left out. Where each
@@ -241,11 +242,13 @@ function leftOut(sign, a, b) {
   };
   return from(a, b) || from(b, a);
 }
+// Size 1.05 is not size 1.5, while week 26.05 may be 26-5.
+const alike = (x, y) => x.group === y.group && leftOut('-', x.signs, y.signs) && leftOut('0', x.zeros, y.zeros) && (!x.fraction || !y.fraction || x.fraction === y.fraction);
 
 /** Whether two different names may be one number that was typed in two ways, such as RM-77, rm77 and RM_077. */
 function almostTheSame(a, b) {
   const [x, y] = [typed(a), typed(b)];
-  return !!x && !!y && x.group === y.group && leftOut('-', x.signs, y.signs) && leftOut('0', x.zeros, y.zeros) && keyOf(a) !== keyOf(b);
+  return !!x && !!y && alike(x, y) && keyOf(a) !== keyOf(b);
 }
 
-module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, typed, almostTheSame, PRIMARY };
+module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, typed, alike, almostTheSame, PRIMARY };
