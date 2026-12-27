@@ -71,6 +71,14 @@ test('the help names every option, and its guide exists', () => {
   }
 });
 
+test('the README lists every optional command and says how many there are', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), names = Object.keys(commands.contracts);
+  const [table] = readme.split('<summary>선택 기능 contracts ')[1].split('</details>');
+  const listed = table.split('\n').filter(line => line.startsWith('| ')).flatMap(line => [...line.split('|')[2].matchAll(/`(\w+)`/g)].map(m => m[1]));
+  assert.deepEqual(listed.sort(), [...names].sort());
+  assert.deepEqual([...readme.matchAll(/선택 기능[^\n]{0,20}? (\d+)가지/g)].map(m => Number(m[1])), [names.length, names.length, names.length]);
+});
+
 test('--help answers for one command and changes nothing', () => {
   const one = run('contracts', 'blastRadius', '--help');
   assert.equal(one.status, 0);
