@@ -146,6 +146,8 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
       return differ(at, `${at} has ${some(only[0])} only ${here} and ${some(only[1])} only ${there}`);
     }
     if (keys[0].some((k, n) => k !== keys[1][n])) say(at, 'LIST_ORDER_EQUIVALENT');
+    // The standard takes one text as well as a list with one text in it.
+    if (Array.isArray(x) !== Array.isArray(y)) say(at, 'LIST_OF_ONE_EQUIVALENT');
     for (const [part, reason] of parts) {
       const [p, q] = lists.map(list => list.map(part).sort().join('\n'));
       if (p !== q) say(at, reason);
