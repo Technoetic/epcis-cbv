@@ -583,27 +583,12 @@ function pdrsLinearDetect(points, options = {}) {
 //    (arXiv:2505.06368 missing-data coherence, arXiv:2502.15074 ensemble drift)
 // ---------------------------------------------------------------------------
 
-function interpolateAt(seriesPoints, targetMin, t0, maxGapMin) {
-  // Assumes seriesPoints are sorted by t; returns null if targetMin falls outside
-  // [start, end] or across an unobserved gap > maxGapMin (never fabricates across gaps).
-  const n = seriesPoints.length;
-  if (!n) return null;
-  const first = toMinutes(seriesPoints[0].t, t0);
-  const last = toMinutes(seriesPoints[n - 1].t, t0);
-  if (targetMin < first - 1e-6 || targetMin > last + 1e-6) return null;
-  for (let i = 0; i < n; i++) {
-    const ti = toMinutes(seriesPoints[i].t, t0);
-    if (Math.abs(ti - targetMin) <= 1e-6) return seriesPoints[i].value;
-    if (ti > targetMin && i > 0) {
-      const tPrev = toMinutes(seriesPoints[i - 1].t, t0);
-      const span = ti - tPrev;
-      if (span <= 0 || span > maxGapMin) return null;
-      const alpha = (targetMin - tPrev) / span;
-      return seriesPoints[i - 1].value + alpha * (seriesPoints[i].value - seriesPoints[i - 1].value);
-    }
-  }
-  return null;
-}
+// How far two good sensors may be apart depends on the unit. Without a stated
+// threshold only temperatures are judged.
+const DRIFT_THRESHOLDS = { CEL: 1.5, KEL: 1.5, FAH: 2.7 };
+const driftThresholdFor = ({ type, uom }) => DRIFT_THRESHOLDS[uom] ?? (type === 'Temperature' && !uom ? 1.5 : null);
+// 20,000 pairs are 200 devices, each beside every other.
+const PAIRS_COMPARED = 20_000, PAIRS_LISTED = 1000;
 
 function pearsonCorr(xs, ys) {
   const n = xs.length;
@@ -637,152 +622,178 @@ function linearSlope(timesMin, diffs) {
   return den > 1e-12 ? (num / den) * 60 : 0; // per hour
 }
 
+// So many standard deviations are no noise. The deviation itself comes from few readings.
+const BEYOND_NOISE = 6;
+// From one reading to the next, what changes is mostly noise.
+const noiseOf = values => (values.length < 2 ? 0 : 1.4826 * median(values.slice(1).map((v, i) => Math.abs(v - values[i]))) / Math.SQRT2);
+
+// The mean of neighbouring values that is farthest from zero, among those that
+// noise does not explain, or the median of all.
+function farthest(values, toleranceOf) {
+  const sums = [0];
+  for (const v of values) sums.push(sums.at(-1) + v);
+  let best = { value: median(values), from: 0, to: values.length - 1 };
+  for (let run = 1; run <= values.length; run *= 2) {
+    const tolerance = toleranceOf(run);
+    for (let i = 0; i + run <= values.length; i++) {
+      const mean = (sums[i + run] - sums[i]) / run;
+      if (Math.abs(mean) > Math.max(Math.abs(best.value), tolerance)) best = { value: mean, from: i, to: i + run - 1 };
+    }
+  }
+  return best;
+}
+
+// The readings of two devices side by side: at the times of the one that has more,
+// and between two readings of the other only where that one made no longer pause
+// than usual. meets says whether both were in the same place. When a door opened
+// between these two readings, the other device may have shown either of them, so
+// only what lies outside of both counts as apart.
+function sideBySide(a, b, meets) {
+  const [dense, sparse] = a.points.length >= b.points.length ? [a, b] : [b, a], rows = [], used = new Set();
+  let j = 0;
+  dense.points.forEach((p, i) => {
+    while (j < sparse.points.length && sparse.points[j].t < p.t) j++;
+    const next = sparse.points[j], before = sparse.points[j - 1];
+    let other, low, high;
+    if (next?.t === p.t) {
+      if (!meets(p, next)) return;
+      other = low = high = next.value;
+    } else {
+      if (!before || !next || toMinutes(next.t, before.t) > sparse.maxPause || !meets(p, before) || !meets(p, next)) return;
+      other = before.value + (next.value - before.value) * toMinutes(p.t, before.t) / toMinutes(next.t, before.t);
+      const noise = Math.abs(next.value - before.value) <= 7 * sparse.noise;
+      [low, high] = noise ? [other, other] : before.value < next.value ? [before.value, next.value] : [next.value, before.value];
+      used.add(j - 1);
+    }
+    used.add(j);
+    dense.beside[i] = 1;
+    const apart = p.value > high ? p.value - high : p.value < low ? p.value - low : 0;
+    rows.push(dense === a ? { p, a: p.value, b: other, apart } : { p, a: other, b: p.value, apart: -apart });
+  });
+  for (const i of used) sparse.beside[i] = 1;
+  return { rows, used: used.size, noise: run => BEYOND_NOISE * Math.sqrt(dense.noise ** 2 / run + sparse.noise ** 2 / Math.max(1, run * used.size / rows.length)) };
+}
+
+function comparePair(a, b, meets, threshold) {
+  const { rows, used, noise } = sideBySide(a, b, meets), devices = { deviceA: a.deviceID, deviceB: b.deviceID, alignedPoints: rows.length };
+  if (Math.min(rows.length, used) < 4) {
+    return { ...devices, status: 'insufficient_overlap', coherence: null, medianOffset: null, driftSlopePerHour: null };
+  }
+  const xs = rows.map(r => r.a), ys = rows.map(r => r.b), diffs = rows.map(r => r.apart), offset = median(diffs);
+  const corr = pearsonCorr(xs, ys), difference = farthest(diffs, noise);
+  const [ownA, ownB] = [[xs, a], [ys, b]].map(([values, { noise: sd }]) => {
+    const usual = median(values);
+    return farthest(values.map(v => v - usual), run => BEYOND_NOISE * sd / Math.sqrt(run)).value;
+  });
+  const status = threshold === null ? 'not_judged'
+    : Math.abs(difference.value) >= threshold ? 'single_device_drift'
+      : corr >= 0.5 && ownA * ownB > 0 && Math.min(Math.abs(ownA), Math.abs(ownB)) >= threshold ? 'corroborated_excursion' : 'consistent';
+  return {
+    ...devices,
+    status,
+    coherence: corr === null ? null : round6(corr),
+    medianOffset: round6(offset),
+    maxResidualDeviation: round6(largest(diffs.map(d => Math.abs(d - offset)))),
+    driftSlopePerHour: round6(linearSlope(rows.map(r => toMinutes(r.p.t, rows[0].p.t)), diffs)),
+    lastingDifference: round6(difference.value),
+    ...(rows[0].p.tRaw ? { interval: { start: rows[difference.from].p.tRaw, end: rows[difference.to].p.tRaw } } : {}),
+    peak: largest(diffs.map(Math.abs)),
+  };
+}
+
 /**
- * Evaluate multi-deviceID coherence & ensemble drift across series that share
- * (type, component, uom) with >= 2 distinct explicit deviceIDs.
+ * Compare devices that measured the same in the same unit, two at a time, while
+ * they were in the same place. companyOf(point) names what a reading was taken with,
+ * as a Set: two readings belong together when they share one of these names.
+ *
+ * A pair is judged by its lasting difference, so that the noise of two good sensors
+ * is no drift, and a constant offset is one. Which of two is right nobody can tell;
+ * isolatedDrift is true for a device that differs from most of the others, while
+ * these agree, and null when that is open.
  */
 function crossSensorCoherenceAudit(seriesEntries, options = {}) {
   const timeGapFactor = options.timeGapFactor === undefined ? 3 : Number(options.timeGapFactor);
-  const driftThreshold = options.driftThreshold === undefined ? 1.5 : Number(options.driftThreshold);
+  const everywhere = new Set(['']), companyOf = options.companyOf || (() => everywhere);
+  const meets = (p, q) => {
+    const a = companyOf(p), b = companyOf(q);
+    if (a === b) return true;
+    for (const name of a) if (b.has(name)) return true;
+    return false;
+  };
   const byPhysical = new Map();
   for (const s of seriesEntries) {
     if (!s.deviceID || !s.points?.length) continue;
     const gk = [s.type, s.component ?? '', s.uom ?? ''].join('\u0000');
     if (!byPhysical.has(gk)) byPhysical.set(gk, []);
-    byPhysical.get(gk).push(s);
+    byPhysical.get(gk).push({ ...s, beside: new Uint8Array(s.points.length), noise: noiseOf(s.points.map(p => p.value)),
+      maxPause: (median(s.points.slice(1).map((p, i) => toMinutes(p.t, s.points[i].t)).filter(dt => dt > 0)) ?? 0) * timeGapFactor });
   }
 
   const groups = [];
-  let singleDeviceDriftCount = 0;
-  let corroboratedExcursionCount = 0;
-
+  let pairsNotCompared = false;
   for (const [, list] of [...byPhysical].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     if (list.length < 2) continue;
-    const sortedList = [...list].sort((a, b) => (a.deviceID < b.deviceID ? -1 : 1));
-    const allT = sortedList.flatMap(s => s.points.map(p => p.t));
-    const t0 = allT.reduce((min, cur) => (cur < min ? cur : min), allT[0]);
+    const { type, component, uom } = list[0], threshold = options.driftThreshold === undefined ? driftThresholdFor(list[0]) : Number(options.driftThreshold);
+    list.sort((a, b) => (a.deviceID < b.deviceID ? -1 : 1));
 
-    // Determine conservative interpolation cap per series from its own median gap
-    const maxGapByDevice = new Map();
-    for (const s of sortedList) {
-      const dts = [];
-      for (let i = 1; i < s.points.length; i++) {
-        const dt = toMinutes(s.points[i].t, s.points[i - 1].t);
-        if (dt > 0) dts.push(dt);
+    // Only devices that were in the same place at some time make a pair.
+    const met = new Map(), found = new Set();
+    list.forEach((s, i) => {
+      if (s.points.length < 4) return;
+      for (const company of new Set(s.points.map(companyOf))) for (const name of company) {
+        if (!met.has(name)) met.set(name, new Set());
+        met.get(name).add(i);
       }
-      const med = median(dts) ?? 10;
-      maxGapByDevice.set(s.deviceID, med * timeGapFactor);
-    }
-
-    // Union of exact observed timestamps (deduplicated within 1e-9 min so sub-minute
-    // exact observations never drift past interpolateAt tolerance).
-    const rawMins = allT.map(t => toMinutes(t, t0)).sort((a, b) => a - b);
-    const grid = [];
-    for (const tm of rawMins) {
-      if (!grid.length || tm - grid[grid.length - 1] > 1e-9) grid.push(tm);
-    }
-
-    // Pairwise coherence and offset
-    const pairs = [];
-    for (let i = 0; i < sortedList.length; i++) {
-      for (let j = i + 1; j < sortedList.length; j++) {
-        const a = sortedList[i];
-        const b = sortedList[j];
-        const xs = [], ys = [], ts = [], diffs = [];
-        const maxA = maxGapByDevice.get(a.deviceID);
-        const maxB = maxGapByDevice.get(b.deviceID);
-        for (const tm of grid) {
-          const va = interpolateAt(a.points, tm, t0, maxA);
-          const vb = interpolateAt(b.points, tm, t0, maxB);
-          if (va !== null && vb !== null) {
-            xs.push(va); ys.push(vb); ts.push(tm); diffs.push(va - vb);
-          }
-        }
-        if (xs.length < 4) {
-          pairs.push({
-            deviceA: a.deviceID, deviceB: b.deviceID,
-            alignedPoints: xs.length, status: 'insufficient_overlap',
-            coherence: null, medianOffset: null, driftSlopePerHour: null,
-          });
-          continue;
-        }
-        const corr = pearsonCorr(xs, ys);
-        const medOff = median(diffs);
-        const slope = linearSlope(ts, diffs);
-        const maxAbsResidual = Math.max(...diffs.map(d => Math.abs(d - medOff)));
-        const spanA = Math.max(...xs) - Math.min(...xs);
-        const spanB = Math.max(...ys) - Math.min(...ys);
-        const bothMoved = spanA >= driftThreshold && spanB >= driftThreshold;
-        const oneMoved = (spanA >= driftThreshold) !== (spanB >= driftThreshold);
-
-        let classification = 'consistent';
-        const hasOffsetBias = Math.abs(medOff) >= driftThreshold * 1.5;
-        if (hasOffsetBias || oneMoved || maxAbsResidual >= driftThreshold) {
-          classification = 'single_device_drift';
-          singleDeviceDriftCount++;
-        } else if (bothMoved && (corr === null || corr >= 0.5) && maxAbsResidual < Math.max(spanA, spanB) * 0.6) {
-          classification = 'corroborated_excursion';
-          corroboratedExcursionCount++;
-        }
-        pairs.push({
-          deviceA: a.deviceID,
-          deviceB: b.deviceID,
-          alignedPoints: xs.length,
-          status: classification,
-          coherence: corr === null ? null : round6(corr),
-          medianOffset: round6(medOff),
-          maxResidualDeviation: round6(maxAbsResidual),
-          driftSlopePerHour: round6(slope),
-        });
+    });
+    search: for (const members of [...met.values()].map(set => [...set])) {
+      for (const [x, i] of members.entries()) for (const j of members.slice(x + 1)) {
+        if (found.size === PAIRS_COMPARED && !found.has(i * list.length + j)) { pairsNotCompared = true; break search; }
+        found.add(i * list.length + j);
       }
     }
+    const pairs = [...found].sort((a, b) => a - b).map(at => {
+      const i = Math.floor(at / list.length), j = at % list.length;
+      return { i, j, ...comparePair(list[i], list[j], meets, threshold) };
+    });
 
-    // Ensemble per-device residual relative to peer median (for >= 2 sensors)
-    const deviceDiagnostics = sortedList.map(dev => {
-      const residuals = [];
-      const ts = [];
-      for (const tm of grid) {
-        const selfV = interpolateAt(dev.points, tm, t0, maxGapByDevice.get(dev.deviceID));
-        if (selfV === null) continue;
-        const peerVals = [];
-        for (const other of sortedList) {
-          if (other.deviceID === dev.deviceID) continue;
-          const ov = interpolateAt(other.points, tm, t0, maxGapByDevice.get(other.deviceID));
-          if (ov !== null) peerVals.push(ov);
-        }
-        if (peerVals.length > 0) {
-          residuals.push(selfV - median(peerVals));
-          ts.push(tm);
-        }
-      }
-      const medRes = residuals.length ? median(residuals) : null;
-      const peakRes = residuals.length ? Math.max(...residuals.map(r => Math.abs(r))) : null;
-      const slope = residuals.length >= 3 ? linearSlope(ts, residuals) : null;
-      const isolatedDrift = peakRes !== null && peakRes >= driftThreshold;
+    const compared = list.map(() => []);
+    for (const pair of pairs.filter(x => x.status !== 'insufficient_overlap')) { compared[pair.i].push(pair); compared[pair.j].push(pair); }
+    const odd = compared.map(mine => mine.filter(x => x.status === 'single_device_drift').length * 2 > mine.length);
+    const deviceDiagnostics = list.map((s, i) => {
+      const mine = compared[i], signed = (pair, value) => (pair.i === i ? value : -value), middle = f => (mine.length ? round6(median(mine.map(f))) : null);
+      const others = mine.map(x => (x.i === i ? x.j : x.i));
       return {
-        deviceID: dev.deviceID,
-        alignedWithPeers: residuals.length,
-        medianPeerResidual: medRes === null ? null : round6(medRes),
-        peakPeerResidual: peakRes === null ? null : round6(peakRes),
-        driftSlopePerHour: slope === null ? null : round6(slope),
-        isolatedDrift,
+        deviceID: s.deviceID,
+        readings: s.points.length,
+        alignedWithPeers: mine.length ? s.beside.reduce((a, b) => a + b, 0) : 0,
+        medianPeerResidual: middle(x => signed(x, x.medianOffset)),
+        peakPeerResidual: middle(x => x.peak),
+        driftSlopePerHour: middle(x => signed(x, x.driftSlopePerHour)),
+        isolatedDrift: !mine.length || threshold === null ? null : !odd[i] ? false : others.filter(j => odd[j]).length * 2 < others.length ? true : null,
       };
     });
 
+    const listed = pairs.length <= PAIRS_LISTED ? pairs
+      : [...pairs.filter(x => x.status === 'single_device_drift'), ...pairs.filter(x => x.status !== 'single_device_drift')].slice(0, PAIRS_LISTED);
     groups.push({
-      key: { type: sortedList[0].type, component: sortedList[0].component, uom: sortedList[0].uom },
-      devices: sortedList.map(s => s.deviceID),
-      pairs,
+      key: { type, component, uom },
+      driftThreshold: threshold,
+      devices: list.map(s => s.deviceID),
+      pairs: listed.map(({ i, j, peak, ...pair }) => pair),
+      ...(pairs.length > listed.length ? { omittedPairs: pairs.length - listed.length } : {}),
       deviceDiagnostics,
+      counts: Object.fromEntries(['single_device_drift', 'corroborated_excursion', 'consistent', 'not_judged', 'insufficient_overlap'].map(status => [status, pairs.filter(x => x.status === status).length])),
     });
   }
 
+  const total = status => groups.reduce((sum, group) => sum + group.counts[status], 0);
   return {
     schema: 'epcis/sensor-cross-sensor-audit/1.0',
     multiDeviceGroups: groups.length,
-    corroboratedExcursionCount,
-    singleDeviceDriftCount,
-    reviewRequired: singleDeviceDriftCount > 0,
+    corroboratedExcursionCount: total('corroborated_excursion'),
+    singleDeviceDriftCount: total('single_device_drift'),
+    ...(pairsNotCompared ? { pairsNotCompared } : {}),
+    reviewRequired: total('single_device_drift') > 0,
     groups,
     caveat: 'Cross-sensor coherence compares declared deviceID series on overlapping intervals without interpolating across dropout gaps; it helps separate single-sensor drift from shared excursions but is not a physical calibration certificate.',
   };

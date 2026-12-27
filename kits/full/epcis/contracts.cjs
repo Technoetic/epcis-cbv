@@ -88,13 +88,13 @@ function inWindow(event, window) {
   return (window.ge === null || at >= window.ge) && (window.lt === null || at < window.lt);
 }
 
+const CLASS_LISTS = ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'];
+
 function eventIdentifiers(ev) {
   const out = [];
   for (const f of ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList']) for (const v of ev[f] || []) out.push(v);
   if (ev.parentID) out.push(ev.parentID);
-  for (const f of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
-    for (const q of ev[f] || []) out.push(q.epcClass);
-  }
+  for (const f of CLASS_LISTS) for (const q of ev[f] || []) out.push(q.epcClass);
   return out;
 }
 
@@ -1096,7 +1096,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   const periodicDefrost = options.periodicDefrost === true;
   const crossSensorDrift = options.crossSensorDrift === true;
   const defrostFap = options.defrostFap === undefined ? 0.01 : Number(options.defrostFap);
-  const driftThreshold = options.driftThreshold === undefined ? 1.5 : Number(options.driftThreshold);
+  const driftThreshold = options.driftThreshold === undefined ? undefined : Number(options.driftThreshold);
   const windowSize = options.windowSize === undefined ? 4 : Number(options.windowSize);
   const step = options.step === undefined ? 1 : Number(options.step);
   const k = options.k === undefined ? 2 : Number(options.k);
@@ -1127,7 +1127,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   if (options.driftThreshold !== undefined) {
     check(crossSensorDrift, 'driftThreshold', 'driftThreshold requires crossSensorDrift', 'InvalidInput');
   }
-  check(Number.isFinite(driftThreshold) && driftThreshold > 0,
+  check(driftThreshold === undefined || (Number.isFinite(driftThreshold) && driftThreshold > 0),
     'driftThreshold', 'expected a positive number', 'InvalidInput');
   if (method === 'focus-online') {
     check(!scoreAxes, 'scoreAxes', 'scoreAxes is only supported with method knn', 'InvalidInput');
@@ -1956,21 +1956,49 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
   let crossSensorAudit = null;
   if (crossSensorDrift) {
-    crossSensorAudit = crossSensorCoherenceAudit(orderedSeriesForCross, { timeGapFactor, driftThreshold });
-    const compared = new Set();
-    for (const { key, pairs } of crossSensorAudit.groups) {
-      for (const pair of pairs.filter(x => x.status !== 'insufficient_overlap')) {
-        const devices = [pair.deviceA, pair.deviceB];
-        for (const deviceID of devices) compared.add(JSON.stringify([key.type, key.component, key.uom, deviceID]));
-        if (pair.status === 'single_device_drift') {
-          tell(alerts, 'SINGLE_DEVICE_DRIFT', 'two devices that should show the same differ by more than the drift threshold; one of them may be wrong, or they are in different places', { ...key, devices });
-        }
+    // A freezer and a cooler show different things and are both right. So devices are
+    // compared while they are with the same goods or at the same place. A lot may be
+    // in several places; it counts where the event names none.
+    const byID = new Map(events.map(ev => [ev.eventID, ev])), companies = new Map();
+    const companyOf = ({ eventID }) => {
+      if (!companies.has(eventID)) {
+        const ev = byID.get(eventID), at = (ev.readPoint || ev.bizLocation)?.id, lots = new Set(CLASS_LISTS.flatMap(f => (ev[f] || []).map(q => q.epcClass)));
+        companies.set(eventID, new Set([eventID, ...(at ? [keyOf(at)] : []), ...eventIdentifiers(ev).filter(id => !at || !lots.has(id)).map(keyOf)]));
       }
+      return companies.get(eventID);
+    };
+    crossSensorAudit = crossSensorCoherenceAudit(orderedSeriesForCross, { timeGapFactor, driftThreshold, companyOf });
+    const compared = new Set(), sameKind = Object.groupBy(orderedSeriesForCross, s => JSON.stringify([s.type, s.component]));
+    const judged = crossSensorAudit.groups.some(g => g.driftThreshold !== null);
+    for (const { key, pairs, deviceDiagnostics, driftThreshold: limit, counts } of crossSensorAudit.groups) {
+      const apart = pairs.filter(x => x.status === 'single_device_drift');
+      for (const [at, pair] of apart.entries()) {
+        tell(alerts, 'SINGLE_DEVICE_DRIFT', 'two devices with the same goods or at the same place differ by at least the drift threshold. One of them may be wrong, or it was in another spot; which one is right, the numbers do not say',
+          { ...key, devices: [pair.deviceA, pair.deviceB], difference: pair.lastingDifference, driftThreshold: limit, interval: pair.interval },
+        // The list of pairs may be shorter than what was found.
+        at ? 1 : 1 + counts.single_device_drift - apart.length);
+      }
+      const done = deviceDiagnostics.filter(d => d.alignedWithPeers), less = d => d.alignedWithPeers * 2 < d.readings;
+      if (limit === null && done.length) {
+        tell(judged ? notices : alerts, 'DRIFT_THRESHOLD_NOT_STATED', 'how far two good sensors may be apart is only known here for temperatures. These devices were compared, but not judged. State it with --drift-threshold, in the unit of the record',
+          key, counts.not_judged);
+      }
+      for (const d of done) {
+        compared.add(JSON.stringify([key.type, key.component, key.uom, d.deviceID]));
+        if (d.alignedWithPeers === d.readings) continue;
+        // One device may stay for a month where others pass by. When both were
+        // compared for the smaller part only, the answer is about that part.
+        tell(done.every(less) ? alerts : notices, 'COMPARED_IN_PART', 'a device was compared with others only for the readings that another device was beside; drift at other times is not seen',
+          { ...key, deviceID: d.deviceID, readings: d.readings, compared: d.alignedWithPeers });
+      }
+    }
+    if (crossSensorAudit.pairsNotCompared) {
+      tell(alerts, 'PAIRS_NOT_COMPARED', 'there are more pairs of devices than are compared in one run; choose fewer with --root or a time window');
     }
     // Asked for and not done is not the same as nothing found.
     for (const s of orderedSeriesForCross.filter(s => !compared.has(JSON.stringify([s.type, s.component, s.uom, s.deviceID])))) {
-      const peer = orderedSeriesForCross.some(x => x !== s && x.type === s.type && x.component === s.component && x.deviceID !== s.deviceID);
-      tell(peer || !compared.size ? alerts : notices, 'DEVICES_NOT_COMPARED', 'a device was to be compared with others, but no other device measured the same in the same unit at the same time',
+      const peer = sameKind[JSON.stringify([s.type, s.component])].some(x => x.deviceID !== s.deviceID);
+      tell(peer || !compared.size ? alerts : notices, 'DEVICES_NOT_COMPARED', 'a device was to be compared with others, but no other device measured the same in the same unit at least four times beside it, with the same goods or at the same place',
         { type: s.type, component: s.component, uom: s.uom, deviceID: s.deviceID });
     }
     if (!orderedSeriesForCross.length) tell(alerts, 'DEVICES_NOT_COMPARED', 'there is no series of a device that could be compared with another');
@@ -2004,7 +2032,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     caveat: 'Device IDs are declared identities, not verified identities. Location is not a substitute. Withheld reports are not scored or evidence of normality.',
   } : null;
 
-  const separated = { ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}), ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold } : {}) };
+  const separated = { ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}), ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? 1.5 } : {}) };
   const parameters = method === 'focus-online'
     ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
         ...(target !== undefined ? { target } : {}),

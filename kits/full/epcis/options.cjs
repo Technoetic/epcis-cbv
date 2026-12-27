@@ -217,8 +217,8 @@ const commands = {
       ['interval-weighted', null, 'add averages weighted by the time between values'],
       ['periodic-defrost', null, 'separate significant repeating defrost cycles (L1 periodogram + Baluev FAP)'],
       ['defrost-fap', 'fraction', 'with --periodic-defrost: Baluev FAP cutoff in (0, 1) (default 0.01)'],
-      ['cross-sensor-drift', null, 'compare multiple explicit deviceID series to separate single-sensor drift'],
-      ['drift-threshold', 'N', 'with --cross-sensor-drift: peer residual cutoff for isolated drift (default 1.5)'],
+      ['cross-sensor-drift', null, 'compare devices that measured at the same time, with the same goods or at the same place'],
+      ['drift-threshold', 'N', 'with --cross-sensor-drift: difference that two good sensors do not reach, in the unit of the record (default 1.5 for Celsius, 2.7 for Fahrenheit; anything but a temperature needs one)'],
       AT, KNOWN_AT, CONTENT_ORDER, ENVELOPE, REVIEW,
     ] },
 
