@@ -440,7 +440,7 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 - `MIXED_SUPPLIER`: 한 공정이나 기록에 같은 역할의 거래처가 둘 이상입니다.
 - `UNMAPPED_RESOURCE`: 읽을 수 없는 번호입니다.
 
-`--null-control`을 쓰면 짝마다 `pairReadiness`와 그 이유(`readinessReason`)가 `nullControl`에 나옵니다([쓰는 법](epcis.md#null-control)). 끝의 두 줄은 `nullControl.alerts`입니다.
+`--null-control`을 쓰면 짝마다 `pairReadiness`와 그 이유(`readinessReason`)가 `nullControl`에 나옵니다([쓰는 법](epcis.md#null-control)). 끝의 세 줄은 `nullControl.alerts`입니다.
 
 | 이름 | 무슨 일인가 |
 |---|---|
@@ -449,6 +449,7 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | `MULTI_CONTEXT_CORROBORATED` | 그 수 이상의 작업에서 함께 나왔습니다. 우연인지는 `disproportionalitySignal`을 보세요. |
 | `NULL_CONTROL_NOT_POSSIBLE` | 우연과 견줄 만큼 여러 작업에 나온 짝이 없습니다. 신호가 0건이어도 관계가 없다는 뜻이 아닙니다. 기록을 더 주세요. |
 | `NULL_CONTROL_WITHOUT_OTHER_RUNS` | `--root`를 주어 그 물건과 이어진 사건만 견줬습니다. 그 물건 자체는 신호가 될 수 없습니다. 다른 작업과 견주려면 `--root` 없이 다시 실행하세요. |
+| `SIGNAL_IN_ONE_DOCUMENT_ONLY` | 우연으로 보기 어려울 만큼 자주 함께 나왔지만, 그 기록이 여러 파일 가운데 하나에만 있어 신호로 세지 않은 짝이 있습니다. 한 기록을 여러 파일로 나눠 냈다면 `examples`의 짝도 신호로 보세요. |
 
 `--adjust`를 썼을 때 `guard`의 `RANK_DROP`, `SCORE_DROP`은 조정하면 순위나 점수가 정한 폭보다 크게 떨어져 원래 점수를 그대로 두었다는 뜻입니다.
 

@@ -70,7 +70,7 @@ python scripts/verify-shacl.py --dataset --file kits/full/examples/epcis/r7.json
 
 | `constraint` | 무슨 일인가 | 결과 |
 |---|---|---|
-| `CROSS_GRAPH_EVENT_CONFLICT` | 한 `eventID`의 내용이나 오류 선언이 서로 다릅니다. 적는 방법만 다른 것은 세지 않습니다. 다른 필드의 이름은 `fields`에 있습니다. | 위반 |
+| `CROSS_GRAPH_EVENT_CONFLICT` | 한 `eventID`의 내용이나 오류 선언이 서로 다릅니다. 한 파일 안에서 다른 것도 찾습니다. 적는 방법만 다른 것은 세지 않지만, 저장소가 더한 필드가 한쪽에만 있으면 내용이 다른 것입니다. 다른 필드의 이름은 `fields`에 있습니다. | 위반 |
 | `CROSS_GRAPH_MISSING_ORIGINAL` | 오류 선언이 취소한 원래 사건이 어느 파일에도 없습니다. | 위반 |
 | `CROSS_GRAPH_DANGLING_CORRECTION` | 오류 선언이 가리키는 대체 사건이 어느 파일에도 없습니다. | 위반 |
 | `CROSS_GRAPH_CONTEXT_DRIFT` | 같은 접두사가 파일마다 다른 주소를 뜻합니다. 표준이 허용하는 일이지만, 문서를 하나로 합치기 전에 한쪽의 접두사를 바꾸세요. | 권고 |
@@ -82,11 +82,16 @@ python scripts/verify-shacl.py --dataset --file kits/full/examples/epcis/r7.json
 |---|---|
 | `DOCUMENT_NOT_READ` | EPCIS 문서가 아니거나 사건 목록이 없습니다. |
 | `NO_EVENTS` | 파일에 사건이 없습니다. |
-| `EVENT_NOT_READ` | 사건으로 읽을 수 없는 항목이 있습니다. 자리는 `path`에 있습니다. |
+| `CONTEXT_NOT_READ` | `@context`에 EPCIS 2.0의 주소가 없습니다. GS1의 주소를 더하세요. |
+| `EVENT_NOT_READ` | 사건으로 읽을 수 없는 항목이 있거나, 물건, 업무 단계, 시각, 대체 사건의 번호(`correctiveEventIDs`)가 표준과 다른 모양입니다. 자리는 `path`에 있습니다. |
+| `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT` | 이 파일이 선언하지 않은 접두사를 다른 파일이 선언했습니다. 그 접두사의 주소가 하나뿐이면 그 주소로 읽고 비교했습니다. 파일마다 접두사를 선언하세요. |
+| `IDENTIFIER_PREFIX_NOT_READ`, `UNDECLARED_PREFIX` | 번호나 회사가 정한 필드의 접두사를 다른 `@context` 주소가 정했을 수 있습니다. 이 도구는 주소를 내려받지 않으므로 적힌 글자 그대로 비교했습니다. 접두사를 파일에 선언하세요. |
 | `NO_EVENT_ID` | 번호(`eventID`)가 있는 사건이 하나도 없어, 같은 사건이 두 번 있는지 볼 수 없습니다. |
 
 `notices`는 참고 사항입니다. `ONE_DOCUMENT`는 문서를 하나만 준 것, `SAME_DOCUMENT_TWICE`는 내용이 같은 파일이 둘인 것, `NO_EVENT_IN_TWO_DOCUMENTS`는 두 문서에 함께 있는 사건이 없는 것입니다. `EVENT_WITHOUT_ID`는 번호가 없어 견주지 못한 사건이 있다는 뜻입니다. `RECEIPT_AT_ANOTHER_LEVEL`은 받은 쪽은 시리얼로, 보낸 쪽은 로트나 품목으로 적었다는(또는 그 반대라는) 뜻입니다.
 
 `--local gs1-reference`를 함께 주면 파일마다 위의 검사도 합니다. 지금은 GS1의 SHACL 파일을 읽지 못하므로 이때의 종료 코드는 2입니다.
+
+`ex:1`처럼 접두사로 적은 번호를 어느 파일도 선언하지 않았고 다른 `@context` 주소도 없으면, 다른 파일의 전체 주소와 같은 사건인지 이 검사로는 알 수 없고 알리지도 않습니다. 두 파일을 함께 `validate`에 넣으면 `IDENTIFIER_PREFIX_NOT_READ`로 묻습니다.
 
 다섯 규칙은 여러 그래프를 함께 검사하자는 제안인 [SHACL-DS](https://arxiv.org/abs/2505.09198)의 생각을 따라 파이썬으로 썼습니다. SHACL-DS 엔진을 돌리는 것은 아닙니다. 위반이 없어도 GS1 인증이나 물건이 실제로 움직였다는 증명은 아닙니다.
