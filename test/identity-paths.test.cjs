@@ -200,6 +200,23 @@ test('an invisible character at the edge of a text is named, and ordinary white 
   for (const v of [' a', 'a\n', '\ta\u00a0', '\u3000a\u2003']) assert.equal(hash(v).eventID, hash('a').eventID);
 });
 
+test('a list that GS1 named keeps its name and needs a UUID, a list of your own needs another name', () => {
+  const MDA = 'urn:epcglobal:cbv:mda', ns = { ...EXT, m: MDA + ':', bare: MDA, hash: MDA + '#', v: 'https://ref.gs1.org/voc/', w: 'http://gs1.org/voc/', near: MDA + ':x/', shop: 'https://example.com/voc/' };
+  for (const [of, advice, other] of [
+    [['cbvmda:', 'm:', 'hash:', MDA + ':', MDA + '#'].flatMap(p => ['farmList', 'vesselCatchInformationList', 'certificationList'].map(name => p + name)), /Keep the name, .*UUID/, /another name/],
+    [['gs1:certificationList', 'v:anyList', 'w:anyList', 'https://gs1.org/voc/anyList'], /Keep the name, .*UUID/, /another name/],
+    [['ext:farmList', 'near:farmList', 'shop:farmList', 'cbvmda:stepList'], /Give it another name/, /UUID/],
+  ]) for (const name of of) for (const more of [{ ilmd: { [name]: [{ 'cbvmda:farmIdentification': 'F1' }] } }, { ilmd: { 'ext:data': { [name]: [] } } }]) {
+    const e = refusal(() => eventHash(plain({ action: 'ADD', ...more }), ns));
+    assert.equal(e?.code, 'Unsupported', name);
+    assert.ok(e.path.endsWith(name), e.path);
+    assert.match(e.reason, advice);
+    assert.doesNotMatch(e.reason, other);
+  }
+  // What stands inside such a list has names that can be hashed.
+  for (const name of ['cbvmda:farmIdentification', 'cbvmda:lotNumber']) assert.match(eventHash(plain({ action: 'ADD', ilmd: { [name]: 'F1' } })).eventID, /^ni:/);
+});
+
 test('every refusal of the hash says what to write instead', () => {
   const ADVICE = /(?:^|\. )(?:Write|Correct|Remove|Declare|Use|Give|Check|Leave|Escape|Reuse) /i;
   const value = v => [plain({ 'ext:v': v }), EXT];
