@@ -409,9 +409,9 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const explain = (id, reasons, found, more = {}) => explainedDifferences.push({ eventID: id, reasons: [...reasons, ...(found ? found.reasons.keys() : [])],
     ...(found?.reasons.size ? { fields: [...new Set([...found.reasons.values()].flatMap(x => [...x]))] } : {}),
     ...(found?.seconds ? { clockSkewSeconds: found.seconds } : {}), ...more });
-  const conflict = (id, { conflicts, codes, more }) => {
+  const conflict = (id, { conflicts, codes, more }, withdrawnOn) => {
     const details = conflicts.slice(0, 5).map(x => x.detail), rest = conflicts.length + more - details.length;
-    unexplainedConflicts.push({ eventID: id, code: CODES.find(x => codes.has(x)), detail: details.join('; ') + (rest ? '; and ' + rest + ' more' : ''),
+    unexplainedConflicts.push({ eventID: id, code: CODES.find(x => codes.has(x)), ...(withdrawnOn ? { withdrawnOn } : {}), detail: details.join('; ') + (rest ? '; and ' + rest + ' more' : ''),
       differences: conflicts, ...(more ? { omittedDifferences: more } : {}) });
   };
   for (const id of ids) {
@@ -425,10 +425,11 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
         unexplainedConflicts.push({ eventID: id, code: 'UNEXPLAINED_RESURRECTION', detail: 'event retracted by errorDeclaration in earlier snapshot reappeared active in later snapshot' });
         continue;
       }
-      if (found.codes.size) { known++; conflict(id, found); continue; }
+      const one = withdrawn[0] !== withdrawn[1];
+      if (one) retracted++;
+      if (found.codes.size) { known++; conflict(id, found, one ? sides[withdrawn[0] ? 0 : 1] : withdrawn[0] ? 'both' : null); continue; }
       const status = found.reasons.size ? 'explained' : 'exact';
-      if (withdrawn[0] !== withdrawn[1]) {
-        retracted++;
+      if (one) {
         explain(id, [withdrawn[1] ? 'RETRACTED_BY_ERROR_DECLARATION' : 'RETRACTED_ON_LEFT_BY_ERROR_DECLARATION'], found, { correctiveEventIDs: replacements(withdrawn[1] ? r : l) });
         continue;
       }
@@ -474,7 +475,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const measured = pairs.filter(x => [x.left, x.right].some(({ event }) => event.sensorElementList || AMOUNTS.some(k => event[k]))).length;
   const late = having('CLOCK_SKEW_EXCEEDED'), skewed = explainedBy('CLOCK_SKEW_WITHIN_TOLERANCE'), unlike = having('QUANTITY_OR_SENSOR_DISAGREEMENT');
   const converted = explainedBy('UNIT_CONVERSION_EQUIVALENT', 'MEASUREMENT_WITHIN_TOLERANCE'), payload = having('EVENT_PAYLOAD_CONFLICT'), respelled = explainedBy('IDENTIFIER_FORMAT_EQUIVALENT');
-  const declared = [left, right].some(({ rows }) => [...rows.values()].some(x => x.declaration)), quarrels = having('DECLARATION_CONFLICT');
+  const declared = [left, right].some(({ rows }) => [...rows.values()].some(x => x.declaration)), quarrels = unexplainedConflicts.filter(x => x.withdrawnOn === 'both').length;
   const checked = [
     { check: 'input_reading', status: read ? 'incomplete' : 'passed', count: read,
       detail: read ? 'what the reader could not read or found odd is in alerts, with its side' : 'both sides were read in full' },

@@ -37,7 +37,7 @@ function cleanAttrs(obj) {
 // Readers of PROV skip the artifact below, so the record itself has to say
 // why somebody has to look at the result.
 const reasonsOf = alerts => {
-  const reasons = [...new Set((alerts || []).map(x => x.reason))];
+  const reasons = [...new Set((Array.isArray(alerts) ? alerts : []).map(x => x?.reason).filter(Boolean))];
   return reasons.length ? { 'tool:alerts': reasons } : {};
 };
 

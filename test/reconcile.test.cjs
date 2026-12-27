@@ -161,7 +161,11 @@ test('a withdrawal is compared like everything else', () => {
   // Two sides that withdrew two different things did not withdraw the same event.
   const other = changed(R7, list => { list.find(x => x.eventID === events(CORRECTION)[0].eventID).disposition = 'damaged'; });
   const declaration = declared(x => { x.disposition = 'damaged'; });
-  assert.deepEqual(partner([R7, CORRECTION], [other, declaration]).unexplainedConflicts.map(x => x.differences[0].field), ['disposition']);
+  assert.deepEqual(partner([R7, CORRECTION], [other, declaration]).unexplainedConflicts.map(x => [x.differences[0].field, x.withdrawnOn]), [['disposition', 'both']]);
+  // The conflict does not hide that one side withdrew the event.
+  const half = partner(R7, [other, declaration]);
+  assert.deepEqual(half.unexplainedConflicts.map(x => [x.differences[0].field, x.withdrawnOn]), [['disposition', 'right']]);
+  assert.match(half.checked.find(x => x.check === 'error_declaration_lineage').detail, /1 withdrawn on one side only/);
 });
 
 // Everything that an event of the standard can hold, and fields that this tool has no rule for.
