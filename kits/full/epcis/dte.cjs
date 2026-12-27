@@ -9,7 +9,7 @@
 // signature is reported as present and not checked.
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto');
 const {
-  PINNED, CANONICAL, TYPES, check, ProfileError, object, uri, context, sameContent,
+  GS1_CONTEXT, PREDECLARED, CONTEXT, TYPES, check, ProfileError, object, uri, context, sameContent,
 } = require('./profile.cjs');
 const { validateDocument, validateEvent } = require('./validate.cjs');
 const { describe, keyOf } = require('./identity.cjs');
@@ -65,7 +65,7 @@ function issuerObject(issuer, issuerName) {
   check(typeof obj.name === 'string' && obj.name.trim().length > 0, 'issuer.name',
     'issuer needs a name', 'InvalidInput');
   const copy = structuredClone(obj);
-  if (!Array.isArray(copy.type)) copy.type = ['CredentialIssuer'];
+  copy.type = [].concat(copy.type ?? 'CredentialIssuer');
   return copy;
 }
 
@@ -83,20 +83,32 @@ function isEmpty(doc) {
   return types.includes('DigitalTraceabilityEvent') && ![].concat(doc.credentialSubject ?? []).length;
 }
 
+// The reader of documents takes the GS1 context under every address where GS1
+// published it, so an envelope may name it by any of them.
+const isGS1Context = item => typeof item === 'string' && GS1_CONTEXT.test(item);
+
+// An envelope names no address that this tool has not read. What only such an
+// address can explain would lose its meaning on the way.
+const explainedElsewhere = (reason, detail) => ['UNDECLARED_PREFIX', 'IDENTIFIER_PREFIX_NOT_READ', 'NAME_WITHOUT_PREFIX'].includes(reason) ||
+  (reason === 'UNKNOWN_SENSOR_TERM' && detail.includes('UnboundPrefix'));
+
 function wrapDte(documents, options = {}) {
   check(Array.isArray(documents) && documents.length > 0, 'documents',
     'supply at least one EPCIS document', 'InvalidInput');
   const events = [];
-  const prefixes = new Map();
+  const declared = new Map();
   const epcisContexts = new Set();
   for (const doc of documents) {
-    const list = validateDocument(doc, true);
-    const ctx = Array.isArray(doc['@context']) ? doc['@context'] : [doc['@context']];
-    epcisContexts.add(ctx[0]);
-    for (const [k, v] of Object.entries(context(doc['@context']))) {
-      check(!prefixes.has(k) || prefixes.get(k) === v, '@context',
-        'conflicting extension prefix', 'Conflict');
-      prefixes.set(k, v);
+    const unread = [];
+    const list = validateDocument(doc, true, (kind, reason, detail, { path }) => { if (explainedElsewhere(reason, detail)) unread.push(path); });
+    const ext = context(doc['@context']), { remote, types } = ext[CONTEXT];
+    check(!remote.length || !unread.length, unread[0], 'a name that the document does not declare. Its meaning may stand under the other context address, ' +
+      'which this tool does not fetch and an envelope does not carry. Declare the prefix in the document itself, such as { "ext": "https://example.com/vocab/" }', 'Unsupported');
+    epcisContexts.add([].concat(doc['@context']).find(isGS1Context));
+    for (const [k, v] of Object.entries({ ...ext, ...types })) {
+      check(!declared.has(k) || sameContent(declared.get(k), v), '@context',
+        'conflicting extension prefix' + (Object.hasOwn(types, k) ? ' or value type' : ''), 'Conflict');
+      declared.set(k, v);
     }
     events.push(...list);
   }
@@ -111,7 +123,7 @@ function wrapDte(documents, options = {}) {
   check(typeof untpContext === 'string' && UNTP_CONTEXT_PATTERN.test(untpContext), 'untpContext',
     'expected a pinned UNTP context URL', 'InvalidInput');
   const contexts = [CREDENTIAL_CONTEXT, untpContext, [...epcisContexts][0]];
-  if (prefixes.size) contexts.push(Object.fromEntries(prefixes));
+  if (declared.size) contexts.push(Object.fromEntries(declared));
   const credential = {
     '@context': contexts,
     type: ['DigitalTraceabilityEvent', 'VerifiableCredential'],
@@ -143,6 +155,11 @@ function wrapDte(documents, options = {}) {
     const budget = budgetBlock(1000, events.length);
     if (budget) credential.budget = budget;
   }
+  // Never hand out what dte verify refuses. It asks the same two functions.
+  const refused = [], err = (code, path, message) => refused.push({ path, message });
+  readEnvelope(credential, err);
+  if (!refused.length) compareSource(credential, documents, err);
+  if (refused.length) throw new ProfileError(refused[0].path, refused[0].message + '. dte verify refuses such an envelope, so none was made');
   if (options.signKey !== undefined || options.privateKey !== undefined) {
     check(options.proof === undefined, 'proof', 'supply either proof or signKey, not both', 'Conflict');
     return signDataIntegrity(credential, {
@@ -163,14 +180,14 @@ function credentialContext(credential) {
     'first credential context must be the W3C VC v2 context', 'InvalidInput');
   check(typeof ctx[1] === 'string' && UNTP_CONTEXT_PATTERN.test(ctx[1]), '@context[1]',
     'second credential context must be a UNTP context URL', 'InvalidInput');
-  const idx = ctx.findIndex((x, i) => i >= 2 && x === PINNED || i >= 2 && x === CANONICAL);
-  check(idx >= 2, '@context', 'an EPCIS 2.0.1 context is required', 'InvalidInput');
+  const idx = ctx.findIndex((x, i) => i >= 2 && isGS1Context(x));
+  check(idx >= 2, '@context', 'a GS1 context of EPCIS 2.0 is required', 'InvalidInput');
   const extras = ctx.slice(2);
   let ext = {};
   for (let i = 0; i < extras.length; i++) {
     const item = extras[i];
     if (typeof item === 'string') {
-      check(item === PINNED || item === CANONICAL, '@context',
+      check(isGS1Context(item), '@context',
         'unexpected extra context URL', 'InvalidInput');
     } else {
       check(item !== null && typeof item === 'object' && !Array.isArray(item), '@context',
@@ -252,22 +269,25 @@ function readEnvelope(credential, err) {
 
 // What the prefixes in an event stand for, in extension names and in compact
 // addresses. ext:grade is another field when ext is another namespace. A colon
-// in free text means nothing.
+// in free text means nothing, and a prefix of GS1 has one meaning.
 function namespacesIn(event, ext) {
   const used = {};
   const note = text => {
-    const prefix = /^(ext|x_[a-zA-Z0-9_]{1,30}):(?!\/\/)/.exec(text)?.[1];
-    if (prefix) used[prefix] = Object.hasOwn(ext, prefix) ? ext[prefix] : null;
-    return !!prefix;
+    const prefix = /^([^\s:/?#]+):(?!\/\/)/.exec(text)?.[1];
+    if (prefix && Object.hasOwn(ext, prefix) && !Object.hasOwn(PREDECLARED, prefix)) used[prefix] = ext[prefix];
   };
-  const walk = value => {
-    if (typeof value === 'string') note(value);
-    else if (Array.isArray(value)) value.forEach(walk);
+  // Text in a field of one's own is free text, the names in it are not.
+  const walk = (value, own) => {
+    if (typeof value === 'string') { if (!own) note(value); }
+    else if (Array.isArray(value)) value.forEach(x => walk(x, own));
     else if (value && typeof value === 'object') {
-      for (const [key, inner] of Object.entries(value)) if (!note(key) && key !== 'stringValue') walk(inner);
+      for (const [key, inner] of Object.entries(value)) {
+        note(key);
+        if (key !== 'stringValue') walk(inner, own || key.includes(':'));
+      }
     }
   };
-  walk(event);
+  walk(event, false);
   return used;
 }
 
@@ -294,7 +314,7 @@ function compareSource(credential, sources, err) {
       else if (equal.length) {
         modified++;
         const before = namespacesIn(equal[0].event, equal[0].ext);
-        for (const prefix of Object.keys(names)) {
+        for (const prefix of Object.keys({ ...before, ...names })) {
           if (before[prefix] !== names[prefix]) renamed.add(`${prefix} stands for ${before[prefix] ?? 'nothing'} in the source and for ${names[prefix] ?? 'nothing'} in the envelope`);
         }
       } else if (candidates.length) {
