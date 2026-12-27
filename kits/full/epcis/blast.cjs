@@ -19,7 +19,7 @@ const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
-const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, things, met } = require('./joins.cjs');
+const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, containerByName, things, met } = require('./joins.cjs');
 
 const RELATIONS = ['material', 'contents', 'container', 'co-packed'];
 const EXAMPLES = 5;
@@ -433,14 +433,25 @@ function review(r, more) {
     const key = twin ?? (came.has(id) ? undefined : all.find(x => mayBe(id, x)));
     if (key !== undefined && !split.has(key)) split.set(key, { id: key, other: id, why: twin ? 'same item inside, same lot number' : 'same item inside' });
   }
+  // A pallet with a number of the company's own, which only its name gives away.
+  const byName = containerByName({ parents: h.effective.filter(ev => ev.type === 'AggregationEvent' && ev.parentID).map(ev => keyOf(ev.parentID)),
+    goods: [...r.material.keys()].filter(key => key !== root), made: key => made.has(key) });
   // Asked about a case itself, its contents matter unless it was used as a case.
-  const asked = key => key === root && grouping(key) && !uses.has(key) && !split.has(key);
+  const asked = key => key === root && unpacked(key) && (grouping(key) ? !uses.has(key) && !split.has(key) : byName(key));
   alert('NO_KNOWN_CONTENTS', 'The documents never say what was inside this container or case, so goods may be missing from the list.',
     [...each(r.inner.map(x => x.key).filter(key => empty(key) || asked(key))), ...split.values(), ...cases]);
 
   // Even if every output is listed, its neighbours in that container are not.
   const unknown = new Map(unknownInputs(r).filter(x => !excluded(x.id) && !(x.p.outputs.length && x.p.outputs.every(o => excluded(o.key))))
     .map(({ eventID, id }) => [eventID + ' ' + id, { eventID, id }]));
+  // Affected goods that can have been at hand: of a lot there may always be a rest.
+  const starts = [...affected].filter(key => identifierKind(key) !== 'serial' || !['left', 'used', 'ended'].includes(last.get(key)))
+    .map(key => [first.get(key) ?? EVER, from.get(key) ?? EVER].reduce((a, b) => (a > b ? a : b)));
+  const since = starts.reduce((a, b) => (a !== null && a < b ? a : b), null);
+  // Only its name says that this one is a container, so ask when they were there.
+  for (const p of J.processes.values()) for (const { key: id, eventID, serial, time } of p.inputs) {
+    if (serial && since !== null && time >= since && unpacked(id) && !excluded(id) && byName(id)) unknown.set(eventID + ' ' + id, { eventID, id });
+  }
   alert('UNKNOWN_INPUT_CONTENTS', 'A container went into a process and nothing is known to be packed in it. Affected goods may have gone in with it.', [...unknown.values()]);
 
   // Only one half of a process is on record. The other one may be there under
@@ -450,10 +461,6 @@ function review(r, more) {
     if (!use.p.outputs.length && !lost.has(use.p) && !ends.has(use.eventID) && during(r.open(x), use.time)) lost.set(use.p, { eventID: use.eventID, id: x.key });
   }
   alert('PROCESS_WITHOUT_OUTPUT', 'These goods went into a process, and no event says what came out of it. What was made there is missing from the list.', [...lost.values()]);
-  // Affected goods that can have been at hand: of a lot there may always be a rest.
-  const starts = [...affected].filter(key => identifierKind(key) !== 'serial' || !['left', 'used', 'ended'].includes(last.get(key)))
-    .map(key => [first.get(key) ?? EVER, from.get(key) ?? EVER].reduce((a, b) => (a > b ? a : b)));
-  const since = starts.reduce((a, b) => (a !== null && a < b ? a : b), null);
   for (const p of J.processes.values()) {
     const x = p.inputs.length || since === null ? undefined : p.outputs.find(y => y.time >= since && !excluded(y.key));
     if (x) nowhere.set(p, { eventID: x.eventID, id: x.key });

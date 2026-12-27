@@ -5,7 +5,7 @@ const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
-const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, met, present, wasInside,
+const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, containerByName, met, present, wasInside,
   quantityAt, addUp } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
@@ -397,6 +397,9 @@ function trace(h, root, at, options = {}) {
     if (ev.parentID) elsewhere.add(keyOf(ev.parentID));
     for (const role of ['epc', 'child', 'input', 'output']) for (const x of things(ev, role)) elsewhere.add(x.key);
   }
+  let byName = null;
+  const likeBox = id => (byName ||= containerByName({ parents: events.filter(({ ev }) => ev.type === 'AggregationEvent' && ev.parentID).map(({ ev }) => keyOf(ev.parentID)),
+    goods: [...since.keys()].filter(x => typeof x === 'string'), made: x => makes.has(x) }))(id);
   function unseen(id, time, { nested = false, input = false, arriving = false } = {}) {
     const { holds, scheme, item } = describe(id);
     if (holds === 'no' || affected(id)) return null;
@@ -407,9 +410,10 @@ function trace(h, root, at, options = {}) {
     if (!now.length && !gapped.has(id) && all.some(m => m.from <= time) && (holds !== 'always' || arriving)) return 'empty';
     if (holds === 'always' || used) return 'unknown';
     if (nested) return null;
-    if (input) return scheme === 'grai' ? 'unknown' : null;
+    if (input) return scheme === 'grai' || likeBox(id) ? 'unknown' : null;
     if (scheme === 'grai') return 'unknown';
-    return (item ? makes.has(id) : elsewhere.has(id)) ? null : 'unknown';
+    // Goods get numbers of the company too, and those are named before they leave.
+    return (item ? makes.has(id) : elsewhere.has(id) && !likeBox(id)) ? null : 'unknown';
   }
 
   // What is in sight when these things are scanned: themselves and, through any
@@ -767,6 +771,17 @@ function trace(h, root, at, options = {}) {
       }
       loads.set(m, { quantity, uom: m.uom, scan: s, load: m, until });
       push(total, m.member, loads.get(m));
+    }
+  }
+  // A thing that ended for good is at hand again, by its own number: it did not
+  // end, or something else has that number now. Departures and arrivals are above.
+  for (const { ev, time, kind } of ends.size ? events : []) {
+    const process = ev.type === 'TransformationEvent';
+    if (ev.type === 'TransactionEvent' || ev.action === 'DELETE' || destroys(ev) || kind === 'void_shipping' || (!process && (LEAVES.has(kind) || ARRIVES.has(kind)))) continue;
+    for (const id of process ? things(ev, 'input').map(x => x.key) : named(ev).items) {
+      const end = affected(id) && !notYet(id, time) ? ends.get(id)?.findLast(x => !x.sold && x.time < time) : null;
+      if (!end || (makes.get(id) || []).some(x => x.time >= end.time && (process ? x.time < time : x.time <= time))) continue;
+      alerts.push({ eventID: ev.eventID, id, reason: 'GONE_BEFORE_SCAN', ended: end.eventID });
     }
   }
   // The container itself was the input of one process, once, and that event did
@@ -1370,7 +1385,9 @@ function trace(h, root, at, options = {}) {
       if (x.serial && x.again && affected(x.key)) alerts.push({ eventID: x.eventID, id: x.key, reason: 'CONTENTS_USED_TWICE', container: x.container });
     }
     if (affected(p) && !before.has(p)) continue;
-    const list = x => (before.has(p) || hides(filledBy(x.key, x.time), x.eventID) ? alerts : notices);
+    // Only its name says that it is a container, and a case can be a part of the root.
+    const guess = id => !reading.inside.has(id) && !gapped.has(id) && likeBox(id);
+    const list = x => ((before.has(p) && !guess(x.key)) || hides(filledBy(x.key, x.time), x.eventID) ? alerts : notices);
     for (const x of p.contents) {
       if (x.serial && !x.again && unseen(x.key, x.time, { nested: true, input: true }) === 'unknown') {
         list(x).push({ eventID: x.eventID, id: x.key, reason: 'UNKNOWN_INPUT_CONTENTS' });
@@ -1429,7 +1446,7 @@ function trace(h, root, at, options = {}) {
   // A logistic unit that only passed at a step nobody can read, or was only
   // loaded, may have left with something in it that is not recorded.
   for (const [id, all] of passing) {
-    if (moves.has(id) || describe(id).holds !== 'always') continue;
+    if (moves.has(id) || (describe(id).holds !== 'always' && !likeBox(id))) continue;
     const known = reading.inside.has(id) || gapped.has(id), hidden = x => hides(known ? x.time : all[0].time, x.eventID);
     const unknown = all.filter(x => unseen(id, x.time) === 'unknown'), x = unknown.find(hidden) || unknown[0];
     if (x) (hidden(x) ? alerts : notices).push({ eventID: x.eventID, reason: 'NO_KNOWN_CONTENTS', id, bizStep: x.bizStep });

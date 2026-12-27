@@ -551,6 +551,47 @@ function carrier({ inside }, key) {
   return !item && holds !== 'no' && (holds === 'always' || scheme === 'grai' || (inside.get(key) || []).some(m => m.kind === 'packed'));
 }
 
+// Words for what carries goods, in the names that companies give. A number may
+// follow at once (PLT0055). In Korean the end of a longer word says what the
+// thing is. hu is a language as well, so hardly a letter may come after it.
+const CARRIER = new RegExp('(?<![\\p{L}\\p{N}])(?:pallets?|palettes?|pals?|plts?|skids?|cartons?|ctns?|box(?:es)?|crates?|cases?|totes?|bins?|containers?|cntrs?|' +
+  'cages?|trolleys?|carts?|racks?|baskets?|lpns?|hus?(?![^\\p{L}]*\\p{L}[^\\p{L}]*\\p{L})|trucks?|trailers?|lorry|lorries|vans?|vehicles?|wagons?|' +
+  '[\\p{L}\\p{N}]*(?:[팔파빠](?:레트|렛트?)|팰[릿렛]|상자|박스|카톤|대차|용기|[컨콘]테이너|토트|트럭|트레일러|차량|화물차)(?:번호)?)(?=\\p{N}*(?:[^\\p{L}\\p{N}]|$))', 'gu');
+// A name up to each such word in it. The host says who gave the name.
+function carrierWords(id) {
+  const host = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i.exec(id)?.[0] ?? '';
+  let text = id.slice(host.length);
+  try { text = decodeURIComponent(text); } catch { /* read it as it is written */ }
+  text = text.normalize('NFC').toLowerCase();
+  return [...text.matchAll(CARRIER)].map(m => host + text.slice(0, m.index + m[0].length));
+}
+// What a name shares with others of its kind: everything before its last part.
+// Right behind the host the first letters count too: P0055 and S0012 are two
+// kinds. A UUID says nothing.
+function beginning(id) {
+  if (/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) return null;
+  const [, start = '', last] = /^(.*[^\p{L}\p{N}])?([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/su.exec(id) || [, id, ''];
+  return /^(?:[a-z][a-z\d+.-]*:\/\/[^/?#]*\/|urn:[^:]*:)$/i.test(start) ? start + /^\p{L}*/u.exec(last)[0] : start;
+}
+
+/**
+ * Whether a number of the company's own looks like that of a container: by a
+ * word in it, or because the documents pack goods into others of that kind.
+ * Not when the goods in question are named in this way, and not for what came
+ * out of a process. A GS1 identifier says itself what it is.
+ * parents  keys that packing events use as containers
+ * goods    keys of the goods in question; made(key): did a process make it?
+ */
+function containerByName({ parents, goods, made }) {
+  const own = new Set([...goods].filter(id => !describe(id).gs1).flatMap(id => [beginning(id), ...carrierWords(id)]));
+  const kinds = new Set([...parents].filter(id => !describe(id).gs1 && !made(id)).map(beginning));
+  return id => {
+    if (describe(id).gs1 || describe(id).holds !== 'maybe' || made(id)) return false;
+    const word = carrierWords(id).at(-1), start = beginning(id);
+    return word ? !own.has(word) : start !== null && kinds.has(start) && !own.has(start);
+  };
+}
+
 // What goes into a process at such a step is meant to end there. After
 // decommissioning only the number is gone; the goods may get another one.
 const scraps = ev => step(ev) === 'destroying' ||
@@ -601,4 +642,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, containerByName, met, present, wasInside, quantityAt, addUp };
