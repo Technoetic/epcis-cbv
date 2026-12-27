@@ -293,7 +293,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `SHIPMENT_WITHOUT_CUSTOMER` | 출하 기록에 고객이 비어 있습니다. | 출하 기록에서 고객 찾기 |
 | `LOT_SHIPMENT_WITHOUT_AMOUNT` | 로트를 출하한 기록에 수량이나 단위가 없습니다. | 출하 기록에서 수량 찾기 |
 | `SHIPMENT_WITHOUT_OBJECT` | 시리얼도 로트도 적지 않은 `SHIP` 이벤트가 있습니다. 찾는 물품이 실렸을 수 있습니다. | 무엇이 나갔는지 확인 |
-| `SERIAL_WITHOUT_LOT` | 찾은 로트와 품목이 같은 시리얼인데 무엇으로 만들었는지 기록이 없습니다. 이 회수에 들어갈 수 있습니다. 출하한 시리얼은 출하 번호와 고객도 나옵니다. | 생산 기록에서 로트를 찾아 계보를 채우고 다시 조회 |
+| `SERIAL_WITHOUT_LOT` | 찾은 로트와 품목이 같은 시리얼인데 무엇으로 만들었는지 기록이 없습니다. 이 회수에 들어갈 수 있습니다. 그대로 또는 다른 제품에 들어가 출하됐으면 출하 번호와 고객도 나옵니다. 이 고객은 첫 번째 결과에 없을 수 있습니다. | 생산 기록에서 로트를 찾아 계보를 채우고 다시 조회 |
 | `SHIPPED_UNDER_ANOTHER_PART_NO` | 참고 사항입니다. `finished_part_no`와 다른 품목으로 나간 물품이라 목록에서 뺐습니다. | |
 | `LOOSE_INTERMEDIATE` | 참고 사항입니다. 이 물품을 쓴 기록이 모두 무효가 되어 공장에 남아 있습니다. | |
 | `SCRAPPED` | 참고 사항입니다. 폐기한 물품입니다. 로트이면 폐기한 양도 나옵니다. | |
