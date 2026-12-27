@@ -4,6 +4,7 @@
 // local EPCIS documents and standard rules; no service is contacted.
 const { check, classify: readTerm, expand, instant, term } = require('./profile.cjs');
 const { history } = require('./history.cjs');
+const { records } = require('./eventid.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace, lineageLeadTime, ABOUT_THE_COUNT } = require('./trace.cjs');
 const { keyOf, flaw } = require('./identity.cjs');
@@ -286,6 +287,11 @@ function cooccurrenceContextId(ev) {
   return 'event:' + ev.eventID;
 }
 
+// Every pair is an entry of the answer, with --null-control two long ones. Many
+// more do not fit into one text, and the same pairs in very many contexts take
+// as long as very many pairs.
+const MAX_PAIRS = { plain: 750000, nullControl: 250000 }, MAX_MEETINGS = 6000000;
+
 function sdTerm(value) {
   const hit = lookup(value);
   if (hit?.entry.group === 'SDT') return hit.entry.term;
@@ -338,25 +344,12 @@ function lotCooccurrence(documents, options = {}) {
   const spelling = new Map();
   const same = id => { const key = keyOf(id); if (!spelling.has(key)) spelling.set(key, id); return spelling.get(key); };
   const contexts = new Map(); // id -> { resources: Map(key->{type,id}), events:Set, suppliersByRole: Map(role->Map(id->Set eventIDs)) }
-  const contextDocuments = new Map(); // ctxId -> Set(docIdx)
-  const eventDocIndices = new Map(); // eventID -> Set(docIdx)
-  if (Array.isArray(documents)) {
-    documents.forEach((doc, docIdx) => {
-      const list = doc?.epcisBody?.eventList || doc?.epcisBody?.queryResults?.resultsBody?.eventList || [];
-      for (const ev of list) {
-        if (!ev?.eventID) continue;
-        if (!eventDocIndices.has(ev.eventID)) eventDocIndices.set(ev.eventID, new Set());
-        eventDocIndices.get(ev.eventID).add(docIdx);
-      }
-    });
-  }
   const unmapped = new Map(); // key -> { resource, eventIDs:Set }
   const resourceContexts = new Map();
 
   function context(id) {
     if (!contexts.has(id)) contexts.set(id, { resources: new Map(), events: new Set(),
       suppliersByRole: new Map() });
-    if (!contextDocuments.has(id)) contextDocuments.set(id, new Set());
     return contexts.get(id);
   }
   function addResource(ctx, ctxId, type, written, field, eventID) {
@@ -379,12 +372,6 @@ function lotCooccurrence(documents, options = {}) {
     const ctxId = cooccurrenceContextId(ev);
     const ctx = context(ctxId);
     ctx.events.add(ev.eventID);
-    const docSet = eventDocIndices.get(ev.eventID);
-    if (docSet && docSet.size) {
-      for (const di of docSet) contextDocuments.get(ctxId).add(di);
-    } else {
-      contextDocuments.get(ctxId).add(0);
-    }
     if (ev.type === 'TransformationEvent') {
       for (const id of ev.inputEPCList || []) addResource(ctx, ctxId, 'material', id, 'inputEPCList', ev.eventID);
       for (const q of ev.inputQuantityList || []) addResource(ctx, ctxId, 'material', q.epcClass, 'inputQuantityList', ev.eventID);
@@ -418,6 +405,12 @@ function lotCooccurrence(documents, options = {}) {
   }
   const totalContexts = contexts.size;
   const pairMap = new Map();
+  const most = options.nullControl ? MAX_PAIRS.nullControl : MAX_PAIRS.plain;
+  const fits = ok => check(ok, 'pairs', 'more than ' + most.toLocaleString('en') + ' pairs of things occur together, or fewer in very many events. ' + (options.nullControl ? 'With --null-control this' : 'This') + ' tool compares up to that many. ' +
+    'Take fewer events with --root, --ge-event-time and --lt-event-time, or leave out a kind of thing with --resources', 'TooLarge');
+  let meetings = 0;
+  for (const { resources: { size } } of contexts.values()) { const n = size * (size - 1) / 2; fits(n <= most); meetings += n; }
+  fits(meetings <= MAX_MEETINGS);
   for (const [ctxId, ctx] of contexts) {
     const keys = [...ctx.resources.keys()].sort((x, y) => {
       const a = ctx.resources.get(x), b = ctx.resources.get(y);
@@ -427,6 +420,7 @@ function lotCooccurrence(documents, options = {}) {
       for (let j = i + 1; j < keys.length; j++) {
         const pk = keys[i] + '\u0001' + keys[j];
         if (!pairMap.has(pk)) {
+          fits(pairMap.size < most);
           pairMap.set(pk, {
             a: ctx.resources.get(keys[i]), b: ctx.resources.get(keys[j]),
             contexts: new Set(), eventIDs: new Set(), basis: new Set(),
@@ -670,6 +664,7 @@ function lotCooccurrence(documents, options = {}) {
   }
 
   const nullControlRaw = options.nullControl;
+  check(nullControlRaw === undefined || ['boolean', 'object'].includes(typeof nullControlRaw), 'nullControl', 'expected true, false or an object', 'InvalidInput');
   const nullControlEnabled = nullControlRaw === true ||
     (nullControlRaw !== null && typeof nullControlRaw === 'object' && nullControlRaw.enabled !== false);
   if (!nullControlEnabled) {
@@ -678,18 +673,23 @@ function lotCooccurrence(documents, options = {}) {
   }
   if (nullControlEnabled) {
     const ncOpts = typeof nullControlRaw === 'object' && nullControlRaw !== null ? nullControlRaw : {};
+    // The reader knows which documents an event came from, also without an
+    // eventID or with another spelling of it.
+    const { rows } = Array.isArray(documents) ? records(documents) : { rows: new Map() }, byID = new Map(events.map(ev => [ev.eventID, ev]));
     base.nullControl = evaluateCooccurrenceNullControl({
       pairs: base.pairs,
-      resourceContexts,
-      contextDocuments,
-      totalContexts,
+      contexts: new Map([...contexts].map(([id, ctx]) => [id, { resources: ctx.resources, events: [...ctx.events].map(x => byID.get(x)),
+        documents: new Set([...ctx.events].flatMap(x => rows.get(x)?.seen.original.map(y => y.document) ?? [])) }])),
       documentCount: Array.isArray(documents) ? documents.length : 1,
+      eventCount: rows.size || events.length,
+      chosen: scope !== null,
     }, {
       ...(options.seed !== undefined ? { seed: options.seed } : {}),
       ...(options.permutations !== undefined ? { permutations: options.permutations } : {}),
       ...(options.minIndependentRuns !== undefined ? { minIndependentRuns: options.minIndependentRuns } : {}),
       ...ncOpts,
     });
+    base.disclosure.warnings.push(...asWarnings(base.nullControl.alerts || []));
   }
 
   if (envelopeWanted(options)) {
