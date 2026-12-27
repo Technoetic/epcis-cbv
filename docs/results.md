@@ -434,9 +434,11 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `IdentifierSyntax` | GS1 번호의 자릿수, 글자, 검증 숫자가 틀렸습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름은 `compatible`에서 경고입니다. | 오류 |
 | `IdentifierNotEncoded` | 번호에 주소에 쓸 수 없는 글자(한글 등)가 있습니다. 퍼센트 표기로 적으세요. | 경고 |
 | `ContainerInItself` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 오류 |
-| `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 물건 자리에 장소 번호를 적었거나, 장소나 당사자 자리에 상자 번호의 웹 주소를 적었습니다. | 오류 |
+| `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 물건 자리에 장소 번호를 적었거나, 장소·당사자·거래 자리에 상자 번호의 웹 주소를 적었습니다. | 오류 |
 | `PlaceInOtherScheme` | 장소(`readPoint`, `bizLocation`, `type`이 `location`인 출발지와 도착지)를 자산 번호(GIAI)나 상자 번호(SSCC) 같은 다른 종류의 EPC URN으로 적었습니다. 표준이 허용하지만 권하지 않습니다. 장소 번호(SGLN)로 적으세요. | 경고 |
 | `PartyInOtherScheme` | 소유자나 점유자를 자산 번호(GIAI)나 서비스 관계 번호(GSRN) 같은 다른 종류의 EPC URN으로 적었습니다. 표준이 허용하지만 권하지 않습니다. 당사자 번호(PGLN)로 적으세요. | 경고 |
+| `TransactionInOtherScheme` | 거래 번호(`bizTransaction`)를 상자 번호(SSCC) 같은 다른 종류의 EPC URN으로 적었습니다. 표준이 허용하지만 권하지 않습니다. 문서 번호(GDTI), 서비스 관계 번호(GSRN)나 회사가 정한 주소로 적으세요. | 경고 |
+| `RawTag` | 태그 안의 값을 그대로 적은 `urn:epc:raw:`입니다. 물건의 번호가 아닙니다. 표준은 태그에서 EPC를 읽을 수 없을 때만 허용합니다. | 경고 |
 | `DigitalLinkNotRead` | 다른 도메인의 GS1 Digital Link처럼 보이지만 번호를 읽을 수 없습니다. | 경고 |
 | `LegacyPartySGLN` | 소유자나 점유자를 옛 방식대로 장소 번호(SGLN)로 적었습니다. URN과 웹 주소를 같게 봅니다. 당사자 번호(PGLN)로 바꾸고, 장소로 소유자를 짐작하지 마세요. | 경고 |
 | `NoEventID` | `eventID`가 없습니다. 나중에 이 사건을 정정할 수 없습니다. | 경고 / 없음 |

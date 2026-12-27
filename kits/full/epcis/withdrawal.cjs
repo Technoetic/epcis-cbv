@@ -21,8 +21,8 @@ const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse
   'CurieRequiresWeb DeprecatedTerm DidNotOccurWithCorrection DigitalLinkNotRead EPCISProfile EventHashNotRecomputed ' +
   'EventIDShape ExclusiveSensorSubjects IdentifierNotEncoded IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN ' +
   'LegacyUrn LegacyVocNamespace LocationAttributeInIlmd MeanRequired MeasurementURI MissingBizStep NameWithoutPrefix NoEventID NoEvents ' +
-  'PartyInOtherScheme PercentilePair PlaceInOtherScheme PrivateTerm ReceivingInTransit RemovedTerm ReservedNamespace SensorFieldTwice SensorTimeAfterEvent SubstanceIdentifier ' +
-  'TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownCbvAttribute UnknownTerm UnreadField ' +
+  'PartyInOtherScheme PercentilePair PlaceInOtherScheme PrivateTerm RawTag ReceivingInTransit RemovedTerm ReservedNamespace SensorFieldTwice SensorTimeAfterEvent SubstanceIdentifier ' +
+  'TaxonomyIdentifier TransactionInOtherScheme UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownCbvAttribute UnknownTerm UnreadField ' +
   'UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
 // Codes of rules that are gone. v0.17.0 reads https://gs1.org/voc/, which CBV
 // 2.0 itself uses, as the measurement types of the standard.

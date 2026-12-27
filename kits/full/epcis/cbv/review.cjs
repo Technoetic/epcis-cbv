@@ -61,6 +61,7 @@ function roles(event, ext, at, issue, strict) {
     if (!readable(value, path)) return;
     const id = full(value), actual = identityRole(id);
     if (!actual || actual === expected) return;
+    if (rawTag(id, path)) return;
     if (expected === 'party' && actual === 'place' && describe(id).gs1) {
       // CBV 2.0 sections 7.4 and 8.7.1 leave a location number for a party to
       // the time of the change to party numbers, in every spelling.
@@ -73,6 +74,26 @@ function roles(event, ext, at, issue, strict) {
     } else {
       issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
     }
+  }
+  // Section 8.1.1 allows what a tag holds where nobody can read an EPC from it.
+  // Sections 8.2.1, 8.4.1, 8.5.1 and 8.7.1 do not repeat that. Nobody can see it here.
+  function rawTag(id, path) {
+    if (!/^urn:epc:raw:/i.test(id)) return false;
+    issue('RawTag', path, 'This is what a tag holds and no identifier of a thing. CBV 2.0 allows it only when no EPC can be read from the tag.', true);
+    return true;
+  }
+  // An order or a process. Of the GS1 numbers only those of papers name one. An
+  // order has two of them, and section 8.5.1 advises against an EPC URI of
+  // another scheme. Sections 8.5.2 and 8.8.2 forbid the others as a web address.
+  function paper(value, expected, path, schemes) {
+    if (!readable(value, path)) return;
+    const id = full(value), actual = identityRole(id);
+    if (!actual || actual === expected || rawTag(id, path)) return;
+    if (/^urn:epc:id:/i.test(id)) {
+      if (expected === 'transaction' && !schemes.includes(describe(id).scheme)) {
+        issue('TransactionInOtherScheme', path, 'CBV 2.0 allows this identifier for a business transaction and advises against it. Use a document number (GDTI), a service relation number (GSRN) or an address of your own.', true);
+      }
+    } else if (/^urn:/i.test(id) || !schemes.includes(describe(id).scheme)) issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
   }
   for (const k of ['epcList', 'inputEPCList', 'outputEPCList', 'childEPCs']) {
     event[k]?.forEach((v, i) => expect(v, 'object', at(k) + '[' + i + ']'));
@@ -94,8 +115,8 @@ function roles(event, ext, at, issue, strict) {
       else readable(row[k], path);
     });
   }
-  event.bizTransactionList?.forEach((row, i) => readable(row.bizTransaction, at('bizTransactionList') + '[' + i + '].bizTransaction'));
-  if (event.transformationID) readable(event.transformationID, at('transformationID'));
+  event.bizTransactionList?.forEach((row, i) => paper(row.bizTransaction, 'transaction', at('bizTransactionList') + '[' + i + '].bizTransaction', ['gdti', 'gsrn']));
+  if (event.transformationID) paper(event.transformationID, 'transformation', at('transformationID'), ['gdti']);
   event.sensorElementList?.forEach((element, i) => {
     const base = at('sensorElementList') + '[' + i + '].';
     [['sensorMetadata', element.sensorMetadata || {}], ...element.sensorReport.map((r, j) => ['sensorReport[' + j + ']', r])]

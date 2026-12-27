@@ -151,7 +151,8 @@ test('what is another address stays another thing', () => {
   assert.equal(keyOf('https://User@Example.COM:8443/A?B=C#D'), 'https://User@example.com:8443/A?B=C#D');
   assert.equal(keyOf('http://example.com:80/a'), 'http://example.com/a');
   for (const port of ['http://example.com:443/a', 'https://example.com:80/a', 'https://example.com:8443/a']) assert.equal(keyOf(port), port);
-  assert.equal(keyOf('https://xn--zzzz-.example.com/a'), 'https://xn--zzzz-.example.com/a'); // no such name
+  // No domain can have this name, and Node 22 reads it as the name zzzz of somebody else.
+  assert.equal(keyOf('https://xn--zzzz-.example.com/a'), 'https://xn--zzzz-.example.com/a');
   assert.equal(keyOf('acme:Drum:7'), 'acme:Drum:7');
   assert.equal(keyOf('urn:epc:id:gid:95100.12.7'), 'urn:epc:id:gid:95100.12.7');
 });

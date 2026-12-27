@@ -15,7 +15,7 @@
 // covers the text that the author wrote, so it never uses such a key.
 //
 // Lengths, characters and check digits are those of digitallink.cjs.
-const { domainToUnicode } = require('node:url');
+const { domainToASCII, domainToUnicode } = require('node:url');
 const { ORIGIN, toDigitalLink, readLink, dlEncode, validCheckDigit } = require('./digitallink.cjs');
 
 // Primary keys, and their qualifiers from the finest level to the coarsest.
@@ -69,8 +69,11 @@ function plainHost(scheme, written) {
   const host = written.toLowerCase().replace(PORT[scheme], '');
   if (!/xn--|[^\0-\x7f]|%[89a-f]/.test(host)) return host;
   const [, name, port] = /^(.*?)(:\d*)?$/s.exec(host);
-  try { return (domainToUnicode(decodeURIComponent(name)) || name) + (port || ''); }
-  catch { return host; }
+  try {
+    // Node 22 also gives a readable name to xn--…, where no domain can have that name, and it is the name of another one.
+    const said = decodeURIComponent(name), readable = domainToUnicode(said);
+    return (readable && domainToASCII(readable) === domainToASCII(said) ? readable : name) + (port || '');
+  } catch { return host; }
 }
 function plain(value) {
   if (/^urn:/i.test(value)) value = /^urn:uuid:/i.test(value) ? value.toLowerCase() : value.replace(/^urn:[^:]*/i, x => x.toLowerCase());

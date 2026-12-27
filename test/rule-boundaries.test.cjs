@@ -69,8 +69,10 @@ test('an identifier outside its field role is named by the role it does have', (
     // A service relation number names an object, but no place (section 8.4.2).
     [{ epcList: [RELATION] }, []], [{ epcList: ['urn:epc:id:gsrn:9520123.0000000001'] }, []],
     [{ readPoint: { id: RELATION } }, ['IdentifierRole']], [{ bizLocation: { id: RELATION.replace('8018', '8017') } }, ['IdentifierRole']],
-    // What a tag holds is no identifier of anything, read or not.
-    [{ epcList: ['urn:epc:raw:96.x0123456789ABCDEF01234567'] }, ['IdentifierRole']], [{ readPoint: { id: 'urn:epc:raw:96.x0123456789ABCDEF01234567' } }, ['IdentifierRole']],
+    // What a tag holds is allowed only where no EPC can be read from it
+    // (section 8.1.1), and sections 8.2.1 and 8.4.1 do not repeat that.
+    ...[{ epcList: ['urn:epc:raw:96.x0123456789ABCDEF01234567'] }, { readPoint: { id: 'urn:epc:raw:96.x0123456789ABCDEF01234567' } }, { sourceList: [{ type: 'owning_party', source: 'urn:epc:raw:96.x0123456789ABCDEF01234567' }] },
+      { bizTransactionList: [{ type: 'po', bizTransaction: 'urn:epc:raw:96.x0123456789ABCDEF01234567' }] }].map(x => [x, ['RawTag']]),
     // The names of the CBV for a transaction and a transformation stay there.
     ...['bt', 'xform'].map(kind => 'urn:epcglobal:cbv:' + kind + ':0614141000012:1').flatMap(id => [
       [{ readPoint: { id } }, ['IdentifierRole']], [{ epcList: [id] }, ['IdentifierRole']], [{ sourceList: [{ type: 'owning_party', source: id }] }, ['IdentifierRole']]]),
@@ -90,6 +92,24 @@ test('an identifier outside its field role is named by the role it does have', (
     [{ readPoint: { id: 'urn:epc:id:sgln:061414100001..0' } }, []],
     [{ epcList: ['urn:epc:id:sgtin:0614141012345..A'] }, ['IdentifierSyntax']],
   ]) assert.deepEqual(codes(event(changes)), expected, JSON.stringify(changes));
+});
+
+test('an order or a process has the number of a paper, and no other GS1 number as a web address', () => {
+  const GDTI = 'https://id.gs1.org/253/9521321400016', order = bizTransaction => event({ bizTransactionList: [{ type: 'po', bizTransaction }] });
+  // Section 8.5.1 advises against an EPC URI of another scheme. Section 8.5.2 leaves two numbers for a web address.
+  for (const [id, expected] of [
+    [GDTI, []], [GDTI + 'PO7', []], ['https://example.com/docs/253/9521321400016PO7', []], [RELATION, []], ['urn:epc:id:gdti:0614141.00001.PO7', []], ['urn:epc:id:gsrn:9520123.0000000001', []],
+    ['https://example.com/orders/7', []], ['urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6', []],
+    ...['sscc:9520123.0456789123', 'ginc:0614141.xyz47', 'gsrnp:9520123.0000000001', 'sgln:0614141.00001.0', 'pgln:0614141.00001'].map(x => ['urn:epc:id:' + x, ['TransactionInOtherScheme']]),
+    ...[SSCC, SERIAL, LOT, ASSET, PLACE, PARTY, RELATION.replace('8018', '8017'), 'geo:37.5,127.0', 'urn:epcglobal:cbv:xform:0614141000012:1', 'urn:epc:tag:sgtin-96:3.9520123.012345.7',
+      'urn:epc:idpat:gdti:0614141.00001.*'].map(x => [x, ['IdentifierRole']]),
+  ]) assert.deepEqual(codes(order(id)), expected, id);
+  // Section 8.8.1 advises against no EPC URI, and section 8.8.2 leaves one number.
+  for (const [id, expected] of [
+    [GDTI, []], ['urn:epc:id:gdti:0614141.00001.X7', []], ['urn:epc:id:giai:0614141.X7', []], ['urn:epcglobal:cbv:xform:0614141000012:1', []], ['https://example.com/process/7', []],
+    ...[RELATION, SSCC, LOT, 'geo:37.5,127.0', 'urn:epcglobal:cbv:bt:0614141000012:1', 'urn:epc:idpat:gdti:0614141.00001.*'].map(x => [x, ['IdentifierRole']]), ['urn:epc:raw:96.x0123456789ABCDEF01234567', ['RawTag']],
+  ]) assert.deepEqual(codes(transformed({ transformationID: id, bizStep: 'commissioning', disposition: 'active' })), expected, id);
+  assert.deepEqual(review([document(order('urn:epc:id:sscc:9520123.0456789123'))]).valid, true);
 });
 
 test('only an association may have a location as its parent', () => {
