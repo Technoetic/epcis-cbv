@@ -938,6 +938,21 @@ function trace(h, root, at, options = {}) {
     if (!rests.has(id)) { rests.set(id, null); rests.set(id, countRest(id)); }
     return rests.get(id);
   }
+  // One amount of a lot, or all of it, that ended at two steps: which step came
+  // last, and what to leave out if both mean the same goods.
+  const endedTwice = new Map();
+  function endedAgain(ends) {
+    const steps = new Map();
+    for (const x of ends) if (x.quantity !== null) push(steps, x.kind + ' ' + x.uom, x);
+    const told = [...steps.values()].map(rows => {
+      const sum = Number(addUp(rows.map(x => x.quantity)));
+      return { rows, uom: rows[0].uom, sum, amounts: new Set([sum, ...rows.map(x => x.quantity)]) };
+    });
+    const twins = told.filter(x => told.some(y => y !== x && y.uom === x.uom && [...x.amounts].some(n => y.amounts.has(n))));
+    if (!twins.length) return null;
+    const pair = twins.filter(x => x.uom === twins[0].uom).sort((x, y) => y.sum - x.sum);
+    return { uom: pair[0].uom, last: pair.flatMap(x => x.rows).reduce((x, y) => (y.time > x.time ? y : x)), less: pair.slice(1).flatMap(x => x.rows) };
+  }
   function countRest(id) {
     const origin = originOf(id), units = new Set(origin.map(x => x.uom)), lines = [], from = affectedFrom.get(id);
     if (!origin.length || origin.some(x => x.quantity === null) || twiceOf(id)) return null;
@@ -958,6 +973,14 @@ function trace(h, root, at, options = {}) {
     for (const [eventID, n] of one) {
       const told = lines.filter(x => x.eventID === eventID && x.uom === null && x.way !== 'in').reduce((sum, x) => sum + (x.quantity ?? n), 0);
       if (n > told) lines.push({ way: 'serials', time: events[0].time, eventID, quantity: n - told, uom: null });
+    }
+    // Taken off its number at one step and destroyed at another: the same goods
+    // when there was not enough for both. Else nobody can say.
+    const again = endedAgain(endedLots.get(id) || []);
+    if (again) {
+      const all = lines.filter(x => x.uom === again.uom && x.quantity !== null), sum = list => Number(addUp([0, ...list.map(x => x.quantity)]));
+      if (all.some(x => x.way === 'in') || sum(all) <= sum(origin.filter(x => x.uom === again.uom))) { endedTwice.set(id, again.last); return null; }
+      for (const x of again.less) lines.splice(lines.findIndex(y => y.way === 'out' && y.eventID === x.eventID && y.uom === x.uom && y.quantity === x.quantity), 1);
     }
     const strange = [...new Set(lines.filter(x => x.way !== 'in' && x.quantity !== null && !units.has(x.uom)).map(x => x.uom))];
     if (strange.length) otherUnits.set(id, { made: [...units], gone: strange });
@@ -1580,11 +1603,9 @@ function trace(h, root, at, options = {}) {
     const out = amountsOf.shipped.get(id) || [], got = amountsOf.received.get(id) || [], all = flow.get(id) || [], back = all.filter(q => !q.scan.leaving), book = bookOf(id);
     for (const [list, x] of book.emptied) list.push(x);
     if (sameTwice(got, all.filter(q => q.scan.leaving))) notices.push({ id, reason: 'LOT_COUNTED_AT_EACH_SCAN', scans: got.length, arrivals: true });
-    const twice = twiceOf(id);
-    if (twice) {
-      alerts.push({ eventID: twice.scan.eventID, id, reason: 'LOT_MAY_BE_COUNTED_TWICE' });
-      return;
-    }
+    const twice = twiceOf(id), ended = endedTwice.get(id);
+    if (twice || ended) alerts.push({ eventID: twice?.scan.eventID ?? ended.eventID, id, reason: 'LOT_MAY_BE_COUNTED_TWICE' });
+    if (twice) return;
     const short = book.units.find(u => u.short && out.some(q => q.uom === u.uom))?.short;
     if (short) alerts.push({ id, reason: 'LOT_LEFT_MORE_THAN_MADE', ...short });
     else if (made.has(id) && out.length > 1 && back.some(b => out.some(q => q.scan.time >= b.scan.time))) {

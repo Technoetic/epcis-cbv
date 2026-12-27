@@ -246,3 +246,18 @@ test('a truck that is scanned again and again needs memory for its scans, not fo
   });
   assert.equal(things, 300);
 });
+
+test('an amount that was taken off its number at one step and destroyed at another can be one end, written down twice', () => {
+  const LOT = 'https://id.gs1.org/01/09521234543213/10/L1', amount = quantity => ({ quantityList: [{ epcClass: LOT, quantity }] });
+  const made = event('TransformationEvent', 1, { inputQuantityList: KILOS, outputQuantityList: amount(10).quantityList, bizStep: 'commissioning' });
+  const off = (hour, quantity) => see(hour, 'decommissioning', undefined, { action: 'DELETE', ...amount(quantity) }), destroyed = (hour, quantity) => see(hour, 'destroying', undefined, { action: 'DELETE', ...amount(quantity) });
+  const rest = events => { const out = run([made, ...events]); return [out.lots.find(x => x.id === LOT).notLeft?.map(x => x.quantity) ?? null, reasons(out)]; };
+  const asks = [null, ['LOT_MAY_BE_COUNTED_TWICE']], shipped = quantity => see(9, 'shipping', undefined, amount(quantity));
+  for (const events of [[off(2, 4), destroyed(3, 4)], [destroyed(2, 4), off(3, 4)], [destroyed(2, 4), off(2, 4)], [off(2, 2), off(3, 2), destroyed(4, 4)], [off(2, 4), off(3, 1), destroyed(4, 4)], [off(2, 4), destroyed(3, 4), shipped(2)]]) {
+    assert.deepEqual(rest(events), asks);
+  }
+  // Two steps with different amounts, one step twice, one end only.
+  assert.deepEqual([[off(2, 3), destroyed(3, 4)], [destroyed(2, 4), destroyed(3, 4)], [destroyed(2, 4)]].map(rest), [[[3], []], [[2], []], [[6], []]]);
+  // Not enough was made for both: the same goods, so they count once.
+  assert.deepEqual([[off(2, 4), destroyed(3, 4), shipped(6)], [off(2, 4), destroyed(3, 4), shipped(4)], [off(2, 6), destroyed(3, 6)]].map(rest), [[[], []], [[2], []], [[4], []]]);
+});
