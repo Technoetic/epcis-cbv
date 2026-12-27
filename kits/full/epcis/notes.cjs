@@ -61,11 +61,15 @@ const GOODS = {
   // own where they occur, so the address alone is a normal fact.
   CONTEXT_NOT_READ: () => 'notice',
   IDENTIFIER_PREFIX_NOT_READ: shortForm, IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: shortForm, IDENTIFIER_LOOKS_THE_SAME: shortForm,
+  // Two names that somebody may have typed for one thing. Both are told where they stand.
+  IDENTIFIER_ALMOST_THE_SAME: asked,
   LOT_IN_LIST_OF_UNITS: asked, CONTAINER_WITHOUT_SERIAL: asked, UNIT_IN_LIST_OF_AMOUNTS: asSaid,
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
   // An amount that is counted once and may have been there twice, or the other way round.
   EQUAL_EVENTS_WITHOUT_ID: asked, POSSIBLE_COPY_OF_EVENT: asSaid,
 };
+// A container, a process or the lot in master data is about all goods of its event.
+const aboutGoods = (reason, path) => reason === 'IDENTIFIER_ALMOST_THE_SAME' && /(?:\]|\.epcClass)$/.test(path);
 // Such events reach the same things, whether they are one or two. For a report
 // that adds no amounts up that is a normal fact.
 const NOTHING_ADDED_UP = { EQUAL_EVENTS_WITHOUT_ID: named, POSSIBLE_COPY_OF_EVENT: named };
@@ -77,8 +81,9 @@ const perReason = list => Object.values(Object.groupBy(list, x => x.reason)).map
 
 /**
  * The findings of the reader that can matter to one report: { alerts, notices }.
- * near  (eventID, event) -> true, false or undefined, as above. event is there
- *       for a finding that counts although its event was withdrawn
+ * near  (eventID, event, id) -> true, false or undefined, as above. event is there
+ *       for a finding that counts although its event was withdrawn. id is there
+ *       for one that is about these goods alone: others on the truck are no news
  * more  rules of this report: { REASON: (near, path, { kind, type }) => 'alert', 'notice' or nothing }
  *       kind is what the reader said, and type() is the type of the event
  */
@@ -91,7 +96,7 @@ function passOn(state, near, more = {}) {
   let types;
   const typeOf = eventID => (types ||= new Map((state.raw || state.effective || []).map(ev => [ev.eventID, ev.type]))).get(eventID);
   const { alerts, notices } = merged(all.map(({ kind, reason, detail, example, event }) => {
-    const { eventID, path } = example || {}, close = eventID !== undefined ? near(eventID, event) : example ? undefined : false;
+    const { eventID, path, id } = example || {}, close = eventID !== undefined ? near(eventID, event, aboutGoods(reason, path) ? id : undefined) : example ? undefined : false;
     return { reason, detail, example, kind: Object.hasOwn(rules, reason) && rules[reason](close, path, { kind, type: () => typeOf(eventID) }) };
   }));
   return { alerts: perReason(alerts), notices: perReason(notices) };

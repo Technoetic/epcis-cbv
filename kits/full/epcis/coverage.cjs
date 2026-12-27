@@ -8,7 +8,7 @@
 // event that could not be read for sure makes a scope incomplete. It is never
 // taken for an event that is not there.
 const { CONTEXT, TYPES, check, object, instant, uri, expand, classify, term } = require('./profile.cjs');
-const { describe, keyOf, flaw } = require('./identity.cjs');
+const { describe, keyOf, flaw, typed, almostTheSame } = require('./identity.cjs');
 const { assertions, nearlyEqual, agree, hasAmount, fullTerm } = require('./eventid.cjs');
 
 const VERSION = 'epcis-coverage-manifest/v1';
@@ -142,10 +142,12 @@ function expectedEventCoverage(manifest, documents) {
   const withdrawn = new Set(rows.filter(x => x.event.errorDeclaration).map(x => x.event.eventID));
   const standing = rows.filter(x => !withdrawn.has(x.event.eventID) && (asOf === null || x.recorded === null || x.recorded <= asOf));
   for (const some of Map.groupBy(standing, x => x.plant).values()) for (const { x } of nearlyEqual(some)) x.doubt = { ...x.doubt, equal: true };
-  const events = together(rows, asOf), byKey = new Map(), doubtful = events.filter(x => x.doubtful);
+  const events = together(rows, asOf), byKey = new Map(), byForm = new Map(), doubtful = events.filter(x => x.doubtful);
+  const put = (map, key, x) => { if (!map.has(key)) map.set(key, []); map.get(key).push(x); };
   for (const x of events) for (const key of new Set(x.all.flatMap(y => [...y.keys]))) {
-    if (!byKey.has(key)) byKey.set(key, []);
-    byKey.get(key).push(x);
+    put(byKey, key, x);
+    const form = typed(key);
+    if (form) put(byForm, form.group, x);
   }
 
   const findings = [], incompleteReasons = [], scopes = [];
@@ -165,13 +167,16 @@ function expectedEventCoverage(manifest, documents) {
     const hasStep = x => x.step === asked.get(x.document).step;
     // CBV has no terms with a colon in their short name, so such a step is a private one.
     const unsureStep = x => x.step === null || (x.loose && scope.step.includes(':'));
-    const unsureLot = x => x.doubt.guessed || (!hasLot(x) && (x.doubt.unread || (x.doubt.broken && asked.get(x.document).gs1)));
+    // RM-77 and rm77 may be one lot. Then an event of the other is no missing one, and none that is there.
+    // Copies of one event that name both are ambiguous, which is said below.
+    const typedTwice = (x, copies) => !copies.some(hasLot) && [...x.keys].some(key => almostTheSame(key, asked.get(x.document).key));
+    const unsureLot = (x, copies) => x.doubt.guessed || (!hasLot(x) && (x.doubt.unread || (x.doubt.broken && asked.get(x.document).gs1) || typedTwice(x, copies)));
 
-    const found = new Set([...asked.values()].flatMap(x => byKey.get(x.key) || []).concat(doubtful));
+    const found = new Set([...asked.values()].flatMap(x => [byKey.get(x.key), byForm.get(typed(x.key)?.group)]).flatMap(x => x || []).concat(doubtful));
     for (const { originals, declarations, relevant, visible, agrees, equal } of found) {
       const candidates = originals.filter(x => near(x) && hasLot(x) && hasStep(x)), shown = candidates.filter(visible);
       if (relevant.some(x => near(x) && hasLot(x) && unsureStep(x))) unknownStep++;
-      if ((relevant.length ? relevant : declarations).some(x => near(x) && (hasStep(x) || unsureStep(x)) && unsureLot(x))) identifiersNotRead++;
+      if ((relevant.length ? relevant : declarations).some((x, i, copies) => near(x) && (hasStep(x) || unsureStep(x)) && unsureLot(x, copies))) identifiersNotRead++;
       if (!shown.length && declarations.some(x => near(x) && hasLot(x) && hasStep(x))) declarationOnly++;
       if (!candidates.length) continue;
       if (!shown.length) {

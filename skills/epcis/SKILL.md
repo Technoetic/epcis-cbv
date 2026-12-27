@@ -37,6 +37,7 @@ Stop and ask the user:
 - `CONTAINER_WITHOUT_SERIAL`: which of the cases with that number was packed or left. The answer takes the contents of all of them, so its amounts may be too high.
 - `IDENTIFIER_PREFIX_NOT_READ`: which full address the short name stands for. If it is the one in `other`, the trace stopped there too early.
 - `IDENTIFIER_LOOKS_THE_SAME`: whether the name at `path` and the one in `other` are one thing. They look equal and are stored as different signs (Unicode NFC and NFD).
+- `IDENTIFIER_ALMOST_THE_SAME`: whether `id` and `other` are one thing, such as lot RM-77 and rm77. If they are, trace both and take the two answers together: neither has what followed from the other.
 - `SERIAL_WITHOUT_LOT`, in a trace or in `blastRadius`: to which lot the serial in `id` belongs. It may be missing from the answer. `lotField` names a field that looks like a lot number and was not read. With `--fail-on-review` this ends with exit 2.
 - A sensor question without a known allowed range: for the limits of the product.
 - Before anything that writes to a database, or that signs or masks a file.

@@ -114,6 +114,22 @@ for (const [name, [asked, wrong, normal]] of Object.entries(ELSEWHERE)) {
   });
 }
 
+test('a lot that was typed in two ways is asked about as in a trace of a file, although nothing links the two names', async t => {
+  const NAME = 'IDENTIFIER_ALMOST_THE_SAME', twin = LOT.replace('/L1', '/l-1'), used = { inputQuantityList: [{ epcClass: twin, quantity: 1 }], outputEPCList: [unit('C')], bizStep: 'commissioning' };
+  const master = { action: 'ADD', bizStep: 'commissioning', epcList: ['https://id.gs1.org/01/09521000000001/21/7'], ilmd: { 'cbvmda:lotNumber': 'l 1' } };
+  for (const more of [event('TransformationEvent', used), event('ObjectEvent', master)]) {
+    stored = [...goods(unit('B')), { ...more, eventTime: '2026-12-01T02:00:00Z', eventID: 'urn:uuid:00000000-0000-4000-8000-0000000000aa' }];
+    const whole = await cli(t, 'trace', '--file', file(t, stored), '--root', LOT), all = await cli(t, 'trace', ...DB, '--root', LOT), near = await cli(t, 'trace', ...DB, '--root', LOT, '--around', LOT);
+    assert.deepEqual([near.answer.databaseRead.eventsRead, whole.answer.alerts.map(a => [a.reason, a.examples[0].id])], [4, [[NAME, LOT]]]);
+    for (const x of [near, all]) assert.deepEqual([x.answer.shipped, x.answer.alerts.map(a => [a.reason, a.count, a.examples.map(y => [y.eventID, y.id, y.other])]), x.said],
+      [whole.answer.shipped, whole.answer.alerts.map(a => [a.reason, a.count, a.examples.map(y => [y.eventID, y.id, y.other])]), whole.said]);
+    // A query compares the events of its answer: all of them, or those with the name that was asked for.
+    const asked = path.join(path.dirname(file(t, [])), 'query.json');
+    fs.writeFileSync(asked, JSON.stringify({ MATCH_anyEPCClass: [LOT] }));
+    assert.deepEqual([(await cli(t, 'query', ...DB)).said.join().includes(NAME), (await cli(t, 'query', ...DB, '--where', asked)).said, (await cli(t, 'query', '--file', file(t, stored), '--where', asked)).said.join().includes(NAME)], [true, [], true]);
+  }
+});
+
 test('--around sees that a sensor names the door and the hall of one place, without its values', async t => {
   // Both products were received at the gate of a hall. A pallet of unknown
   // contents leaves through its door: only the sensor says that this is one place.

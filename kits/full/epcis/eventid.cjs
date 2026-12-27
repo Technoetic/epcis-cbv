@@ -17,8 +17,8 @@ const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant,
 const { validateDocument, SCHEMES } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
 const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { describe, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
-const { lotNumbers, things, addsUp, name } = require('./joins.cjs');
+const { describe, keyOf, namesMany, namesOne, plain, typed, alike } = require('./identity.cjs');
+const { LEAVES, SOLD, lotNumbers, things, addsUp, name, step, processID } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
 const DERIVED = 'urn:epcis-cbv:';
@@ -336,6 +336,84 @@ function possibleCopies(rows, events) {
   }
 }
 
+// The goods and the process that an event names, with the lots that its numbers
+// or its master data give to them: [{ x, kind, key, id, path, field }], x being the row.
+const NAMED = ['parentID', 'transformationID', 'epcList', 'childEPCs', 'inputEPCList', 'outputEPCList',
+  'quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'];
+const madeBy = event => (event.type === 'TransformationEvent' ? 'output' : event.type === 'ObjectEvent' && event.action === 'ADD' ? 'epc' : null);
+function namesIn(x) {
+  const { event, path } = x, found = [];
+  const add = (kind, id, at, field) => {
+    const { key, lot } = describe(id);
+    found.push({ x, kind, key, id, path: at, field });
+    if (lot && lot !== key) found.push({ x, kind, key: lot, id: lot, path: at, field });
+  };
+  for (const k of NAMED) if (event[k] !== undefined) for (const y of identifiers(event[k], path + '.' + k, [], k)) add(y.kind, y.id, y.path, k);
+  for (const item of new Set(event.ilmd && madeBy(event) ? things(event, madeBy(event)).filter(y => y.serial).map(y => describe(y.id).item) : [])) {
+    if (item) for (const number of lotNumbers(event, item)) add('thing', keyOf(item + '/10/' + encodeURIComponent(number)), path + '.ilmd', 'ilmd');
+  }
+  return found;
+}
+
+// What the events say about two names together. Two units that got their numbers
+// in one event are two. And nothing is missing in an answer about either name
+// when one went into nothing but what the other came out of: a lot that got
+// another label, or a unit in a case.
+function sides(names) {
+  const at = new Map(), INTO = /^(?:input|child)/, OUT_OF = /^(?:output|parentID|ilmd)/;
+  for (const { x: { event }, kind, key, id, field } of names) {
+    const name = kind + ' ' + key, place = processID(event);
+    if (!at.has(name)) at.set(name, { into: new Set(), from: new Set(), born: new Set() });
+    const { into, from, born } = at.get(name), made = madeBy(event), bizStep = step(event);
+    if (INTO.test(field) || (/^(?:epc|quantity)List$/.test(field) && (LEAVES.has(bizStep) || SOLD.has(bizStep)))) into.add(place);
+    if (OUT_OF.test(field)) from.add(place);
+    if (made && field.startsWith(made === 'epc' ? 'epcList' : 'outputEPC') && key === keyOf(id) && !namesMany(id)) born.add(place);
+  }
+  const meet = (a, b) => [...a].some(x => b.has(x)), passed = (a, b) => a.into.size > 0 && [...a.into].every(x => b.from.has(x));
+  return (a, b) => { const [x, y] = [at.get(a), at.get(b)]; return meet(x.born, y.born) || passed(x, y) || passed(y, x); };
+}
+
+const MANY = 1000; // so many names that differ only in signs are not compared one by one
+/**
+ * Names in use that may be one number, typed in two ways. They are compared as
+ * they are written, so a trace of one goes past the other. Both are told where
+ * they stand: a report hears only of the events that it went through.
+ */
+function typedTwice(rows, events) {
+  // One copy of an event may name a lot that the other one leaves out.
+  const all = events.map(ev => rows.get(ev.eventID).seen.original), known = new Set(), groups = new Map(), crowded = new Map();
+  for (const copies of all) for (const { kind, key } of copies.flatMap(namesIn)) {
+    const name = kind + ' ' + key;
+    if (known.has(name)) continue;
+    known.add(name);
+    const form = typed(key), group = form && kind + ' ' + form.group;
+    if (!form) continue;
+    const first = groups.get(group);
+    if (first === undefined) { groups.set(group, key); continue; }
+    if (Array.isArray(first)) first.push(key);
+    else { groups.set(group, [first, key]); crowded.set(kind + ' ' + first, group); }
+    crowded.set(name, group);
+  }
+  if (!crowded.size) return;
+  const named = all.map(copies => copies.flatMap(namesIn).filter(({ kind, key }) => crowded.has(kind + ' ' + key))), apart = sides(named.flat());
+  // One sign of two letters is another question, which lookAlikes has asked.
+  const others = new Map(), asks = (x, y) => alike(x.form, y.form) && x.key.normalize('NFC') !== y.key.normalize('NFC') && !apart(x.name, y.name);
+  for (const group of new Set(crowded.values())) {
+    const list = groups.get(group).map(key => ({ key, name: group.split(' ', 1)[0] + ' ' + key, form: typed(key) }));
+    for (const x of list) {
+      const other = list.find((y, i) => y !== x && (i >= MANY || asks(x, y)));
+      if (other) others.set(x.name, other.key);
+    }
+  }
+  if (!others.size) return;
+  const written = new Map(), told = named.map(names => names.filter(({ kind, key }) => others.has(kind + ' ' + key)));
+  for (const { key, id } of told.flat()) if (!written.has(key)) written.set(key, id);
+  for (const names of told) for (const [name, [{ x, id, path }]] of Map.groupBy(names, y => y.kind + ' ' + y.key)) {
+    x.tell('alert', 'IDENTIFIER_ALMOST_THE_SAME', 'two names differ only in capital letters, in signs or spaces between their parts, in zeros in front of a number, or in what a table or a scanner puts around one. They are compared as they are written, ' +
+      'so both may name one thing, and what follows from one of them is missing in an answer about the other. If they are one, write it in one way everywhere', { eventID: x.event.eventID, path, id, other: written.get(others.get(name)) });
+  }
+}
+
 // A trace goes by the lot, and the Event Hash does not see all of it: it names a
 // unit by its serial number alone, and reads lot 01 as lot 1.
 function lotsOf(event) {
@@ -449,4 +527,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, assertions, possibleCopies, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };
+module.exports = { records, assertions, possibleCopies, typedTwice, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };
