@@ -1,14 +1,17 @@
 import contextlib
+import decimal
 import importlib.util
 import io
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
 import types
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -274,6 +277,22 @@ class RejectedRowTests(unittest.TestCase):
     def count(self, table):
         return self.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
+    def queue_like_v010(self, **change):
+        """The INSERT of the v0.1.0 worker, which checked nothing."""
+        payload = row(**change)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO pending_measurements (meas_id, plant_id, exec_id, unit_id, test_step_code, "
+            "spec_version, overall_pass, measurements, measured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(payload["meas_id"]), int(payload["plant_id"]), str(payload["exec_id"]), str(payload["unit_id"]),
+             str(payload["test_step_code"]), str(payload["spec_version"]), 1 if payload["overall_pass"] else 0,
+             json.dumps(payload["measurements"], separators=(",", ":"), ensure_ascii=False),
+             str(payload["measured_at"])))
+        return str(payload["meas_id"])
+
+    def kept(self):
+        """The refused rows: ID, reason, content."""
+        return [(*r[:2], json.loads(r[2])) for r in self.conn.execute("SELECT meas_id, reason, attempted FROM rejected")]
+
     def flush(self, refuse, **options):
         """Send through a fake _merge. refuse(rows) returns the error the server would raise, or None."""
         sent = []
@@ -282,6 +301,8 @@ class RejectedRowTests(unittest.TestCase):
             error = refuse(rows)
             if error:
                 raise error
+            for r in rows:
+                worker._checked(r[1:])  # raises like the real _merge
             ids = [str(uuid.UUID(r[1])) for r in rows]
             sent.extend(ids)
             return set(ids), dict.fromkeys(ids, "MATCH")
@@ -359,6 +380,155 @@ class RejectedRowTests(unittest.TestCase):
         result, _ = self.flush(lambda rows: None)
         self.assertEqual(result, (1, 0, 0, 1))
         self.assertEqual(self.conn.execute("SELECT meas_id, refused_by FROM rejected").fetchone(), (ident, "worker"))
+        self.conn.execute("DELETE FROM rejected")
+        for change, reason in (
+            ({"measured_at": "2026-12-01T08:00:00"}, "UTC offset"), ({"measured_at": "yesterday"}, "readable time: 'yesterday'"),
+            ({"measured_at": "0001-01-01T00:00:00+14:00"}, "year 1"), ({"measurements": {"v": float("nan")}}, "JSON"),
+            ({"measurements": [float("-inf")]}, "JSON"), ({"meas_id": "M-1"}, "meas_id is not a UUID"),
+            ({"exec_id": "E-1"}, "exec_id is not a UUID"), ({"unit_id": None}, "unit_id is not a UUID"),
+            ({"measurements": "x\0"}, "NUL"), ({"plant_id": 40000}, "smallint"),
+        ):
+            with self.subTest(reason, change=change):
+                if change.get("plant_id"):  # the row is alone in its plant
+                    odd = self.queue_like_v010(**change)
+                    self.assertEqual(self.flush(lambda rows: None), ((0, 0, 0, 1), []))
+                else:
+                    before = [self.queue_like_v010() for _ in range(4)]
+                    odd = self.queue_like_v010(**change)
+                    behind = [self.queue_like_v010() for _ in range(4)]
+                    self.assertEqual(self.flush(lambda rows: None), ((8, 0, 0, 1), before + behind))
+                (kept,) = self.kept()
+                self.assertEqual(kept[0], odd)
+                self.assertRegex(kept[1], reason)
+                name, value = next(iter(change.items()))
+                self.assertEqual(json.dumps(kept[2][name]), json.dumps(value if name != "unit_id" else "None"))
+                self.assertIs(kept[2]["overall_pass"], True)
+                self.assertEqual(self.count("pending_measurements"), 0)
+                self.conn.execute("DELETE FROM rejected")
+
+    def test_healthy_rows_of_an_earlier_version_are_sent(self):
+        ident = "019b21c0-abcd-7000-8000-00000000abcd"
+        for change in ({"meas_id": ident.upper()}, {"meas_id": "urn:uuid:" + ident}, {"measured_at": "2026-12-01 08:00:00Z"},
+                       {"measurements": {"deep": [[[1.5, None, "C:\\u0000"]]], "n": 10 ** 40}}, {"test_step_code": "x" * 48 + "  "}):
+            with self.subTest(change):
+                self.queue_like_v010(**change)
+                stored = self.conn.execute("SELECT * FROM pending_measurements").fetchone()
+                copied = []
+                fake = types.SimpleNamespace(connect=lambda *a, **k: FakeConn([], copied))
+                with mock.patch.dict(sys.modules, {"psycopg": fake}):
+                    self.assertEqual(worker.flush_batch_report(self.conn, pg_dsn=LOCAL), (1, 0, 0, 0))
+                self.assertEqual(copied[0][0], ident if "meas_id" in change else stored[1])
+                self.assertEqual((copied[0][4], copied[0][6], copied[0][7]), (stored[5], True, stored[8]))
+        self.assertEqual((self.count("pending_measurements"), self.count("rejected")), (0, 0))
+
+    def test_a_stored_row_that_cannot_be_read_is_set_aside_as_it_is(self):
+        for column, value, reason in (("measurements", '{"v":1', "not readable JSON"), ("measurements", "[" * 99999, "not readable JSON"),
+                                      ("test_step_code", b"T1", "bytes"), ("overall_pass", 7, "boolean"),
+                                      ("plant_id", "A", "whole number")):
+            with self.subTest(column, reason=reason):
+                odd = self.queue_like_v010()
+                self.conn.execute(f"UPDATE pending_measurements SET {column} = ?", (value,))
+                good = self.queue_like_v010()
+                total, errors = self.run_once()
+                self.assertEqual((total, errors), ((1, 0, 0, 1), []))
+                self.assertEqual((self.kept()[0][0], self.sent), (odd, [good]))
+                self.assertRegex(self.kept()[0][1], reason)
+                content = self.kept()[0][2]
+                self.assertEqual(content.get("unreadable", content)[column], str(value) if isinstance(value, bytes) else value)
+                # What was damaged is never taken for a value.
+                self.assertEqual(worker.requeue_rejected(self.conn)["stillRejected"], 1)
+                self.assertEqual(self.count("pending_measurements"), 0)
+                self.conn.execute("DELETE FROM rejected")
+
+    def run_once(self):
+        """Send every plant through the real run_once, with the fake _merge."""
+        self.sent, flush = [], worker.flush_batch_report
+
+        def one_plant(conn, **options):
+            with mock.patch.object(worker, "flush_batch_report", flush):
+                result, sent = self.flush(lambda rows: None, plant_id=options["plant_id"])
+            self.sent += sent
+            return result
+
+        with mock.patch.object(worker, "flush_batch_report", one_plant):
+            return worker.run_once(self.conn)
+
+    def test_a_correct_row_takes_the_place_of_one_that_an_earlier_version_left(self):
+        odd = self.queue_like_v010(measured_at="2026-12-01T08:00:00")
+        fixed = row(meas_id=odd, measured_at="2026-12-01T08:00:00+09:00")
+        self.assertEqual(worker.enqueue_local(self.conn, fixed), odd)
+        self.assertEqual((self.count("pending_measurements"), self.count("measurement_conflicts")), (1, 0))
+        self.assertEqual([r[0] for r in self.kept()], [odd])
+        self.assertEqual(self.flush(lambda rows: None), ((1, 0, 0, 0), [odd]))
+
+    def test_the_correction_in_the_guide_works(self):
+        guide = (WORKER_PATH.parents[3] / "docs" / "upgrade-0.2.md").read_text(encoding="utf-8")
+        (code,) = [block for block in re.findall(r"```python\n(.*?)```", guide, re.S) if "UPDATE rejected" in block]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "q.db")
+            self.conn = worker.init_sqlite_buffer(path)
+            self.addCleanup(self.conn.close)
+            ids = [self.queue_like_v010(measured_at=f"2026-12-01T08:00:0{i}") for i in range(3)]
+            other = self.queue_like_v010(exec_id="E-1")
+            self.assertEqual(self.flush(lambda rows: None)[0], (0, 0, 0, 4))
+            place = '"edge_buffer/trace_buffer.db"'
+            self.assertIn(place, code)
+            scope = {}
+            exec(code.replace(place, repr(path)), scope)
+            scope["db"].close()
+            answer = worker.requeue_rejected(self.conn)
+            self.assertEqual(answer, {"requeued": 3, "stillRejected": 1, "conflicts": 0,
+                                      "examples": [{"id": 4, "reason": "exec_id is not a UUID"}]})
+            self.assertEqual(self.conn.execute("SELECT meas_id, measured_at FROM pending_measurements").fetchall(),
+                             [(ident, f"2026-11-30T23:00:0{i}+00:00") for i, ident in enumerate(ids)])
+            self.assertEqual([r[0] for r in self.kept()], [other])
+            self.conn.close()
+
+    def test_objects_that_a_good_row_may_hold_can_be_put_back(self):
+        text = row(measured_at="2026-12-01T08:00:00+09:00")
+        objects = {**text, **{name: uuid.UUID(text[name]) for name in ("meas_id", "exec_id", "unit_id")},
+                   "plant_id": decimal.Decimal("10.0"), "test_step_code": decimal.Decimal("1.50"), "note": Path("x"),
+                   "measured_at": datetime(2026, 12, 1, 8, tzinfo=timezone(timedelta(hours=9)))}
+        worker.enqueue_local(self.conn, objects)
+        good = self.conn.execute("SELECT * FROM pending_measurements").fetchone()[1:]
+        self.conn.execute("DELETE FROM pending_measurements")
+        with self.assertRaisesRegex(worker.MeasurementRejected, "33 characters"):
+            worker.enqueue_local(self.conn, {**objects, "spec_version": "1" * 33})
+        kept = self.kept()[0]
+        self.assertEqual((kept[0], kept[2]["meas_id"], kept[2]["measured_at"]),
+                         (text["meas_id"], text["meas_id"], "2026-12-01T08:00:00+09:00"))
+        with mock.patch.dict(worker.TEXT_LIMITS, {"spec_version": 64}):
+            self.assertEqual(worker.requeue_rejected(self.conn)["requeued"], 1)
+        self.assertEqual(self.conn.execute("SELECT * FROM pending_measurements").fetchone()[1:],
+                         (*good[:5], "1" * 33, *good[6:]))
+        with self.assertRaisesRegex(worker.MeasurementRejected, "whole number"):
+            worker.enqueue_local(self.conn, row(plant_id=decimal.Decimal("10.5")))
+
+    def test_what_cannot_be_written_is_kept_as_text_and_named(self):
+        class Odd:
+            def __repr__(self):
+                raise OSError("no text")
+
+        nested = []
+        for _ in range(99999):
+            nested = [nested]
+        for number, (change, part) in enumerate((
+            ({"measurements": {"v": decimal.Decimal("1.5")}}, "1.5"), ({"measurements": {"v": 10 ** 5000}}, hex(10 ** 5000)),
+            ({"meas_id": 10 ** 5000}, hex(10 ** 5000)), ({"measurements": {"v": nested}}, "list that cannot be written"),
+            ({"measurements": {"v": Odd()}, "note": Odd()}, "Odd that cannot be written"),
+            ({"measurements": {("a", 1): 1}}, "('a', 1)")), 1):
+            with self.subTest(part[:20]):
+                with self.assertRaises(worker.MeasurementRejected):
+                    worker.enqueue_local(self.conn, row(**change))
+                self.assertEqual(self.count("rejected"), number)
+                self.assertEqual(set(self.kept()[-1][2]), {"unreadable"})
+                self.assertIn(part, str(self.kept()[-1][2]))
+        answer = worker.requeue_rejected(self.conn)
+        self.assertEqual((answer["requeued"], answer["stillRejected"], [e["id"] for e in answer["examples"]]), (0, 6, [1, 2, 3, 4, 5]))
+        self.assertIn("kept as text", answer["examples"][0]["reason"])
+        self.assertIn("Decimal", answer["examples"][0]["reason"])
+        self.assertEqual(self.conn.execute("SELECT DISTINCT times FROM rejected").fetchall(), [(2,)])
+        self.assertEqual(self.count("pending_measurements"), 0)
 
     def test_requeue_moves_the_row_back_unchanged(self):
         original = row(measurements={"v": [1, 2.5], "note": "\uc815\uc0c1"}, overall_pass=False)
@@ -369,7 +539,8 @@ class RejectedRowTests(unittest.TestCase):
             worker.enqueue_local(self.conn, row(test_step_code="x" * 49))
         with self.assertRaisesRegex(ValueError, "99"):
             worker.requeue_rejected(self.conn, [99])
-        self.assertEqual(worker.requeue_rejected(self.conn), {"requeued": 1, "stillRejected": 1, "conflicts": 0})
+        self.assertEqual(worker.requeue_rejected(self.conn), {"requeued": 1, "stillRejected": 1, "conflicts": 0, "examples": [
+            {"id": 2, "reason": "test_step_code has 49 characters, the server column holds 48"}]})
         self.assertEqual(self.conn.execute("SELECT * FROM pending_measurements").fetchone()[1:], before)
         self.assertEqual(worker.queue_status(self.conn),
                          {"pending": 1, "oldestPending": before[-1], "rejected": 1, "conflicts": 0})
@@ -624,6 +795,21 @@ class CommandTests(unittest.TestCase):
             code, text = call("requeue", "--id", "1")
             self.assertEqual((code, json.loads(text)["stillRejected"]), (2, 1))
             self.assertEqual(call("requeue", "--id", "5"), (1, ""))
+            # The answer is JSON for every reader, also when a row holds NaN or was damaged by hand.
+            conn = worker.init_sqlite_buffer(path)
+            with self.assertRaises(worker.MeasurementRejected):
+                worker.enqueue_local(conn, row(measurements={"v": float("nan")}))
+            conn.execute("UPDATE rejected SET attempted = '{' WHERE rejected_id = 1")
+            conn.close()
+
+            def no_constant(word):
+                raise AssertionError(word)
+
+            code, text = call("rejected")
+            listed = json.loads(text, parse_constant=no_constant)["rows"]
+            self.assertEqual((code, listed[0]["row"], listed[1]["row"]["measurements"]), (0, "{", {"v": "NaN"}))
+            code, text = call("requeue", "--all")
+            self.assertEqual((code, json.loads(text)["stillRejected"], len(json.loads(text)["examples"])), (2, 2, 2))
             with mock.patch.object(worker, "PG_DSN", "host=db.example.com password=s3cret"):
                 self.assertEqual(call("run"), (1, ""))
 

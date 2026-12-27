@@ -62,7 +62,7 @@ q07의 마지막 결과에서도 같은 값을 볼 수 있습니다. `drain_defa
 
 ### 기존 Full 데이터베이스
 
-1. 파일 백업과 DB 백업을 확보하고 복구를 시험합니다. 수집기와 쓰기 작업을 멈춥니다. SQLite 대기열은 WAL을 포함해 보존합니다. 기존 로컬 시각에 UTC 오프셋이 없으면 원천 시각을 확인합니다.
+1. 파일 백업과 DB 백업을 확보하고 복구를 시험합니다. 수집기와 쓰기 작업을 멈춥니다. SQLite 대기열은 WAL을 포함해 보존합니다. v0.1.0 수집기가 남긴 행에 UTC 오프셋이 없는 시각이 있으면 새 수집기는 그 행만 `rejected`로 옮기고 나머지를 보냅니다. 원천 시각을 확인해 [고친 뒤 다시 넣습니다](#rejected).
 2. 공장별 공정 키 또는 측정 UUID가 여러 번 사용됐는지 확인합니다. 동일 키의 여러 행에서 어느 기록을 살릴지는 현장에서 판정합니다. 스크립트는 자동 삭제나 임의 병합을 하지 않습니다.
 3. 표준 `archive` 스키마의 분리된 월별 파티션까지 수신 기록을 만듭니다. 외부 파일 저장소에만 있는 과거 데이터는 접근할 수 없습니다. 재전송 허용 기간 안의 외부 키는 별도로 대조하고 보관 기록에서 수신 이력을 복구한 뒤 전송을 재개하세요.
 4. 이전 스크립트는 하나의 트랜잭션에서 실행합니다. 실행 권한, 잠금 시간, 확인과 되돌리기는 [아래](#schema-017)에 있습니다. 다음은 v0.1.0에서 옮기는 예입니다. 전체 이력 검사와 수신 기록 적재에 시간과 저장 공간이 더 필요합니다.
@@ -241,10 +241,10 @@ ROLLBACK;
 | `inserted` | 이번에 새로 저장하고 확인했습니다. |
 | `replayed` | 기존 행에서 같은 키, 시각과 내용이 확인됐습니다. |
 | `quarantined` | 값, 시각, 원본 확인에 문제가 있어 원문을 SQLite `measurement_conflicts`에 보존했습니다. 현장 담당자가 사유와 원천 기록을 대조합니다. |
-| `rejected` | 서버의 열이 받을 수 없는 값이거나 서버가 거절한 행입니다. 원문과 이유를 SQLite `rejected`에 두고 나머지 행을 계속 보냅니다. |
+| `rejected` | 서버의 열이 받을 수 없는 값이거나 서버가 거절한 행입니다. 원문과 이유를 SQLite `rejected`에 두고 나머지 행을 계속 보냅니다. 이전 버전의 수집기가 대기열에 남긴 행도 보내기 전에 같은 규칙으로 검사합니다. |
 | 전송 오류 | 서버에 연결할 수 없거나 권한·테이블 문제로 모든 행이 실패하면 행이 대기열에 남습니다. 3초부터 60초까지 간격을 늘리며 다시 보냅니다. 서버 커밋 직후 중단된 경우 다음 전송이 기존 기록을 확인합니다. |
 
-`rejected`에 쌓인 행은 저절로 다시 보내지 않습니다. 수집기가 쓰는 파일을 `EDGE_SQLITE_PATH`로 지정하고 이유를 본 뒤, 원인을 고치고 다시 넣습니다.
+<a id="rejected"></a>`rejected`에 쌓인 행은 저절로 다시 보내지 않습니다. 수집기가 쓰는 파일을 `EDGE_SQLITE_PATH`로 지정하고 이유를 본 뒤, 원인을 고치고 다시 넣습니다.
 
 ```text
 python kits/full/edge/edge_store_and_forward.py status
@@ -252,7 +252,31 @@ python kits/full/edge/edge_store_and_forward.py rejected
 python kits/full/edge/edge_store_and_forward.py requeue --id 3
 ```
 
-`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다.
+`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 이때 `examples`에 행 번호와 이유를 다섯 건까지 적습니다. 모든 행의 이유는 `rejected` 명령으로 봅니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다.
+
+| 이유 | 뜻과 할 일 |
+|---|---|
+| `measured_at requires an explicit UTC offset` | 시각에 UTC 오프셋이 없습니다. 한국 시각인지 UTC인지 추측하지 않습니다. 원천을 확인해 오프셋을 붙이고 다시 넣습니다. |
+| `measured_at is not a readable time` | 시각으로 읽을 수 없는 값입니다. `2026-12-01T08:00:00+09:00`처럼 고칩니다. |
+| `measurements cannot be written as JSON` | 측정값에 NaN, 무한대나 `Decimal`처럼 JSON에 없는 값이 있습니다. 숫자, 글자나 `null` 가운데 맞는 것으로 고칩니다. |
+| `measurements is not readable JSON` | 대기열에 있던 측정값이 깨져 읽을 수 없습니다. 원천에서 다시 보냅니다. |
+| `… is not a UUID` · `… is required` | ID가 UUID가 아니거나 값이 비어 있습니다. 원천 기록에서 찾아 채웁니다. |
+
+값을 고칠 때는 수집기를 멈추고 저장소를 복사해 둔 뒤 `rejected` 테이블의 `attempted`를 바꿉니다. 다음은 시각에 오프셋을 붙이는 예입니다. 한 번만 실행하고, 이어서 `requeue --all`로 다시 넣습니다.
+
+```python
+import json, sqlite3
+
+db = sqlite3.connect("edge_buffer/trace_buffer.db")  # EDGE_SQLITE_PATH로 지정한 파일
+found = db.execute("SELECT rejected_id, attempted FROM rejected WHERE reason LIKE '%UTC offset%'").fetchall()
+for number, text in found:
+    row = json.loads(text)
+    row["measured_at"] += "+09:00"  # 측정한 곳의 오프셋
+    db.execute("UPDATE rejected SET attempted = ? WHERE rejected_id = ?", (json.dumps(row), number))
+db.commit()
+```
+
+JSON으로 옮길 수 없는 행은 `attempted`의 `unreadable` 아래에 받은 값을 글자로 남깁니다. 잘못 읽은 값을 보내지 않도록 `requeue`는 이런 행을 넣지 않고 이유를 알립니다. 값을 확인해 `unreadable` 없이 다시 저장하거나 원천에서 다시 보내세요.
 
 **접속 주소:** 다른 컴퓨터의 서버에 접속할 때는 `EDGE_PG_DSN`에 `sslmode=verify-full` 또는 `verify-ca`가 있어야 합니다. 없으면 수집기가 시작하지 않습니다. 암호화하지 않는 내부망을 그대로 써야 하면 `--allow-plaintext`나 `EDGE_PG_ALLOW_PLAINTEXT=1`로 허용하며, 시작할 때마다 경고합니다. 기존 수집기를 v0.17.0으로 바꾸기 전에 이 값을 먼저 확인하세요. 비밀번호에 `/`나 `@`가 있으면 `%2F`, `%40`으로 적습니다.
 
