@@ -189,10 +189,37 @@ ROLLBACK;
 - q01의 `as_of`에 오프셋을 포함한 시각을 넣으면 같은 규칙으로 역추적합니다. 입력 유형과 ID를 구별해 순환 경로를 닫습니다. 기본 결과는 부품·로트·변환마다 한 줄이고 가장 짧은 경로(`path`)와 경로 수(`path_count`)를 함께 줍니다. 경로마다 수량과 시각이 필요하면 `-v paths=all`을 씁니다. 경로 수가 `max_paths`(기본 10,000)를 넘으면 개수를 알리고 멈춥니다. 합류 경로의 수량을 단순 합산하지 마세요. 시리얼이 없는 제품은 `-v lot_id=로트UUID`로 시작합니다. 없는 시리얼은 빈 결과가 아니라 오류입니다. 다른 공장이 이 제품에 넣은 부품은 이름 없이 건수만 `ALERT`로 알립니다.
 - q04는 장착 기록을 **한 줄만** 바꿉니다. 같은 위치에 부품이 둘 이상이면 `old_serial_no`, `old_lot_no`, `old_edge_id` 중 하나로 뺄 부품을 지정합니다. 지정하지 않으면 위치에 있는 부품을 나열하고 아무것도 바꾸지 않습니다. 같은 로트의 부품이 두 줄이면 로트 번호로는 구별할 수 없으므로, 오류 메시지가 줄마다 `old_edge_id`, 수량과 장착 시각을 알려 줍니다. 위치마다 하나만 장착된다는 규칙은 스키마가 알 수 없어 제약으로 막지 않습니다.
 - <a id="removed-qty"></a>로트의 수량이 1이 아닌 줄(볼트 4개, 접착제 0.35 G)은 q04에 **뺀 양을 `-v removed_qty=1`처럼** 적어야 합니다. 적지 않으면 로트, 수량과 단위를 알리고 아무것도 바꾸지 않습니다. 적으면 그 양만 탈거로 닫고, 나머지는 로트·위치·장착 시각이 같은 새 줄로 남겨 회수가 계속 찾습니다. 전부 뺐으면 줄의 수량을 그대로 적습니다. 0 이하, `NaN`, 줄의 수량보다 큰 값과 소수점 아래 다섯 자리부터는 거절합니다. 결과의 `removed_qty`, `rest_edge_id`, `rest_qty`는 뺀 양과 남은 줄입니다. q01의 기본 결과는 로트마다 한 줄이므로 남은 양을 보여 주고, 뺀 줄까지 보려면 `-v paths=all`을 씁니다.
+- v0.16.x까지의 q04는 한 개만 뺐어도 줄 전체를 탈거로 닫았습니다. 그러면 남은 부품의 로트를 회수해도 q03이 그 제품을 보류하지 않습니다. 그런 줄이 있었는지 [아래 질의](#old-rework)로 찾습니다.
 - q09는 후보 로트에서 직접 나간 출하 건수, 수량과 고객도 보여 줍니다.
 - q03은 현재 장착 상태와 출하 매핑을 확인하고 공장 내 최상위 대상에 원료별 활성 보류를 만듭니다. 출하품, 폐기품, 현재 다른 제품에 들어 있는 중간품은 제외합니다. 새 보류와 출하의 현장 동시 제어는 출하 확정 트랜잭션에서도 확인하세요. 데모는 첫 실행에서 한 건, 두 번째에 0건입니다.
 - <a id="lite-ship"></a>Lite의 q01은 출하된 시리얼, 완제품 로트와 중간품을 출하 건마다 한 줄로 보여 줍니다. 고객은 `SHIP` 이벤트의 `attributes.customer`, 로트 수량과 단위는 `attributes.quantity`와 `attributes.uom`에서 읽습니다. 두 번째 결과는 없는 원료 로트, 고객이나 수량이 빠진 출하, 대상이 없는 `SHIP` 이벤트를 `ALERT`로 알립니다. 찾은 로트와 품목이 같은데 무엇으로 만들었는지 기록이 없는 시리얼은 `SERIAL_WITHOUT_LOT`으로 출하 번호와 고객까지 알려 줍니다. 폐기한 대상은 출하 칸이 빈 행으로 나오며, 두 번째 결과의 `SCRAPPED`로 구별합니다. 로트이면 폐기한 양도 함께 나오고, 양을 적지 않은 폐기는 `no amount recorded`로 적습니다. 완제품 로트의 역추적은 `q02`에 `-v object_type=LOT`을 지정합니다.
 - Lite의 q01 기본 대상은 유효한 출하가 있거나 이후 사용 이력이 전혀 없는 시리얼과 로트입니다. 무효화된 조립만 있는 중간품을 자동으로 완제품으로 승격하지 않습니다. 실제 완제품 코드가 확정돼 있다면 `-v finished_part_no=품목코드`로 명시하세요. 이때 다른 품목으로 나간 출하는 `NOTICE`로 알립니다. q02는 단계마다 처음 도달한 대상만 다음 단계에 넘겨 가장 짧은 깊이를 표시합니다. 경로가 매우 많은 구조는 조회 제한 시간과 실행 계획을 검토하세요. 시간 초과는 조회 실패로 처리해야 합니다.
+
+<a id="old-rework"></a>
+
+### 예전 q04가 모두 뺀 것으로 적은 줄 찾기
+
+v0.16.x까지의 q04로 부품을 교체했다면 관리자 계정으로 실행합니다. 결과의 수량을 작업 기록과 비교하세요. 정말 모두 뺀 줄은 그대로 둡니다.
+
+```sql
+SELECT g.edge_id, u.serial_no, g.bom_position, l.lot_no, g.consumed_qty, l.uom, g.unmounted_at, g.unmount_reason
+FROM trace.unit_genealogy g
+JOIN mes.serialized_units u ON u.unit_id = g.parent_unit_id
+JOIN mes.material_lots l ON l.lot_id = g.child_lot_id
+WHERE g.link_status = 'UNMOUNTED_REWORK' AND g.consumed_qty <> 1
+ORDER BY g.unmounted_at;
+```
+
+일부만 뺀 줄이면 남은 양을 장착된 줄로 되살립니다. 다음은 네 개 가운데 한 개를 뺀 예입니다. 바꾼 내용은 감사 원장에 남습니다.
+
+```sql
+BEGIN;
+INSERT INTO trace.unit_genealogy (plant_id, parent_unit_id, child_lot_id, bom_position, consumed_qty, mounted_exec_id, mounted_at)
+SELECT plant_id, parent_unit_id, child_lot_id, bom_position, consumed_qty - 1, mounted_exec_id, mounted_at
+FROM trace.unit_genealogy WHERE edge_id = '여기에-edge_id';
+UPDATE trace.unit_genealogy SET consumed_qty = 1 WHERE edge_id = '여기에-edge_id';
+COMMIT;
+```
 
 <a id="recall-gaps"></a>
 
