@@ -10,6 +10,8 @@ const { normalize } = require('../kits/full/epcis/cbv/fields.cjs');
 const { byTime, sameContent, uri } = require('../kits/full/epcis/profile.cjs');
 const { validateDocument, validateEvent, envelope } = require('../kits/full/epcis/validate.cjs');
 const { history } = require('../kits/full/epcis/history.cjs');
+const { auditUnitCode } = require('../kits/full/epcis/cbv/unit-convert.cjs');
+const conversions = require('../kits/full/epcis/cbv/unit-conversions.json');
 
 const CONTEXT = 'https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld';
 const SERIAL = 'https://id.gs1.org/01/09520123456795/21/1001';
@@ -152,6 +154,43 @@ test('received messages keep partner-specific sensor values as warnings', () => 
     const received = review([document(measured(report))], 'compatible');
     assert.equal(received.valid, true, code);
     assert.deepEqual(received.findings.map(f => [f.code, f.severity]), [[code, 'warning']]);
+  }
+});
+
+test('a unit that Recommendation 20 gave up is named, and one that the table does not know is only listed', () => {
+  const amount = uom => ({ epcClass: LOT, quantity: 5, ...(uom && { uom }) });
+  const say = (e, mode) => {
+    const { valid, findings, unreviewedUnits } = review([document(e)], mode);
+    return [valid, findings.map(f => f.severity + ' ' + f.code + ' ' + f.path.replace('documents[0].eventList[0].', '')), unreviewedUnits?.codes ?? null];
+  };
+  for (const mode of ['compliant', 'compatible']) {
+    for (const uom of ['KGM', 'C62', undefined]) assert.deepEqual(say(event({ quantityList: [amount(uom)] }), mode), [true, [], null], uom);
+    // Status X and status D of the snapshot of 2022-02-01.
+    for (const uom of ['KG', 'OZ']) assert.deepEqual(say(event({ quantityList: [amount('KGM'), amount(uom)] }), mode), [true, ['warning DeprecatedUnit quantityList[1].uom'], null], uom);
+    for (const uom of ['EA', 'XYZ']) assert.deepEqual(say(event({ quantityList: [amount(uom)] }), mode), [true, [], [{ code: uom, count: 1 }]], uom);
+  }
+  const { findings: [kilograms, ounces] } = review([document(event({ quantityList: [amount('KG'), amount('OZ')] }))]);
+  assert.equal(kilograms.message, 'The unit code KG is marked for deletion in UN/CEFACT Rec 20 (status X). Write KGM.');
+  assert.equal(ounces.message, 'The unit code OZ is deprecated in UN/CEFACT Rec 20 (status D). Look up the code that is meant.');
+  assert.deepEqual(say(packed('AggregationEvent', { bizStep: 'packing', childQuantityList: [amount('KG'), amount('EA')] })).slice(1), [['warning DeprecatedUnit childQuantityList[0].uom'], [{ code: 'EA', count: 1 }]]);
+  assert.deepEqual(say(transformed({ bizStep: 'commissioning', disposition: 'active', inputQuantityList: [amount('KG')], outputQuantityList: [amount('KG'), amount('EA')] })).slice(1),
+    [['warning DeprecatedUnit inputQuantityList[0].uom', 'warning DeprecatedUnit outputQuantityList[0].uom'], [{ code: 'EA', count: 1 }]]);
+  // The unit of a measurement has a check of its own.
+  assert.deepEqual(say(measured({ type: 'Temperature', value: 4, uom: 'XYZ' })), [true, ['warning UnitNotChecked sensorElementList[0].sensorReport[0].uom'], null]);
+
+  // The most frequent code first, equal ones by name, and exact counts beside a list of at most twenty.
+  const list = codes => review([document(event({ quantityList: codes.map((uom, i) => ({ ...amount(uom), epcClass: LOT + i })) }))]).unreviewedUnits;
+  assert.deepEqual((({ detail, ...x }) => x)(list(['XYZ', 'EA', 'PCS', 'EA', 'KGM'])), { amounts: 4, codes: [{ code: 'EA', count: 2 }, { code: 'PCS', count: 1 }, { code: 'XYZ', count: 1 }], omittedCodes: 0 });
+  assert.match(list(['EA']).detail, /not among the 125 .*Recommendation 20\. contracts auditUnit/);
+  const many = Array.from({ length: 23 }, (_, i) => 'Q' + String(i).padStart(2, '0'));
+  assert.deepEqual((({ amounts, codes, omittedCodes }) => [amounts, codes.length, omittedCodes])(list(many)), [23, 20, 3]);
+
+  // The review and the unit audit say the same about every code of the table.
+  const known = [...Object.keys(conversions.units), ...conversions.deprecatedCodes.D, ...conversions.deprecatedCodes.X, 'EA', 'XYZ'];
+  assert.equal(known.length, 125 + 71 + 309 + 2);
+  for (const code of known) {
+    const { status } = auditUnitCode(code), { warnings, unreviewedUnits } = review([document(event({ quantityList: [amount(code)] }))]);
+    assert.deepEqual([warnings, unreviewedUnits?.amounts ?? 0], { 'active-reviewed': [0, 0], deprecated: [1, 0], 'marked-for-deletion': [1, 0], unreviewed: [0, 1] }[status], code);
   }
 });
 

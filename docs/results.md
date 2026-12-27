@@ -441,6 +441,9 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `DeprecatedTerm` | 옛 메시지를 위해 남겨 둔 용어입니다. | 경고 |
 | `UnknownCbvAttribute` | `cbvmda:`를 붙인 이름이 CBV에 없습니다. 철자를 고치거나, 회사의 필드라면 회사의 접두사로 적으세요. | 오류 |
 | `LocationAttributeInIlmd` | 장소나 당사자의 속성을 `ilmd`에 적었습니다. | 오류 / 경고 |
+| `DeprecatedUnit` | 수량의 단위(`uom`)가 폐지되었거나 삭제 예정인 코드입니다. `KG`는 `KGM`으로 적으세요. 다른 코드는 원래 적으려던 단위를 확인해 바꾸세요. | 경고 |
+
+수량의 단위 가운데 이 도구의 표에 없는 코드는 틀렸다고 하지 않고 `unreviewedUnits`에 코드와 건수를 적습니다. 맞는 코드인지는 UN/CEFACT 권고 20에서 확인하세요([설명](cbv.md#amount-units)).
 
 **번호와 사건 ID**
 

@@ -25,12 +25,11 @@ const { check, ProfileError } = require('../profile.cjs');
 const { validateDocument } = require('../validate.cjs');
 const unitTable = require('./unit-table.json');
 const convTable = require('./unit-conversions.json');
+const { unitStatus, retiredUnit } = require('./units.cjs');
 
 const DIMENSIONLESS_VECTOR = 'A0E0L0I0M0H0T0D1';
 // Below it a double has fewer than its 15 to 17 digits, in the end only one.
 const SMALLEST_IN_FULL = 2 ** -1022;
-const DEPRECATED_D = new Set(convTable.deprecatedCodes.D || []);
-const DEPRECATED_X = new Set(convTable.deprecatedCodes.X || []);
 const UNITS = Object.freeze(Object.assign(Object.create(null), convTable.units));
 
 // Explicit allowlist of additive extensive CBV physical measurements suitable
@@ -143,8 +142,7 @@ function auditUnitCode(code) {
     const entry = UNITS[code];
     return {
       code,
-      status: 'active-reviewed',
-      rec20Status: 'active',
+      ...unitStatus(code),
       dimension: entry.dimension,
       multiplier: entry.multiplier,
       offset: entry.offset,
@@ -153,36 +151,9 @@ function auditUnitCode(code) {
       convertibleWith: convertiblePeers(code),
     };
   }
-  if (DEPRECATED_D.has(code)) {
-    return {
-      code,
-      status: 'deprecated',
-      rec20Status: 'D',
-      dimension: null,
-      multiplier: null,
-      offset: null,
-      affine: null,
-      measurements: [],
-      convertibleWith: [],
-    };
-  }
-  if (DEPRECATED_X.has(code)) {
-    return {
-      code,
-      status: 'marked-for-deletion',
-      rec20Status: 'X',
-      dimension: null,
-      multiplier: null,
-      offset: null,
-      affine: null,
-      measurements: [],
-      convertibleWith: [],
-    };
-  }
   return {
     code,
-    status: 'unreviewed',
-    rec20Status: null,
+    ...unitStatus(code),
     dimension: null,
     multiplier: null,
     offset: null,
@@ -216,12 +187,8 @@ function convertUnit(value, fromCode, toCode, options = {}) {
 
   for (const [field, code] of [['from', fromCode], ['to', toCode]]) {
     if (!Object.hasOwn(UNITS, code)) {
-      if (DEPRECATED_D.has(code)) {
-        throw new ProfileError(field, `unit code ${code} is deprecated in UN/CEFACT Rec 20 (status D)`, 'DEPRECATED_UNIT');
-      }
-      if (DEPRECATED_X.has(code)) {
-        throw new ProfileError(field, `unit code ${code} is marked for deletion in UN/CEFACT Rec 20 (status X)`, 'DEPRECATED_UNIT');
-      }
+      const retired = retiredUnit(code);
+      if (retired) throw new ProfileError(field, retired, 'DEPRECATED_UNIT');
       throw new ProfileError(field, `unit code ${code} is outside the ${UNIT_COUNT} reviewed conversion table entries`, 'UNKNOWN_UNIT');
     }
   }

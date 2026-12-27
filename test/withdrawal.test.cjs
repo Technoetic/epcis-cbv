@@ -176,7 +176,8 @@ test('a broken table or source file changes no finding outside its declared depe
     const expected = runConformance().results.map(codes);
     for (const [subject, file, edit] of [
       ['data:unitTable', 'cbv/unit-table.json', s => s.replaceAll('"CEL"', '"C99"')],
-      ['code:cbv/units.cjs', 'cbv/units.cjs', s => s.replace("return 'conflicts'", "return 'matched'")],
+      ['data:unitConversions', 'cbv/unit-conversions.json', s => s.replace('"KG",', '')],
+      ['code:cbv/units.cjs', 'cbv/units.cjs', s => s.replace("return 'conflicts'", "return 'matched'").replace('return key ? `unit', 'return !key ? `unit')],
       ['code:history.cjs', 'history.cjs', s => s.replace('else absentOriginals.push(id);', 'else {}')
         .replace('else effective.push(row.original);', 'else { effective.push(row.original); absentOriginals.push(id); }')],
     ]) {

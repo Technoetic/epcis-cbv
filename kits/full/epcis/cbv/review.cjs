@@ -19,7 +19,10 @@ function otherHash(id) {
   return !!m && Object.hasOwn(DIGESTS, m[1]) && m[2].length * 4 === DIGESTS[m[1]];
 }
 const code = value => lookup(value)?.entry.term;
-const { unitDecision, version: unitVersion } = require('./units.cjs');
+const { unitDecision, unitStatus, retiredUnit, reviewedUnits, version: unitVersion } = require('./units.cjs');
+const AMOUNTS = ['quantityList', 'inputQuantityList', 'outputQuantityList', 'childQuantityList'];
+// Whoever writes KG means kilograms. For the other codes nothing here says what was meant.
+const MEANT = new Map([['KG', 'KGM']]);
 
 function modeName(mode) {
   check(mode === 'compliant' || mode === 'compatible', 'cbv', 'expected compliant or compatible');
@@ -98,9 +101,7 @@ function roles(event, ext, at, issue, strict) {
   for (const k of ['epcList', 'inputEPCList', 'outputEPCList', 'childEPCs']) {
     event[k]?.forEach((v, i) => expect(v, 'object', at(k) + '[' + i + ']'));
   }
-  for (const k of ['quantityList', 'inputQuantityList', 'outputQuantityList', 'childQuantityList']) {
-    event[k]?.forEach((v, i) => expect(v.epcClass, 'class', at(k) + '[' + i + '].epcClass'));
-  }
+  for (const k of AMOUNTS) event[k]?.forEach((v, i) => expect(v.epcClass, 'class', at(k) + '[' + i + '].epcClass'));
   if (event.parentID) {
     // An AssociationEvent may explicitly associate a child with a location.
     if (!(event.type === 'AssociationEvent' && identityRole(full(event.parentID)) === 'place')) {
@@ -123,6 +124,19 @@ function roles(event, ext, at, issue, strict) {
       .forEach(([name, part]) => { for (const k of LINKS) if (part[k]) readable(part[k], base + name + '.' + k); });
   });
   if (event.certificationInfo) [].concat(event.certificationInfo).forEach((v, i) => readable(v, at('certificationInfo') + '[' + i + ']'));
+}
+
+// The unit of an amount. A code that Rec 20 gave up is named. One that the table
+// does not know can be right, so it is only counted.
+function amountUnits(event, at, issue, unlisted) {
+  for (const k of AMOUNTS) {
+    event[k]?.forEach(({ uom }, i) => {
+      if (uom === undefined) return;
+      const retired = retiredUnit(uom), meant = MEANT.has(uom) ? 'Write ' + MEANT.get(uom) : 'Look up the code that is meant';
+      if (retired) issue('DeprecatedUnit', at(k) + '[' + i + '].uom', 'The ' + retired + '. ' + meant + '.', true);
+      if (unitStatus(uom).status === 'unreviewed') unlisted?.(uom);
+    });
+  }
 }
 
 function physicalMeaning(event, at, issue, strict, unitChecks) {
@@ -227,7 +241,7 @@ const noted = (issue, mode, root = '') => (kind, reason, detail, { path }) => {
   issue(id, root + path, detail[0].toUpperCase() + detail.slice(1) + '.', !wrong.includes(mode));
 };
 
-function inspect(event, ext, path, mode, issue, seen, unitChecks) {
+function inspect(event, ext, path, mode, issue, seen, unitChecks, unlisted) {
   const strict = mode === 'compliant';
   const at = k => path + '.' + k;
   const blocked = new Set();
@@ -272,6 +286,7 @@ function inspect(event, ext, path, mode, issue, seen, unitChecks) {
     issue('EventIDShape', at('eventID'), 'Use a UUID v1 or v4 URN or a CBV 2.0 Event Hash ID.', !strict);
   }
   roles(event, ext, at, issue, strict);
+  amountUnits(event, at, issue, unlisted);
   physicalMeaning(event, at, issue, strict, unitChecks);
 }
 
@@ -281,6 +296,14 @@ function enforce(event, ext, path, mode) {
   });
 }
 
+// The codes that the table does not know, the most frequent first.
+function unreviewedUnits(unlisted) {
+  const codes = Object.entries(unlisted).sort().map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count);
+  return codes.length ? { unreviewedUnits: { amounts: codes.reduce((sum, x) => sum + x.count, 0), codes: codes.slice(0, 20), omittedCodes: codes.slice(20).length,
+    detail: 'The unit codes of these amounts are not among the ' + reviewedUnits + ' that this tool knows, so nobody checked them. ' +
+      'Look them up in UN/CEFACT Recommendation 20. contracts auditUnit lists every place' } } : {};
+}
+
 // Keep counts exact but bound diagnostic output. Never echo identifiers, raw
 // extension values, messages from third parties or complete events.
 function review(documents, mode = 'compliant') {
@@ -288,6 +311,7 @@ function review(documents, mode = 'compliant') {
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one document');
   const findings = [], usage = new Map(), places = new Map();
   const unitChecks = { version: unitVersion, checked: 0, matched: 0, conflicts: 0, unverified: 0 };
+  const unlisted = {};
   let events = 0, errors = 0, warnings = 0;
   function report(code, path, message, warning = false) {
     if (warning) warnings++;
@@ -317,7 +341,7 @@ function review(documents, mode = 'compliant') {
     data.events.forEach((event, j) => {
       const place = root + 'eventList[' + j + ']';
       places.set(String(event?.eventID), place);
-      inspect(event, data.ext, place, mode, report, count, unitChecks);
+      inspect(event, data.ext, place, mode, report, count, unitChecks, uom => { unlisted[uom] = (unlisted[uom] ?? 0) + 1; });
     });
   });
   let historySummary = null;
@@ -337,7 +361,7 @@ function review(documents, mode = 'compliant') {
   }
   return { profile: 'epcis/cbv/2.0/' + mode, scope: 'local checks only', valid: !errors,
     documents: documents.length, events, errors, warnings, findings,
-    ...(unitChecks.checked ? { unitChecks } : {}),
+    ...(unitChecks.checked ? { unitChecks } : {}), ...unreviewedUnits(unlisted),
     omittedFindings: errors + warnings - findings.length, usage: [...usage.values()], history: historySummary };
 }
 
