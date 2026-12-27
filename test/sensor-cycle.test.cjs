@@ -236,6 +236,22 @@ test('devices are compared only with the same goods or at the same place', () =>
   assert.equal(entry(two([{}, {}]), 'DEVICES_NOT_COMPARED'), undefined);
 });
 
+test('readings that a logger hands over on arrival were not taken there', () => {
+  const e = noise(12), id = n => 'urn:uuid:5b0f7c1e-6a2d-4c39-9d10-' + String(n).padStart(12, '0'), warm = level => t => level + e() + (t >= 200 && t < 280 ? 4 : 0);
+  const arrival = (n, value, goods) => ({ type: 'ObjectEvent', eventID: id(n), eventTime: iso(400), eventTimeZoneOffset: '+00:00', epcList: goods, action: 'OBSERVE', bizStep: 'receiving', readPoint: { id: HERE },
+    sensorElementList: [{ sensorMetadata: { deviceID: device(n) }, sensorReport: Array.from({ length: 40 }, (_, i) => ({ type: 'Temperature', time: iso(i * 10 + n), value: Number(value(i * 10 + n).toFixed(2)), uom: 'CEL' })) }] });
+  const run = (a, b, goodsA = [PALLET], goodsB = [OTHER_PALLET]) => sensorTraceAnomaly([{ ...documents()[0], epcisBody: { eventList: [arrival(1, a, goodsA), arrival(2, b, goodsB)] } }], CROSS);
+  // Two trucks, one warehouse: neither a freezer beside a cooler nor two witnesses of one warm hour.
+  for (const result of [run(warm(-20), warm(4)), run(warm(4), warm(4))]) {
+    assert.equal(entry(result, 'SINGLE_DEVICE_DRIFT'), undefined);
+    assert.equal(result.crossSensorAudit.corroboratedExcursionCount, 0);
+    assert.equal(entry(result, 'DEVICES_NOT_COMPARED').count, 2);
+  }
+  // Two loggers on one pallet were together, and so are the two of a room that names no goods.
+  assert.equal(run(warm(4), warm(4), [PALLET], [PALLET]).crossSensorAudit.corroboratedExcursionCount, 1);
+  assert.equal(run(warm(4), warm(4), [], []).crossSensorAudit.corroboratedExcursionCount, 1);
+});
+
 test('what was compared only in part, or not at all, is told', () => {
   const e = noise(8), good = () => 4 + e();
   const little = sensorTraceAnomaly(documents(series(1, good), series(2, good, { from: 310 })), CROSS);

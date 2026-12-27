@@ -1983,12 +1983,15 @@ function sensorTraceAnomaly(documents, options = {}) {
   if (crossSensorDrift) {
     // A freezer and a cooler show different things and are both right. So devices are
     // compared while they are with the same goods or at the same place. A lot may be
-    // in several places; it counts where the event names none.
-    const byID = new Map(events.map(ev => [ev.eventID, ev])), companies = new Map();
+    // in several places; it counts where the event names none. A logger that rode
+    // along hands over all its readings on arrival: these were not taken there.
+    const byID = new Map(events.map(ev => [ev.eventID, ev])), companies = new Map(), handedOver = new Set();
+    for (const { points } of orderedSeriesForCross) points.forEach((p, i) => { if (i && points[i - 1].eventID === p.eventID) handedOver.add(p.eventID); });
     const companyOf = ({ eventID }) => {
       if (!companies.has(eventID)) {
         const ev = byID.get(eventID), at = (ev.readPoint || ev.bizLocation)?.id, lots = new Set(CLASS_LISTS.flatMap(f => (ev[f] || []).map(q => q.epcClass)));
-        companies.set(eventID, new Set([eventID, ...(at ? [keyOf(at)] : []), ...eventIdentifiers(ev).filter(id => !at || !lots.has(id)).map(keyOf)]));
+        const goods = eventIdentifiers(ev), there = at && !(goods.length && handedOver.has(eventID));
+        companies.set(eventID, new Set([eventID, ...(there ? [keyOf(at)] : []), ...goods.filter(id => !at || !lots.has(id)).map(keyOf)]));
       }
       return companies.get(eventID);
     };
