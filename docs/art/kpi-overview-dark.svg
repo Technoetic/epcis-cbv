@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="294" viewBox="0 0 640 294" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz kpi dark -->
+<title>EPCIS &amp; CBV</title>
+<desc>EPCIS &amp; CBV. 정적 통제 항목: 24, 6개 분류 T01–T24; 핵심 테이블: 14 / 3, Full 14개 · Lite 3개; PG 17 CI 라이브 검증: 45, Full 37 + Lite 8; CBV 2.0 표준 어휘: 180, 8개 어휘군 · npm 0개</desc>
+<rect x="0.75" y="0.75" width="638.5" height="292.5" rx="12" fill="#0d1117"/>
+<rect x="20" y="16" width="294" height="108" fill="#151b23" rx="10" stroke="#3d444d" stroke-width="1"/>
+<rect x="20" y="30" width="4" height="80" fill="#4493f8" rx="2"/>
+<text x="34" y="45.64" font-size="18" fill="#9198a1">정적 통제 항목</text>
+<text x="34" y="83.36" font-size="32" fill="#f0f6fc" font-weight="600">24</text>
+<text x="34" y="107.64" font-size="18" fill="#9198a1">6개 분류 T01–T24</text>
+<rect x="326" y="16" width="294" height="108" fill="#151b23" rx="10" stroke="#3d444d" stroke-width="1"/>
+<rect x="326" y="30" width="4" height="80" fill="#00a888" rx="2"/>
+<text x="340" y="45.64" font-size="18" fill="#9198a1">핵심 테이블</text>
+<text x="340" y="83.36" font-size="32" fill="#f0f6fc" font-weight="600">14 / 3</text>
+<text x="340" y="107.64" font-size="18" fill="#9198a1">Full 14개 · Lite 3개</text>
+<rect x="20" y="136" width="294" height="108" fill="#151b23" rx="10" stroke="#3d444d" stroke-width="1"/>
+<rect x="20" y="150" width="4" height="80" fill="#0aac23" rx="2"/>
+<text x="34" y="165.64" font-size="18" fill="#9198a1">PG 17 CI 라이브 검증</text>
+<text x="34" y="203.36" font-size="32" fill="#f0f6fc" font-weight="600">45</text>
+<text x="34" y="227.64" font-size="18" fill="#9198a1">Full 37 + Lite 8</text>
+<rect x="326" y="136" width="294" height="108" fill="#151b23" rx="10" stroke="#3d444d" stroke-width="1"/>
+<rect x="326" y="150" width="4" height="80" fill="#e76624" rx="2"/>
+<text x="340" y="165.64" font-size="18" fill="#9198a1">CBV 2.0 표준 어휘</text>
+<text x="340" y="203.36" font-size="32" fill="#f0f6fc" font-weight="600">180</text>
+<text x="340" y="227.64" font-size="18" fill="#9198a1">8개 어휘군 · npm 0개</text>
+<text x="20" y="273.64" font-size="18" fill="#9198a1">v0.16.0 기준 · Node.js 22.16+ · 외부 npm 의존성 0개</text>
+</svg>
