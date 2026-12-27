@@ -22,8 +22,7 @@ const {
 
 const example = name => path.join(__dirname, '..', 'kits', 'full', 'examples', 'epcis', name + '.json');
 const R7 = example('r7'), r7 = readJSON(R7);
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-sd-'));
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-sd-')); after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const put = (name, value) => {
   const file = path.join(dir, name);
   fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
@@ -161,7 +160,7 @@ test('--hide is refused when the value would leave in the clear', async () => {
     assert.match(err, message, selector);
   }
   // Fields with a prefix, of which only one was made hideable.
-  const own = sign(documentOf(event({ 'ext:cost': 12, 'ext:supplier': 'Secret GmbH' }), { ext: 'https://example.org/ext/' }), { discloseFields: ['ext:cost'] });
+  const own = sign(documentOf(event({ 'ext:cost': 12, 'ext:supplier': 'Secret Supplier' }), { ext: 'https://example.org/ext/' }), { discloseFields: ['ext:cost'] });
   for (const selector of ['*ext', 'event[0].*ext']) assert.throws(() => sdDisclose(own, { hide: [selector] }), /ext:supplier is signed in the clear in event\[0\]/);
   assert.equal(presentSdJwt(own, { hide: ['ext:cost'] }).hidden.length, 1);
   // One event was signed with the field in the clear, the other one was not.
@@ -347,7 +346,7 @@ test('a status list has to be looked up, under either name', async () => {
 test('odd claims are answered with an error code, never with a raw error', () => {
   const cases = [
     [{ nbf: 1e15 }, 'INVALID_NBF'], [{ exp: -1e15 }, 'INVALID_EXP'], [{ iat: 1e15 }, 'INVALID_IAT'], [{ exp: '2030' }, 'INVALID_EXP'], [{ exp: null }, 'INVALID_EXP'],
-    [{ jti: 'https://example.org/dte/2' }, 'ID_MISMATCH'], [{ iss: 'did:web:other.example' }, 'ISSUER_MISMATCH'], [{ vct: 1 }, 'INVALID_VCT'], [{ _sd_alg: 'sha-512' }, 'UNSUPPORTED_SD_ALG'],
+    [{ jti: 'https://example.org/dte/2' }, 'ID_MISMATCH'], [{ iss: 'did:web:other.example.org' }, 'ISSUER_MISMATCH'], [{ vct: 1 }, 'INVALID_VCT'], [{ _sd_alg: 'sha-512' }, 'UNSUPPORTED_SD_ALG'],
   ];
   for (const [more, code] of cases) {
     const report = verify(token(payload(event(), more)));
@@ -451,7 +450,7 @@ test('time, owner and exit codes are those of dte verify', () => {
   const both = { sd: sign(r7, period), dte: wrapDte([r7], { ...about, ...period, signKey: keys.privateKey, verificationMethod: KID }) };
   const cases = [
     { at: '2026-05-31T23:59:59Z' }, { at: '2026-06-01T00:00:00Z' }, { at: '2026-12-30T23:59:59Z' }, { at: '2026-12-31T00:00:00Z' }, { at: '2026-12-31T00:00:01Z' }, { at: '2020-01-01T00:00:00Z' },
-    { keyOwner: undefined }, { keyOwner: 'did:web:other.example' }, { verifyKey: others.publicKey }, { expectedVerificationMethod: ISSUER + '#key-2' }, { verifyKey: undefined, keyOwner: undefined },
+    { keyOwner: undefined }, { keyOwner: 'did:web:other.example.org' }, { verifyKey: others.publicKey }, { expectedVerificationMethod: ISSUER + '#key-2' }, { verifyKey: undefined, keyOwner: undefined },
   ];
   for (const more of cases) {
     const options = { verifyKey: keys.publicKey, keyOwner: ISSUER, at: '2026-12-27T00:00:00Z', ...more };
