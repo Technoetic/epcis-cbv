@@ -496,8 +496,10 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
     else if (!effective[i].size) alerts.push({ reason: 'NO_EVENT_IN_USE', detail: 'every event of this side was withdrawn, so only the withdrawals were compared', side });
     alert('MISSING_ORIGINALS', 'these events are here with their errorDeclaration only, so what they said is known from the declaration alone', state.absentOriginals, { side });
     alert('UNRESOLVED_CORRECTIONS', 'an errorDeclaration names these events as replacements, and this side does not have them', state.unresolved, { side });
-    alerts.push(...state.alerts.filter(x => x.reason !== 'NO_EVENTS').map(own));
-    notices.push(...state.notices.map(own));
+    // A name that such a context may define has an alert of its own where it occurs.
+    const address = x => x.reason === 'CONTEXT_NOT_READ';
+    alerts.push(...state.alerts.filter(x => x.reason !== 'NO_EVENTS' && !address(x)).map(own));
+    notices.push(...[...state.alerts.filter(address), ...state.notices].map(own));
   });
   const read = alerts.length;
   alert('UNEXPLAINED_CONFLICTS', `${nUnexplained} event conflict(s) could not be reconciled within stated tolerances`, unexplainedConflicts.map(c => c.eventID));

@@ -128,6 +128,16 @@ test('complete, equal documents raise nothing', () => {
   }
   const both = partner([R7, CORRECTION], [CORRECTION, R7]);
   assert.deepEqual([both.alerts, both.catalogRelationship, both.withdrawnOnBoth.length], [[], 'equal', 1]);
+
+  // An address in @context that no name of the document needs. Every report has to say it, but nothing is missing.
+  const linked = { ...clone(R7), '@context': [...R7['@context'], 'https://example.org/context.jsonld'] };
+  const report = partner(linked, linked);
+  assert.deepEqual([report.alerts, report.notices.map(x => [x.reason, x.side])], [[], [['CONTEXT_NOT_READ', 'left'], ['CONTEXT_NOT_READ', 'right']]]);
+  linked['@context'][2] = { lane: 'https://ns.example.com/lane/' };
+  events(linked)[0]['lane:no'] = 'A1';
+  assert.deepEqual(partner(linked, linked).alerts, []);
+  linked['@context'].pop();
+  assert.deepEqual(partner(linked, linked).alerts.map(x => [x.reason, x.side]), [['UNDECLARED_PREFIX', 'left'], ['UNDECLARED_PREFIX', 'right']]);
 });
 
 test('a withdrawal is compared like everything else', () => {
