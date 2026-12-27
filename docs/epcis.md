@@ -412,3 +412,20 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 `contracts expectedEventCoverage --manifest coverage.json --file capture.json`는 선언한 공장/제품 로트/사건 유형/업무 단계/시간창/예상 건수와 읽은 원본 사건을 대조합니다. 알려지지 않은 분모를 100%로 만들지 않으며, 지적과 미확인 사유를 따로 기록합니다. [기록 완전성 안내](expected-event-coverage.md).
 
 [pinned GS1 SHACL 진단](shacl-diagnostic.md)은 별도 Python 시험 환경에서만 실행합니다. JSON Schema 검사, 원본 SHACL의 로딩 오류, 검사 대상 범위 및 격리된 시간 규칙을 구별합니다. 기본 `validate`나 GS1 인증을 대체하지 않습니다.
+
+<a id="reconcile"></a>
+## 다자·스냅샷 대조, 동시 출현 통계 통제, W3C PROV-JSON (v0.17.0)
+
+모두 옵트인 기능이며 기본 출력과 PostgreSQL 17 스키마는 바꾸지 않습니다.
+
+```sh
+node scripts/epcis.cjs contracts partnerReconcile --left partner-a.json --right partner-b.json --clock-skew-sec 60 --unit-tolerance 0.001 --fail-on-review
+node scripts/epcis.cjs contracts snapshotRevisit --before day1.json --after day2.json --fail-on-review
+node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json --null-control --seed 42 --min-independent-runs 3
+node scripts/epcis.cjs contracts validationReceipt --file kits/full/examples/epcis/r7.json --format prov-json
+```
+
+- **`partnerReconcile` (`--left` / `--right`)**: 두 거래처 문서 집합을 대조해 `matched`, `appeared`, `vanished`, `explainedDifferences`(EPC URN↔Digital Link 표기 동일, `--clock-skew-sec` 이내 시차, Rec 20 단위 환산 일치, `errorDeclaration` 철회)와 `unexplainedConflicts`(`nUnexplained`, `needsConfirmation`)를 분리합니다. 집합 관계(`catalogRelationship`: `equal|subset|superset|disjoint|overlapping`)와 실행한 점검별 결과(`checked[]`)를 함께 남깁니다.
+- **`snapshotRevisit` (`--before` / `--after`)**: 이전 스냅샷과 이후 스냅샷을 비교합니다. `errorDeclaration` 없이 기존 유효 사건이 사라지면 `UNEXPLAINED_VANISHED` 충돌로 표시하고 `needsConfirmation: true`로 올립니다.
+- **`lotCooccurrence --null-control`**: 단일 맥락 쌍은 `pairReadiness: "no_claim"`으로 낮추고, `--min-independent-runs`(기본 3) 이상 반복된 쌍은 결정론적 시드(`--seed`) 치환 귀무 분포(`empiricalPValue`, `permutationNullMean`)와 FAERS형 로그우도비(`llr`, `llrNull95`)를 함께 계산합니다. 통계 필터일 뿐 인과·오염의 증거가 아닙니다.
+- **`--format prov-json`**: `validationReceipt`, `judgmentProfile`, `partnerReconcile`, `snapshotRevisit` 결과를 W3C PROV-JSON(`prefix`, `entity`, `activity`, `agent`, `wasGeneratedBy`, `used`, `wasDerivedFrom`, `wasAssociatedWith`)으로 감싸 내보냅니다. [참고문헌](references.md#evidence-v0170)

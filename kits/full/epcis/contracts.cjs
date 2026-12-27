@@ -12,6 +12,8 @@ const { inspectIdentifier, toDigitalLink } = require('./digitallink.cjs');
 const { canonicalJson } = require('./dte.cjs');
 const { contentKey } = require('./hash.cjs');
 const { focusOnlineDetect, intervalWeightedStatistics } = require('./sensor-focus.cjs');
+const { analyzePeriodicDefrost, pdrsLinearDetect, crossSensorCoherenceAudit } = require('./sensor-periodic.cjs');
+const { evaluateCooccurrenceNullControl } = require('./cooccurrence-stats.cjs');
 
 const COOCCURRENCE_CAVEAT =
   'Co-occurrence is not proof of causation or contamination; zero co-occurrences do not establish safety.';
@@ -318,12 +320,25 @@ function lotCooccurrence(documents, options = {}) {
 
   const warnings = [];
   const contexts = new Map(); // id -> { resources: Map(key->{type,id}), events:Set, suppliersByRole: Map(role->Map(id->Set eventIDs)) }
+  const contextDocuments = new Map(); // ctxId -> Set(docIdx)
+  const eventDocIndices = new Map(); // eventID -> Set(docIdx)
+  if (Array.isArray(documents)) {
+    documents.forEach((doc, docIdx) => {
+      const list = doc?.epcisBody?.eventList || doc?.epcisBody?.queryResults?.resultsBody?.eventList || [];
+      for (const ev of list) {
+        if (!ev?.eventID) continue;
+        if (!eventDocIndices.has(ev.eventID)) eventDocIndices.set(ev.eventID, new Set());
+        eventDocIndices.get(ev.eventID).add(docIdx);
+      }
+    });
+  }
   const unmapped = new Map(); // key -> { resource, eventIDs:Set }
   const resourceContexts = new Map();
 
   function context(id) {
     if (!contexts.has(id)) contexts.set(id, { resources: new Map(), events: new Set(),
       suppliersByRole: new Map() });
+    if (!contextDocuments.has(id)) contextDocuments.set(id, new Set());
     return contexts.get(id);
   }
   function addResource(ctx, ctxId, type, id, field, eventID) {
@@ -345,6 +360,12 @@ function lotCooccurrence(documents, options = {}) {
     const ctxId = cooccurrenceContextId(ev);
     const ctx = context(ctxId);
     ctx.events.add(ev.eventID);
+    const docSet = eventDocIndices.get(ev.eventID);
+    if (docSet && docSet.size) {
+      for (const di of docSet) contextDocuments.get(ctxId).add(di);
+    } else {
+      contextDocuments.get(ctxId).add(0);
+    }
     if (ev.type === 'TransformationEvent') {
       for (const id of ev.inputEPCList || []) addResource(ctx, ctxId, 'material', id, 'inputEPCList', ev.eventID);
       for (const q of ev.inputQuantityList || []) addResource(ctx, ctxId, 'material', q.epcClass, 'inputQuantityList', ev.eventID);
@@ -621,6 +642,29 @@ function lotCooccurrence(documents, options = {}) {
       voteWeight: adjustConfig.voteWeight,
     };
     base.transitiveCaveat = TRANSITIVE_CAVEAT;
+  }
+
+  const nullControlRaw = options.nullControl;
+  const nullControlEnabled = nullControlRaw === true ||
+    (nullControlRaw !== null && typeof nullControlRaw === 'object' && nullControlRaw.enabled !== false);
+  if (!nullControlEnabled) {
+    check(options.seed === undefined && options.permutations === undefined && options.minIndependentRuns === undefined,
+      'nullControl', 'seed, permutations and minIndependentRuns require nullControl: true', 'InvalidInput');
+  }
+  if (nullControlEnabled) {
+    const ncOpts = typeof nullControlRaw === 'object' && nullControlRaw !== null ? nullControlRaw : {};
+    base.nullControl = evaluateCooccurrenceNullControl({
+      pairs: base.pairs,
+      resourceContexts,
+      contextDocuments,
+      totalContexts,
+      documentCount: Array.isArray(documents) ? documents.length : 1,
+    }, {
+      ...(options.seed !== undefined ? { seed: options.seed } : {}),
+      ...(options.permutations !== undefined ? { permutations: options.permutations } : {}),
+      ...(options.minIndependentRuns !== undefined ? { minIndependentRuns: options.minIndependentRuns } : {}),
+      ...ncOpts,
+    });
   }
 
   if (envelopeWanted(options)) {
@@ -921,15 +965,22 @@ function shortComponent(value) {
 
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
-  check(['knn', 'focus-online'].includes(method), 'method', 'expected knn or focus-online', 'InvalidInput');
+  check(['knn', 'focus-online', 'pdrs-linear'].includes(method), 'method',
+    'expected knn, focus-online or pdrs-linear', 'InvalidInput');
   const intervalWeighted = options.intervalWeighted === true;
+  const periodicDefrost = options.periodicDefrost === true;
+  const crossSensorDrift = options.crossSensorDrift === true;
+  const defrostFap = options.defrostFap === undefined ? 0.01 : Number(options.defrostFap);
+  const driftThreshold = options.driftThreshold === undefined ? 1.5 : Number(options.driftThreshold);
   const windowSize = options.windowSize === undefined ? 4 : Number(options.windowSize);
   const step = options.step === undefined ? 1 : Number(options.step);
   const k = options.k === undefined ? 2 : Number(options.k);
   const excludeOverlappingNeighbors = options.excludeOverlappingNeighbors === true;
   const distanceName = options.distance || 'euclidean';
   const normalize = options.normalize || 'zscore';
-  const threshold = options.threshold === undefined ? (method === 'focus-online' ? 15 : 2.5) : Number(options.threshold);
+  const threshold = options.threshold === undefined
+    ? (method === 'focus-online' ? 15 : method === 'pdrs-linear' ? 3.5 : 2.5)
+    : Number(options.threshold);
   const timeGapFactor = options.timeGapFactor === undefined ? 3 : Number(options.timeGapFactor);
   const warmup = options.warmup === undefined ? 6 : Number(options.warmup);
   const minShift = options.minShift === undefined ? 1.5 : Number(options.minShift);
@@ -943,10 +994,25 @@ function sensorTraceAnomaly(documents, options = {}) {
   check(Number.isSafeInteger(k) && k >= 1, 'k', 'expected an integer >= 1', 'InvalidInput');
   check(['euclidean', 'dtw'].includes(distanceName), 'distance', 'expected euclidean or dtw', 'InvalidInput');
   check(['zscore', 'none'].includes(normalize), 'normalize', 'expected zscore or none', 'InvalidInput');
+  if (options.defrostFap !== undefined) {
+    check(periodicDefrost, 'defrostFap', 'defrostFap requires periodicDefrost', 'InvalidInput');
+  }
+  check(Number.isFinite(defrostFap) && defrostFap > 0 && defrostFap < 1,
+    'defrostFap', 'expected a number in (0, 1)', 'InvalidInput');
+  if (options.driftThreshold !== undefined) {
+    check(crossSensorDrift, 'driftThreshold', 'driftThreshold requires crossSensorDrift', 'InvalidInput');
+  }
+  check(Number.isFinite(driftThreshold) && driftThreshold > 0,
+    'driftThreshold', 'expected a positive number', 'InvalidInput');
   if (method === 'focus-online') {
     check(!scoreAxes, 'scoreAxes', 'scoreAxes is only supported with method knn', 'InvalidInput');
     check(Number.isSafeInteger(warmup) && warmup >= 3, 'warmup', 'expected an integer >= 3', 'InvalidInput');
     check(Number.isFinite(minShift) && minShift >= 0, 'minShift', 'expected a non-negative number', 'InvalidInput');
+    check(Number.isFinite(scaleFloor) && scaleFloor > 0, 'scaleFloor', 'expected a positive number', 'InvalidInput');
+  } else if (method === 'pdrs-linear') {
+    check(!scoreAxes, 'scoreAxes', 'scoreAxes is only supported with method knn', 'InvalidInput');
+    check(options.warmup === undefined && options.minShift === undefined,
+      'method', 'warmup and minShift require method focus-online', 'InvalidInput');
     check(Number.isFinite(scaleFloor) && scaleFloor > 0, 'scaleFloor', 'expected a positive number', 'InvalidInput');
   } else {
     check(options.warmup === undefined && options.minShift === undefined && options.scaleFloor === undefined,
@@ -957,10 +1023,15 @@ function sensorTraceAnomaly(documents, options = {}) {
       Number.isFinite(scoreBands.high) && Number.isFinite(scoreBands.medium) &&
       scoreBands.high >= scoreBands.medium, 'scoreBands', 'expected { high, medium } with high >= medium', 'InvalidInput');
   }
-  const minPoints = options.minPoints === undefined ? windowSize + k : Number(options.minPoints);
-  if (method !== 'focus-online') {
+  const minPoints = options.minPoints === undefined
+    ? (method === 'pdrs-linear' ? 6 : windowSize + k)
+    : Number(options.minPoints);
+  if (method === 'knn') {
     check(Number.isSafeInteger(minPoints) && minPoints >= windowSize + k, 'minPoints',
       'expected minPoints >= windowSize + k', 'InvalidInput');
+  } else if (method === 'pdrs-linear') {
+    check(Number.isSafeInteger(minPoints) && minPoints >= 4, 'minPoints',
+      'expected minPoints >= 4 for pdrs-linear', 'InvalidInput');
   }
   check(Number.isFinite(threshold) && threshold > 0, 'threshold', 'expected a positive number', 'InvalidInput');
   check(Number.isFinite(timeGapFactor) && timeGapFactor > 0, 'timeGapFactor', 'expected a positive number', 'InvalidInput');
@@ -1057,6 +1128,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
 
   const seriesOut = [];
+  const orderedSeriesForCross = [];
   const distance = distanceName === 'dtw' ? dtw : euclidean;
   // Keep the stride aligned to the original series, even when a gap falls
   // between two stride positions. Normalize and compare inside a segment.
@@ -1150,10 +1222,38 @@ function sensorTraceAnomaly(documents, options = {}) {
       a.sensorReportIndex - b.sensorReportIndex);
     const gapAllowed = !unitGapKeys.has(series.baseKey);
     const ordered = points.every((p, i) => !i || p.t > points[i - 1].t);
+    if (ordered && gapAllowed) {
+      orderedSeriesForCross.push({
+        type: series.type,
+        component: series.component,
+        uom: series.uom,
+        deviceID: series.deviceID,
+        points,
+      });
+    }
+    let defrostMeta = null;
+    let activePoints = points;
+    if (periodicDefrost && ordered && gapAllowed) {
+      const defrost = analyzePeriodicDefrost(points, { fapThreshold: defrostFap });
+      activePoints = defrost.detected ? defrost.detrendedPoints : points;
+      defrostMeta = {
+        detected: defrost.detected,
+        reason: defrost.reason,
+        periodMinutes: defrost.periodMinutes,
+        glsPower: defrost.glsPower,
+        l1Reduction: defrost.l1Reduction,
+        baluevFap: defrost.baluevFap,
+        windowAliasPower: defrost.windowAliasPower,
+        cyclesImproved: defrost.cyclesImproved ?? 0,
+        templateMode: defrost.templateMode ?? null,
+        templateAmplitude: defrost.templateAmplitude ?? 0,
+        harmonics: defrost.harmonics,
+      };
+    }
     if (method === 'focus-online') {
       let focusResult = { scored: false, baseline: null, intervals: [], causalTimeGaps: [] };
       if (ordered && gapAllowed) {
-        focusResult = focusOnlineDetect(points, { warmup, threshold, minShift, scaleFloor, timeGapFactor });
+        focusResult = focusOnlineDetect(activePoints, { warmup, threshold, minShift, scaleFloor, timeGapFactor });
         for (const gap of focusResult.causalTimeGaps) {
           anomalies.push({
             key,
@@ -1191,6 +1291,58 @@ function sensorTraceAnomaly(documents, options = {}) {
         })),
         status, scored,
         ...(focusResult.baseline ? { baseline: focusResult.baseline } : {}),
+        ...(defrostMeta ? { periodicDefrost: defrostMeta } : {}),
+        ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
+        ...(status === 'insufficient' ? { insufficient: true } : {}),
+        ...(classify ? { class: scored ? 'scored' : 'data_gap' } : {}),
+      };
+      seriesOut.push(output);
+      continue;
+    }
+    if (method === 'pdrs-linear') {
+      let pdrsResult = { scored: false, baseline: null, intervals: [], timeGaps: [], complexity: 'O(N)' };
+      if (ordered && gapAllowed) {
+        pdrsResult = pdrsLinearDetect(activePoints, { threshold, scaleFloor, timeGapFactor, minPoints });
+        for (const gap of pdrsResult.timeGaps) {
+          anomalies.push({
+            key,
+            interval: { start: gap.startT, end: gap.endT },
+            score: gap.ratio,
+            kthDistance: null,
+            nearestEventIDs: [],
+            reason: 'TIME_GAP',
+            evidenceEventIDs: gap.evidenceEventIDs,
+            ...(classify ? { class: 'data_gap' } : {}),
+          });
+        }
+        for (const item of pdrsResult.intervals) {
+          anomalies.push({
+            key,
+            interval: { start: item.startT, end: item.endT },
+            score: item.score,
+            peakZ: item.peakZ,
+            kthDistance: null,
+            nearestEventIDs: [],
+            direction: item.direction,
+            reason: 'PDRS_SEGMENT',
+            evidenceEventIDs: item.evidenceEventIDs,
+            ...(classify ? { class: 'deviation' } : {}),
+          });
+        }
+      }
+      const scored = pdrsResult.scored;
+      const status = !ordered ? 'unordered' : (!scored && (gapAllowed || points.length < minPoints)) ? 'insufficient' : 'ok';
+      const output = {
+        key,
+        eventIDs: [...new Set(points.map(p => p.eventID))].sort(),
+        points: points.map(p => ({
+          t: p.tRaw, value: p.value, eventID: p.eventID,
+          sensorElementIndex: p.sensorElementIndex, sensorReportIndex: p.sensorReportIndex,
+        })),
+        status, scored,
+        complexity: 'O(N)',
+        ...(pdrsResult.baseline ? { baseline: pdrsResult.baseline } : {}),
+        ...(defrostMeta ? { periodicDefrost: defrostMeta } : {}),
         ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
         ...(status === 'insufficient' ? { insufficient: true } : {}),
         ...(classify ? { class: scored ? 'scored' : 'data_gap' } : {}),
@@ -1230,16 +1382,17 @@ function sensorTraceAnomaly(documents, options = {}) {
     let retained = 0, scoredCount = 0;
     for (let i = 1; i < cuts.length; i++) {
       const start = cuts[i - 1], end = cuts[i];
-      const part = split ? points.slice(start, end) : points;
+      const part = split ? activePoints.slice(start, end) : activePoints;
       const offset = start % step === 0 ? 0 : step - start % step;
       const data = { L: part.length, windows: 0, windowInfo: [] };
       if (ordered && gapAllowed) scoreSegment(part, key, offset, data);
       retained += data.windows;
       scoredCount += data.windowInfo.length;
-      const segment = { start: part[0].tRaw, end: part.at(-1).tRaw, points: part.length,
+      const origPart = split ? points.slice(start, end) : points;
+      const segment = { start: origPart[0].tRaw, end: origPart.at(-1).tRaw, points: origPart.length,
         windows: data.windows, scoredWindows: data.windowInfo.length,
         status: data.windowInfo.length ? 'ok' : 'insufficient',
-        ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(part, { timeGapFactor }) } : {}) };
+        ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(origPart, { timeGapFactor }) } : {}) };
       segments.push(segment);
       data.target = segment;
       axesData.push(data);
@@ -1255,6 +1408,7 @@ function sensorTraceAnomaly(documents, options = {}) {
         sensorElementIndex: p.sensorElementIndex, sensorReportIndex: p.sensorReportIndex,
       })),
       status, scored,
+      ...(defrostMeta ? { periodicDefrost: defrostMeta } : {}),
       ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
       ...(status === 'insufficient' ? { insufficient: true } : {}),
       ...(classify ? { class: scored ? 'scored' : 'data_gap' } : {}),
@@ -1414,17 +1568,29 @@ function sensorTraceAnomaly(documents, options = {}) {
     omittedExamples: Math.max(0, withheld.length - 64),
     caveat: 'Device IDs are declared identities, not verified identities. Location is not a substitute. Withheld reports are not scored or evidence of normality.',
   } : null;
+  const crossSensorAudit = crossSensorDrift
+    ? crossSensorCoherenceAudit(orderedSeriesForCross, { timeGapFactor, driftThreshold })
+    : null;
   const focusPrefixMonotonic = method === 'focus-online'
-    ? (seriesOut.length > 0 && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0)
+    ? (!periodicDefrost && seriesOut.length > 0 && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0)
     : undefined;
   const parameters = method === 'focus-online'
     ? { method, warmup, minShift, scaleFloor, threshold, timeGapFactor,
+        ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}),
+        ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold } : {}),
         ...(intervalWeighted ? { intervalWeighted: true } : {}) }
-    : { windowSize, step, k, distance: distanceName, normalize, minPoints, threshold, timeGapFactor,
-        ...(intervalWeighted ? { intervalWeighted: true } : {}),
-        ...(scoreAxes ? { scoreAxes: { enabled: true, L: seriesOut.some(row => row.segments) ? 'contiguous segment length' : 'series.points.length',
-          calibrationSamples: calibrationSampleCount, calibrated: axesCalibrated,
-          scoreBands: scoreBands ?? null } } : {}) };
+    : method === 'pdrs-linear'
+      ? { method, threshold, scaleFloor, timeGapFactor, minPoints,
+          ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}),
+          ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold } : {}),
+          ...(intervalWeighted ? { intervalWeighted: true } : {}) }
+      : { windowSize, step, k, distance: distanceName, normalize, minPoints, threshold, timeGapFactor,
+          ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}),
+          ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold } : {}),
+          ...(intervalWeighted ? { intervalWeighted: true } : {}),
+          ...(scoreAxes ? { scoreAxes: { enabled: true, L: seriesOut.some(row => row.segments) ? 'contiguous segment length' : 'series.points.length',
+            calibrationSamples: calibrationSampleCount, calibrated: axesCalibrated,
+            scoreBands: scoreBands ?? null } } : {}) };
   const base = {
     schema: 'epcis/sensor-trace-anomaly/1.0',
     caveat: SENSOR_CAVEAT,
@@ -1433,7 +1599,9 @@ function sensorTraceAnomaly(documents, options = {}) {
     ...(method === 'focus-online' ? { prefixMonotonic: focusPrefixMonotonic } : {}),
     series: seriesOut,
     anomalies,
-    ...(sourceAudit ? { sourceAudit, reviewRequired: true } : {}),
+    ...(sourceAudit ? { sourceAudit } : {}),
+    ...(crossSensorAudit ? { crossSensorAudit } : {}),
+    ...(sourceAudit || crossSensorAudit?.reviewRequired ? { reviewRequired: true } : {}),
     ...(classification ? { classification } : {}),
     ...(scoreAxesSummary ? { scoreAxes: scoreAxesSummary } : {}),
     disclosure: queryWindowDisclosure({
@@ -1444,12 +1612,15 @@ function sensorTraceAnomaly(documents, options = {}) {
       effective: true,
       limits: method === 'focus-online'
         ? { warmup, minShift, scaleFloor, threshold, timeGapFactor }
-        : { windowSize, step, k, minPoints },
+        : method === 'pdrs-linear'
+          ? { threshold, scaleFloor, timeGapFactor, minPoints }
+          : { windowSize, step, k, minPoints },
       truncated: false,
       appliedBy: 'cli',
       warnings: [
         ...(h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : []),
         ...(sourceAudit ? Object.entries(sourceAudit.reasons).map(([code, count]) => ({ code, count })) : []),
+        ...(crossSensorAudit?.reviewRequired ? [{ code: 'SINGLE_DEVICE_DRIFT', count: crossSensorAudit.singleDeviceDriftCount }] : []),
       ],
     }),
   };
@@ -1458,7 +1629,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     return {
       schema: 'epcis/sensor-trace-anomaly/2.0-source-advisory',
       source: { count: events.length, eventRefs: eventRefs(events) },
-      advisory: { kind: 'statistical-signal', reviewRequired: base.anomalies.length > 0 || base.insufficient || !!sourceAudit, ...rest },
+      advisory: { kind: 'statistical-signal', reviewRequired: base.anomalies.length > 0 || base.insufficient || !!sourceAudit || !!crossSensorAudit?.reviewRequired, ...rest },
       summary: { events: events.length, series: base.series.length,
         anomalies: base.anomalies.length, digest: digestOf(base) },
       disclosure,

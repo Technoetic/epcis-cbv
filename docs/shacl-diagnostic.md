@@ -46,3 +46,23 @@ EPCIS_SHACL_REFERENCES=gs1-reference python test/test_shacl_diagnostic.py
 테스트는 위 대조군과 digest 변경, 외부 context/import 거부를 검증한다. 독립적인 Apache Jena 결과는 이번 진단에서 확인하지 않았다. 실제 생산 문서/현장 인수검사는 별도이며, GS1 artefact의 새로운 판본이 나오면 pin과 알려진 결함을 별도 검토 후 갱신한다.
 
 기존 CI의 `verify-standards.py --download --examples` 단계도 원본 세 파일의 SHA-256을 확인하고 이 대조군을 실행합니다. 공식 전체 SHACL이 실패한 사실을 검증하는 것이지 전체 스키마 통과를 주장하지 않습니다. `--file`은 4 MiB 이하 일반 파일만 읽으며 중복 JSON 키와 비정상 숫자를 거절합니다.
+
+<a id="shacl-ds"></a>
+## 다중 그래프 데이터셋 진단 (`--dataset`, v0.17.0)
+
+`--dataset` 옵션과 반복 `--file`을 주면 [SHACL-DS (`arXiv:2505.09198`)](https://arxiv.org/abs/2505.09198) 패턴에 따라 각 EPCIS 문서를 별도 명명 그래프(`urn:epcis:dataset:graph:0`, `1`, …)로 취급해 그래프 간 참조·모순 규칙을 오프라인으로 점검합니다. 기존 단일 파일(`--local` + 단일 `--file`) 동작과 종료 코드는 변경하지 않습니다.
+
+```sh
+python scripts/verify-shacl.py --dataset --file partner-a.json --file partner-b.json
+python scripts/verify-shacl.py --dataset --local gs1-reference --file partner-a.json --file partner-b.json
+```
+
+| 제약 코드 | 분류 | 뜻 |
+|---|---|---|
+| `CROSS_GRAPH_EVENT_CONFLICT` | 위반 (`exit 1`) | 같은 `eventID`가 서로 다른 명명 그래프에서 다른 본문으로 나타남 |
+| `CROSS_GRAPH_MISSING_ORIGINAL` | 위반 (`exit 1`) | `errorDeclaration`이 가리키는 원 사건이 데이터셋 어느 그래프에도 없음 |
+| `CROSS_GRAPH_DANGLING_CORRECTION` | 위반 (`exit 1`) | `correctiveEventIDs`가 가리키는 대체 사건이 데이터셋 어느 그래프에도 없음 |
+| `CROSS_GRAPH_CONTEXT_DRIFT` | 위반 (`exit 1`) | 같은 확장 접두사(`ext`·`x_*`)가 그래프마다 다른 네임스페이스 URI에 연결됨 |
+| `CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT` | 권고 (`advisories`) | 수령 사건의 EPC에 대응하는 출하 사건이 데이터셋에 없음(위반 아님) |
+
+`--local`을 생략하면 외부 Python 패키지 없이 데이터셋 교차 규칙만 실행하고(`perGraphOfficialShacl: "not_requested"`), `--local`을 함께 주면 그래프별 고정 GS1 진단과 데이터셋 진단을 함께 수행합니다. 통과는 GS1 인증이나 실물 이동 증명이 아닙니다.

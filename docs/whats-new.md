@@ -2,7 +2,16 @@
 
 최신 버전부터 적었습니다. 자세한 내용은 버전 제목의 릴리스 안내에 있습니다. 설치한 플러그인을 올리는 방법은 [설치와 이전](rename.md#update)을 보세요.
 
-**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0**입니다. v0.6.0부터 v0.16.0까지 PostgreSQL 17 스키마는 바뀌지 않았습니다.
+**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0**입니다. v0.6.0부터 v0.17.0까지 PostgreSQL 17 스키마는 바뀌지 않았습니다.
+
+## [v0.17.0](releases/v0.17.0.md)
+
+모두 옵트인 기능이며 기본 출력은 v0.16.0과 같습니다.
+
+- **SD-JWT 선택적 공개**: `dte sd-sign`·`sd-disclose`·`sd-verify`로 발행자 Ed25519 서명을 깨뜨리지 않고 일부 필드만 가려 전달·검증합니다. [사용법](signing.md#sd-jwt)
+- **센서 주기 제상·드리프트·PDRS·VUS**: `sensorTraceAnomaly`에 `--periodic-defrost`, `--method pdrs-linear`, `--cross-sensor-drift`를, 벤치마크에 클린룸 VUS-ROC/VUS-PR 지표를 더했습니다. [벤치마크](sensor-benchmark.md#v0170-sensor)
+- **동시 출현 통계 통제**: `lotCooccurrence --null-control`이 `pairReadiness`, 시드 치환 귀무 분포, FAERS형 LLR을 보고합니다. [사용법](epcis.md#reconcile)
+- **다자·스냅샷 대조, PROV-JSON, SHACL-DS**: `contracts partnerReconcile`·`snapshotRevisit`, `--format prov-json`, `verify-shacl.py --dataset`을 추가했습니다. [대조 안내](epcis.md#reconcile) · [SHACL-DS](shacl-diagnostic.md#shacl-ds)
 
 ## [v0.16.0](releases/v0.16.0.md)
 
