@@ -105,7 +105,7 @@ const option = (options, name, usual, min, max) => {
  * @param {Array}  params.pairs - filtered pair objects from lotCooccurrence
  * @param {Map}    params.contexts - Map(ctxId -> { resources: Map(key -> { type, id }), events: [event], documents: Set(docIndex) })
  * @param {number} params.documentCount
- * @param {number} params.eventCount
+ * @param {number} params.eventCount - in the documents, also those outside of a time window. Without any, NO_EVENTS says so already
  * @param {boolean} params.chosen - only events connected with one thing were read
  * @param {object} options - { seed, permutations, minIndependentRuns }
  */

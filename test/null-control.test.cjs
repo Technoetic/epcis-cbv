@@ -146,9 +146,12 @@ test('null-control: it says when there was nothing to compare', () => {
     assert.ok(got.warnings.some(x => x.code === 'NULL_CONTROL_NOT_POSSIBLE' && /nothing was compared with chance/.test(x.detail)), name);
     for (const p of got.pairs) assert.deepEqual([p.empiricalPValue, p.adjustedPValue, p.llrNull95], [null, null, null], name);
   }
+  // A time window that holds no event leaves nothing to compare either.
+  const outside = look([doc(runs(4))], { window: { ge: '2030-01-01T00:00:00Z' } });
+  assert.deepEqual([outside.alerts?.map(x => x.reason), outside.warnings.map(x => x.code)], [['NULL_CONTROL_NOT_POSSIBLE'], ['NULL_CONTROL_NOT_POSSIBLE']]);
   // No event at all has its own warning.
   const empty = look([doc([])]);
-  assert.deepEqual([empty.alerts, empty.warnings.length > 0], [undefined, true]);
+  assert.deepEqual([empty.alerts, empty.warnings.map(x => x.code)], [undefined, ['NO_EVENTS']]);
   // With a root, only its own runs are read.
   const root = look([doc([...runs(6), ...others(10, 8)])], { root: lot('A') });
   assert.equal(root.summary.disproportionalitySignals, 0);

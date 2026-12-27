@@ -681,7 +681,7 @@ function lotCooccurrence(documents, options = {}) {
       contexts: new Map([...contexts].map(([id, ctx]) => [id, { resources: ctx.resources, events: [...ctx.events].map(x => byID.get(x)),
         documents: new Set([...ctx.events].flatMap(x => rows.get(x)?.seen.original.map(y => y.document) ?? [])) }])),
       documentCount: Array.isArray(documents) ? documents.length : 1,
-      eventCount: events.length,
+      eventCount: rows.size || events.length,
       chosen: scope !== null,
     }, {
       ...(options.seed !== undefined ? { seed: options.seed } : {}),
