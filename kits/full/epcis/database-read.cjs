@@ -170,11 +170,13 @@ async function replacements(db, documents) {
 // The database gives the prefixes of an answer together, and next to each event
 // it keeps what its own document declared. An event that needs a prefix from
 // another document gets a document of its own here, so that the reader says of
-// it what it says of the same files.
+// it what it says of the same files. A term of one's own can have a prefix too.
+const texts = value => (value !== null && typeof value === 'object' ? Object.values(value).flatMap(texts) : [value]);
+const uses = (ev, prefixes) => texts(ev).some(x => typeof x === 'string' && Object.hasOwn(prefixes, x.split(':', 1)[0]) && expand(x, prefixes) !== x);
 async function byAuthor(db, documents) {
   const out = [];
   for (const doc of documents) {
-    const all = prefixesOf(doc), events = eventsOf(doc), using = Object.keys(all).length ? events.filter(ev => inFull(ev, all) !== ev) : [];
+    const all = prefixesOf(doc), events = eventsOf(doc), using = Object.keys(all).length ? events.filter(ev => uses(ev, all)) : [];
     const own = new Map(), ids = [...new Set(using.map(ev => ev.eventID))];
     for (let i = 0, size = 5000; i < ids.length; i += size) {
       const part = await smaller(size, n => db.declared(ids.slice(i, i + n)));
@@ -184,7 +186,7 @@ async function byAuthor(db, documents) {
     const apart = new Map(), taken = new Set();
     for (const ev of using) {
       const mine = own.get(ev.eventID), part = has => Object.fromEntries(Object.entries(all).filter(([k]) => Object.hasOwn(mine, k) === has));
-      if (!mine || inFull(ev, part(false)) === ev) continue;
+      if (!mine || !uses(ev, part(false))) continue;
       const alone = queryDocument(contextOf(part(true)), [ev]), key = Object.keys(part(true)).join(' ');
       // Events of older versions can have a field with such a prefix. Without
       // the prefix they could not be read at all.

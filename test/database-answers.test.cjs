@@ -202,6 +202,21 @@ test('an identifier whose prefix only another stored document declares is an ale
   }
 });
 
+test('a term whose prefix only another stored document declares is an alert, as from files', async t => {
+  n = 0;
+  const ACME = { acme: 'https://acme.example/terms/' }, unread = 'UNDECLARED_PREFIX';
+  for (const more of [{ disposition: 'acme:held' }, { bizStep: 'acme:loading' }, { bizTransactionList: [{ type: 'acme:order', bizTransaction: 'https://example.com/order/1' }] }]) {
+    const first = make([unit('A')], [other(1)], more), second = scan('shipping', [other(1)], more);
+    for (const [ext, wrong] of [[undefined, true], [ACME, false]]) for (const command of [['trace', '--root', unit('A')], ['query', '--disclosure']]) {
+      const [files, ...all] = await apart(t, [[first, ACME], [second, ext]], ...command), name = JSON.stringify([more, wrong, command]);
+      // A trace passes on what can change the answer: here the state of the goods.
+      assert.equal(files.said.join().includes(unread), wrong && (command[0] === 'query' || 'disposition' in more), name);
+      for (const x of all) assert.deepEqual(x.said, files.said, name);
+      if (command[0] === 'trace') for (const x of all) assert.deepEqual([x.answer.shipped, x.answer.alerts.map(a => a.reason)], [files.answer.shipped, files.answer.alerts.map(a => a.reason)], name);
+    }
+  }
+});
+
 test('query says it too, and gives each event as it is stored', async t => {
   n = 0;
   const made = make(['ext:steel'], ['ext:pump']), out = scan('shipping', ['ext:pump']);
