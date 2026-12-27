@@ -1628,7 +1628,7 @@ function sensorTraceAnomaly(documents, options = {}) {
         }
         if (focusResult.baseline?.source === 'from-first-samples') {
           tell(notices, 'BASELINE_FROM_FIRST_SAMPLES', 'the first ' + warmup + ' samples were taken as normal; ' +
-            'a product that was wrong from the start cannot be seen this way. State limits, a target or a reference run', key);
+            'a product that was wrong from the start cannot be seen this way, and one that gets warm slowly may not be. State limits, a target or a reference run', key);
         }
         // Judged before the first block was complete: more samples may show that such a pause is usual.
         if (points.length < Math.max(warmup, 4) && focusResult.causalTimeGaps.length) pauseMayPass = true;
@@ -1973,7 +1973,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     } else if (method !== 'focus-online' && !limitCheck) {
       tell(notices, 'COMPARED_WITH_ITSELF', method === 'pdrs-linear'
         ? 'a series is compared with its own median. A level that was wrong for half of the samples or more, or that changed slowly, is not seen, and then the good samples may stand out. State limits to check that'
-        : 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
+        : 'a series is compared with itself; a level that was wrong throughout is not seen, and a slow change may not be. State limits to check that', s.key);
     }
     if (s.points.length === 2 || s.points.length === 3) {
       tell(notices, 'TIME_GAPS_NOT_JUDGED', 'with fewer than four samples nobody can tell which pause between them is unusual', s.key);

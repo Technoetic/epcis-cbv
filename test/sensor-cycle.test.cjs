@@ -279,6 +279,16 @@ test('pdrs-linear says what it cannot see and refuses the options of others', ()
   }
 });
 
+test('a slow rise that no method finds does not pass without a word', () => {
+  const e = noise(1, 0.1), docs = documents(series(1, i => 4 + e() + i * 16 / 35));
+  for (const [options, reason] of [[{}, 'COMPARED_WITH_ITSELF'], [PDRS, 'COMPARED_WITH_ITSELF'], [FOCUS, 'BASELINE_FROM_FIRST_SAMPLES']]) {
+    const result = sensorTraceAnomaly(docs, options);
+    assert.equal(changes(result).length, 0);
+    assert.match(entry(result, reason).detail, /slow/);
+  }
+  assert.equal(sensorTraceAnomaly(docs, { limits: { max: 8 } }).limitCheck.verdict, 'exceeded');
+});
+
 test('the command line passes the options on and keeps its exit codes', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sensor-cycle-')), file = path.join(dir, 'defrost.json');
   try {
