@@ -246,6 +246,42 @@ test('documented commands are read with the exit code that the text states', () 
   }
 });
 
+test('every command of a document is either read or named with a reason', () => {
+  const { extract, plan, split, paths, inOrder, checkLinks } = require('../scripts/verify-docs.cjs');
+  const lines = (...text) => extract(text.join('\n')).map(c => [c.line, plan(c).args ? 'runs' : plan(c).skip]);
+  // Blocks that are written in another way.
+  for (const [open, close] of [['``` sh', '```'], ['~~~sh', '~~~'], ['````sh', '````'], ['```SH', '```'], ['  ```sh title="x"', '  ```']]) assert.deepEqual(lines(open, 'node a.cjs', close, 'node b.cjs'), [[2, 'runs']], open);
+  assert.deepEqual(lines('> ```sh', '> node a.cjs > b.txt', '> ```'), [[2, 'runs']]);
+  assert.deepEqual(lines('````md', '```sh', 'an example', '```', '````', '```sh', 'node a.cjs', '```'), [[7, 'runs']]);
+  assert.deepEqual(lines('```sh', 'node a.cjs \\', '```', '```sh', 'node b.cjs', '```'), [[2, 'runs'], [5, 'runs']]);
+  // Blocks for another shell or for none.
+  for (const [language, line, kind] of [['powershell', 'node scripts/a.cjs | Out-File b', 'powershell'], ['', 'node scripts/a.cjs', 'text'], ['bat', 'C:\\x> npm run epcis', 'bat'], ['ps1', 'PS> node scripts\\a.cjs', 'ps1']]) {
+    assert.deepEqual(lines('```' + language, line, '```'), [[2, `a block of the kind "${kind}"`]], line);
+  }
+  assert.deepEqual(lines('```text', 'Run node scripts/a.cjs again', 'node: not found', '```'), []);
+  // The words are those that sh makes of the line.
+  assert.deepEqual(split(String.raw`node a "{\"b\": 1}" 'c\d' e\ f >out.txt g`), { words: ['node', 'a', '{"b": 1}', 'c\\d', 'e f', 'g'], out: 'out.txt', comment: '' });
+  for (const [command, reason] of [['node a.cjs < b.txt', /shell/], ['node a.cjs 2> b.txt', /shell/], ['node a.cjs >> b.txt', /shell/], ['node a.cjs &', /shell/], ['node a.cjs <이름>', /template/],
+    ['node a.cjs > /tmp/b.txt', /outside/], ['node a.cjs --out ../../b.txt', /outside/], ['node a.cjs --out=C:/b.txt', /outside/]]) assert.match(plan({ command }).skip || '', reason, command);
+  assert.ok(plan({ command: 'node a.cjs "1 < 2 & 3" --out ../b.txt' }).args);
+  // A folder without a dot in its name is one that the command before may have made.
+  assert.ok(inOrder(...['scaffold --project app', 'check --project app'].map(command => paths(plan({ command: 'node scripts/epcis.cjs ' + command })))));
+  const links = ['[a](no.md "title")', "[b]( no.md 'title' )", '[c][d]', '[d]: no.md', '~~~', '[e](no.md)', '~~~', '[f](README.md "title")'].join('\n');
+  assert.deepEqual(checkLinks(['README.md'], () => links).broken.map(b => b.line), [1, 2, 4]);
+});
+
+test('a command that does not end is stopped, also when a process it started goes on', async () => {
+  const { run } = require('../scripts/verify-docs.cjs');
+  // The second process keeps the output open for 25 s. The first one ends at once, or waits for it.
+  const child = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { stdio: 'inherit' })";
+  await Promise.all([child + '.unref()', child].map(async code => {
+    const start = performance.now();
+    const { status } = await run(ROOT, { args: ['-e', code], out: null, env: {} }, 3000);
+    assert.equal(status, 'no end after 3 s');
+    assert.ok(performance.now() - start < 20000, 'did not wait for the second process');
+  }));
+});
+
 test('the documented commands run in a copy, and a wrong exit code is reported', async () => {
   const { checkCommands, main } = require('../scripts/verify-docs.cjs');
   const text = () => ['```sh', 'node -p 7 > made.cjs', 'node made.cjs', 'node made.cjs  # exit code 2', 'git fetch', '```'].join('\n');
@@ -310,19 +346,23 @@ test('the documentation check tells right from wrong, on a small repository of i
 
   // Everything that must be noticed, in the order of the documents. Only another document writes same.cjs.
   write('README.md', '[a](docs/b.md)', ...sh('node scripts/make.cjs 0 > same.cjs   # exit code 2'));
-  write('CONTRIBUTING.md', ...sh('node missing.cjs'));
+  write('CONTRIBUTING.md', ...sh('node missing.cjs'), ...sh('node scripts/make.cjs 0 > no/such/folder.txt'));
   write('docs/a.md', '<!-- verify-docs: skip -->', ...sh('node same.cjs'));
+  // Documents in places that the list does not name.
+  for (const rel of ['docs/more/later.md', 'kits/small/README.md', 'docs/releases/v0.md']) write(rel, ...sh('node missing.cjs'));
   const { status, lines } = check();
   assert.equal(status, 2);
   assert.deepEqual(lines.filter(line => /^(?:WRONG|BROKEN|Commands:|Links:)/.test(line)), [
     'WRONG    README.md:3  stated 2, got 0: node scripts/make.cjs 0 > same.cjs   # exit code 2',
     'WRONG    CONTRIBUTING.md:2  stated 0, got 1: node missing.cjs',
+    'WRONG    CONTRIBUTING.md:5  stated 0, got no file no/such/folder.txt (ENOENT): node scripts/make.cjs 0 > no/such/folder.txt',
     'WRONG    docs/a.md:1  stated 0, got a mark that is not "skip" with a reason: <!-- verify-docs: skip -->',
-    'WRONG    docs/a.md:3  stated 0, got 1: node same.cjs', 'BROKEN   README.md:1  docs/b.md: no such file',
-    'Commands: 4 ran, 4 wrong, 0 not run', 'Links: 1 relative ones checked, 1 broken. 0 to other sites are not checked.']);
+    'WRONG    docs/a.md:3  stated 0, got 1: node same.cjs', 'WRONG    docs/more/later.md:2  stated 0, got 1: node missing.cjs',
+    'WRONG    kits/small/README.md:2  stated 0, got 1: node missing.cjs', 'BROKEN   README.md:1  docs/b.md: no such file',
+    'Commands: 7 ran, 7 wrong, 0 not run', 'Links: 1 relative ones checked, 1 broken. 0 to other sites are not checked.']);
 
   // Nothing ran, so nothing is confirmed.
-  for (const rel of ['README.md', 'CONTRIBUTING.md', 'docs/a.md']) write(rel, '# Nothing');
+  for (const rel of ['README.md', 'CONTRIBUTING.md', 'docs/a.md', 'docs/more/later.md', 'kits/small/README.md']) write(rel, '# Nothing');
   assert.equal(check().status, 3);
 });
 

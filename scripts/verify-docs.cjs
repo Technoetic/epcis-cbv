@@ -5,7 +5,8 @@
 // The commands run in temporary copies of the repository, never in the checkout, and several at the same time.
 // A command waits for the earlier ones of its document that name the same file, because it may need what they wrote.
 // A document whose commands name files of their own gets its own copy, so two documents can use the same file name.
-// Every command that is not run is listed with the reason.
+// Every command that is not run is listed with the reason, one in a block for another shell too. In running text only
+// `node scripts/...` and `npm ...` count as commands. The notes of older releases are checked for their links only.
 //
 // The expected exit code is 0. Another one is stated in a comment at the end of the command or on the line above it:
 //   node scripts/epcis.cjs hash --file other.json   # 종료 코드 2          (or: exit code 2)
@@ -23,64 +24,91 @@ const AT_ONCE = 4; // a GitHub runner has 4 CPUs
 const SHELLS = new Set(['sh', 'bash', 'shell', 'console']);
 const PLACES = { '<plugin-root>': '.', '<target-root>': '../target' };
 const NOT_RUN = [
-  [/<[A-Za-z][^>]*>|\.\.\.|…|\s\[--|\w\|\w/, 'a template with parts to fill in'],
+  [/<\p{L}[^>]*>|\.\.\.|…|\s\[--|\w\|\w/u, 'a template with parts to fill in'],
   [/\s--(?:db|disposable|pg-bin|integration-python)\b|\bepcis\.cjs serve\b/, 'needs PostgreSQL'],
   [/\bscripts\/install(?:-host)?\.cjs\b/, 'installs into a host application'],
   [/\bverify-planted\.cjs\b|\bbenchmark-sensor\.cjs\b|\bnode --test\b|\btest\/\S+\.test\.cjs\b|\bverify-docs\.cjs\b/, 'a longer check with its own step'],
-  [/\$\w|\$\(|&&|;|<<|\s\|\s/, 'needs a shell'],
+  [/\$\w|\$\(|&|;|<|>>|\d>|\s\|\s/, 'needs a shell'],
 ];
 const pkg = require('../package.json');
 
-const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
-const markdown = dir => fs.readdirSync(path.join(ROOT, dir)).filter(name => name.endsWith('.md')).map(name => path.posix.join(dir, name));
-const skills = () => fs.readdirSync(path.join(ROOT, 'skills')).map(name => 'skills/' + name + '/SKILL.md');
-const commandDocs = () => ['README.md', 'CONTRIBUTING.md', ...markdown('docs'), ...skills()];
-const linkDocs = () => [...markdown('.'), ...markdown('docs'), ...markdown('docs/releases'), ...skills()];
+const load = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+// Every document in the repository, so that one that is added later is not left out.
+const markdown = (dir, deep) => !fs.existsSync(path.join(ROOT, dir)) ? [] : fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })
+  .flatMap(entry => entry.isDirectory() ? deep && entry.name !== 'node_modules' ? markdown(path.posix.join(dir, entry.name), deep) : [] : entry.name.endsWith('.md') ? [path.posix.join(dir, entry.name)] : []);
+const linkDocs = () => ['README.md', ...markdown('.').filter(doc => doc !== 'README.md'), ...['docs', 'skills', 'kits', 'test'].flatMap(dir => markdown(dir, true))];
+const commandDocs = () => linkDocs().filter(doc => !doc.startsWith('docs/releases/'));
 
-// Words of one command line. Returns the words, the file that > writes to and the comment.
+// Words of one command line, as sh reads them. Returns the words, the file that > writes to and the comment.
 function split(line) {
   const words = [];
-  let word = '', open = false, quote = '', comment = '';
+  let word = '', open = false, quote = '', comment = '', at = -1;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (quote) { if (c === quote) quote = ''; else word += c; }
+    if (c === '\\' && quote !== "'" && (quote ? /["\\$`]/ : /[^]/).test(line[i + 1] || '')) word += line[++i];
+    else if (quote) { if (c === quote) quote = ''; else word += c; }
     else if (c === '"' || c === "'") { quote = c; open = true; }
     else if (c === '#' && !word && !open) { comment = line.slice(i); break; }
     else if (/\s/.test(c)) { if (word || open) words.push(word); word = ''; open = false; }
+    else if (c === '>') { if (word || open) words.push(word); at = words.length; word = ''; open = false; }
     else word += c;
   }
   if (word || open) words.push(word);
-  const at = words.indexOf('>');
-  return { words: at < 0 ? words : words.slice(0, at), out: at < 0 ? null : words[at + 1], comment };
+  const out = at < 0 ? null : words.splice(at, 1)[0];
+  return { words, out, comment };
 }
 const statedExit = text => { const m = /(?:종료 코드|exit code)\s*`?(\d)/i.exec(text || ''); return m && Number(m[1]); };
+
+// The lines of a document with their numbers. The line that opens a block comes with its language, the one that
+// closes it with null. A block may be marked with ~~~ or more than three signs, and stand in a quotation.
+function* read(text) {
+  let open = null;
+  for (const [index, whole] of text.split('\n').entries()) {
+    const line = whole.replace(/^\s*(?:>\s?)+/, '');
+    const [, sign, language] = /^\s*(`{3,}|~{3,})\s*([^\s`{]*)[^`]*$/.exec(line) || [];
+    if (sign && !open) { open = sign; yield [index + 1, line, language.toLowerCase() || 'text']; }
+    else if (sign && !language && sign[0] === open[0] && sign.length >= open.length) { open = null; yield [index + 1, line, null]; }
+    else yield [index + 1, open ? line : whole];
+  }
+}
 
 function extract(text) {
   const found = [];
   let block = null, pending = null, note = '', skip = '';
-  text.split('\n').forEach((line, index) => {
-    const fence = /^\s*```(\w*)/.exec(line);
-    if (fence) { block = block === null ? fence[1] || 'text' : null; note = ''; if (block === null) skip = ''; return; }
+  const push = command => found.push({ ...command, exit: statedExit(split(command.command).comment) ?? statedExit(note) ?? 0, ...(skip && { skip }) });
+  for (const [index, line, language] of read(text)) {
+    if (language !== undefined) {
+      if (pending) push(pending); // the block ends with a backslash
+      pending = null;
+      block = language;
+      note = '';
+      if (block === null) skip = '';
+      continue;
+    }
     if (block === null) {
       // Between backticks a mark is only talked about.
       const [mark, reason] = /<!--\s*verify-docs\b(?::\s*skip\s+(?!-->)(.*?\S)\s*-->)?/.exec(line.replace(/`[^`]*`/g, '')) || [];
       if (line.trim()) skip = reason || '';
-      if (mark && !reason) found.push({ line: index + 1, command: line.trim(), exit: 0, broken: 'a mark that is not "skip" with a reason' });
+      if (mark && !reason) found.push({ line: index, command: line.trim(), exit: 0, broken: 'a mark that is not "skip" with a reason' });
       const inline = [...line.matchAll(/`((?:node scripts\/|npm (?:run|test))[^`]*)`/g)];
       for (const [, command] of inline) {
-        found.push({ line: index + 1, command, exit: (inline.length === 1 && statedExit(line)) || 0 });
+        found.push({ line: index, command, exit: (inline.length === 1 && statedExit(line)) || 0 });
       }
-      return;
+      continue;
     }
-    if (!SHELLS.has(block)) return;
+    if (!SHELLS.has(block)) {
+      const [, command] = /^\s*(?:(?:PS)?[^\s>]*>\s*|\$\s+)?((?:node scripts[\\/]|npm (?:run|test)\b|npx |epcis ).*)/.exec(line) || [];
+      if (command) found.push({ line: index, command: command.trim(), exit: 0, skip: skip || `a block of the kind "${block}"` });
+      continue;
+    }
     const part = line.trim().replace(/^\$ /, '');
-    if (!pending && (!part || part.startsWith('#'))) { note = part; return; }
-    if (pending) pending.command += ' ' + part; else pending = { line: index + 1, command: part };
-    if (part.endsWith('\\')) { pending.command = pending.command.slice(0, -1).trim(); return; }
-    found.push({ ...pending, exit: statedExit(split(pending.command).comment) ?? statedExit(note) ?? 0, ...(skip && { skip }) });
+    if (!pending && (!part || part.startsWith('#'))) { note = part; continue; }
+    if (pending) pending.command += ' ' + part; else pending = { line: index, command: part };
+    if (part.endsWith('\\')) { pending.command = pending.command.slice(0, -1).trim(); continue; }
+    push(pending);
     pending = null;
     note = '';
-  });
+  }
   return found;
 }
 
@@ -108,26 +136,30 @@ function plan({ command, skip, broken }) {
   const bare = text.replace(/'[^']*'|"([^"]*)"/g, (all, inside = '') => inside.replace(/[^$\w(]/g, ' '));
   for (const [pattern, reason] of NOT_RUN) if (pattern.test(reason === 'needs a shell' ? bare : text)) return { skip: reason };
   if (words[0] !== 'node') return { skip: 'not a command of this repository' };
-  return { args: words.slice(1), out, env };
+  const args = words.slice(1);
+  // Each copy stands in a folder of its own, and ../ still belongs to it.
+  if (written({ args, out }).some(file => path.posix.isAbsolute(file) || path.win32.isAbsolute(file) || /^(?:~|\.\.\/\.\.(?:\/|$))/.test(path.posix.normalize(file)))) return { skip: 'writes outside of the copy' };
+  return { args, out, env };
 }
 
 // The paths among the words of a command. `own` are the ones that the repository does not have, and every file that the
 // command is told to write. Code after node -e or -p can use any file, so nothing is known about it (null).
+const written = ({ args, out }) => [out, ...args.filter((word, i) => args[i - 1] === '--out' || word.startsWith('--out=')).map(word => word.replace(/^--out=/, ''))].filter(Boolean);
 function paths({ args, out }) {
   if (/^-(?:e|p|pe|-eval|-print)$/.test(args[0])) return null;
   const words = args.map(word => word.replace(/^--[\w-]+=/, ''));
-  const written = [out, ...words.filter((word, i) => args[i - 1] === '--out' || args[i].startsWith('--out='))].filter(Boolean);
-  const named = words.filter(word => /[./\\]/.test(word) && !/^--|:\/\/|^(?:urn|did):|^[\d.]+$/.test(word));
+  const named = words.filter((word, i) => (/[./\\]/.test(word) || /^--(?:project|(?:[\w-]+-)?file)$/.test(args[i - 1])) && !/^--|:\/\/|^(?:urn|did):|^[\d.]+$/.test(word));
   const full = word => path.resolve(ROOT, word);
   const known = word => within(full(word), ROOT) && fs.existsSync(full(word));
-  return { all: [...words, ...written].map(full), own: [...named.filter(word => !known(word)), ...written].map(full) };
+  const made = written({ args, out });
+  return { all: [...words, ...made].map(full), own: [...named.filter(word => !known(word)), ...made].map(full) };
 }
 const within = (file, dir) => file === dir || file.startsWith(dir + path.sep);
 const meet = (some, others) => some.some(a => others.some(b => within(a, b) || within(b, a)));
 // Whether two commands keep the order in which the document shows them.
 const inOrder = (a, b) => !a || !b || meet(a.own, b.all) || meet(a.all, b.own);
 
-function run(cwd, { args, out, env }) {
+function run(cwd, { args, out, env }, limit = TIMEOUT) {
   // Tokens and database settings of the caller do not belong in a documented example.
   const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PG|TOKEN|SECRET|PASSWORD/i.test(key)));
   return new Promise((resolve, reject) => {
@@ -135,17 +167,23 @@ function run(cwd, { args, out, env }) {
     const text = { stdout: [], stderr: [] };
     let late = false;
     for (const stream of ['stdout', 'stderr']) child[stream].on('data', data => text[stream].push(data));
-    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, TIMEOUT);
+    const timer = setTimeout(() => {
+      late = true;
+      child.kill('SIGKILL');
+      // A process that the command started may live on and hold them open.
+      for (const stream of ['stdout', 'stderr']) child[stream].destroy();
+    }, limit);
     child.on('error', reject);
     child.on('close', status => {
       clearTimeout(timer);
-      if (out) fs.writeFileSync(path.join(cwd, out), Buffer.concat(text.stdout));
-      resolve({ status: late ? 'no end after ' + TIMEOUT / 1000 + ' s' : status, stderr: Buffer.concat(text.stderr).toString('utf8') });
+      let end = late ? 'no end after ' + limit / 1000 + ' s' : status;
+      try { if (out) fs.writeFileSync(path.join(cwd, out), Buffer.concat(text.stdout)); } catch (error) { end = 'no file ' + out + ' (' + error.code + ')'; }
+      resolve({ status: end, stderr: Buffer.concat(text.stderr).toString('utf8') });
     });
   });
 }
 
-async function checkCommands(docs = commandDocs(), { workers = AT_ONCE, text = read } = {}) {
+async function checkCommands(docs = commandDocs(), { workers = AT_ONCE, text = load } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-docs-'));
   let free = workers;
   const queue = [];
@@ -198,9 +236,9 @@ const slug = heading => heading.replace(/<[^>]+>/g, '').replace(/\[([^\]]*)\]\([
   .replace(/[^\p{L}\p{N}\p{M}\p{Pc}\- ]/gu, '').replace(/ /g, '-');
 function* prose(text) {
   let fenced = false;
-  for (const [index, line] of text.split('\n').entries()) {
-    if (/^\s*```/.test(line)) fenced = !fenced;
-    else if (!fenced) yield [index + 1, line];
+  for (const [index, line, language] of read(text)) {
+    if (language !== undefined) fenced = language !== null;
+    else if (!fenced) yield [index, line];
   }
 }
 function anchors(text) {
@@ -216,12 +254,12 @@ function anchors(text) {
   return found;
 }
 
-function checkLinks(docs = linkDocs(), text = read) {
+function checkLinks(docs = linkDocs(), text = load) {
   const broken = [];
   let checked = 0, external = 0;
   for (const doc of docs) {
     for (const [line, content] of prose(text(doc))) {
-      const links = [...content.replace(/`[^`]*`/g, '').matchAll(/\]\(<?([^)\s>]+)>?\)|(?:href|src|srcset)="([^"\s]+)"/g)].map(m => m[1] || m[2]);
+      const links = [...content.replace(/`[^`]*`/g, '').matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)|(?:href|src|srcset)="([^"\s]+)"|^ {0,3}\[[^\]^][^\]]*\]:\s*<?([^\s>]+)/g)].map(m => m[1] || m[2] || m[3]);
       for (const link of links) {
         if (/^(?:https?:|mailto:)/.test(link)) { external++; continue; }
         checked++;
@@ -264,4 +302,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => { console.error(error.message); process.exitCode = 1; });
 }
 
-module.exports = { extract, plan, split, paths, inOrder, checkCommands, checkLinks, anchors, main };
+module.exports = { extract, plan, split, paths, inOrder, run, checkCommands, checkLinks, anchors, main };
