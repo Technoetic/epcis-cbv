@@ -4,6 +4,8 @@
 // seen again. The expected answers were written down before the code: a word is
 // a word of the everyday language of a warehouse, and the events follow the
 // definitions of the business steps in CBV 2.0 section 7.1.
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { history } = require('../kits/full/epcis/history.cjs');
@@ -230,4 +232,17 @@ test('an amount of a lot that ended and is at hand again, and goods that were so
   const sold = hour => see(hour, 'retail_selling', [unit(1)], { action: 'DELETE' }), back = see(4, 'receiving', [unit(1)], { disposition: 'returned' }), units = make(2, [unit(1), unit(2)]);
   assert.deepEqual(reasons(run([units, sold(3), back, sold(6)])), []);
   assert.deepEqual(reasons(run([units, see(3, 'destroying', [unit(1)], { action: 'DELETE' }), back])), ['GONE_BEFORE_SCAN']);
+});
+
+test('a truck that is scanned again and again needs memory for its scans, not for each pallet of each scan', async () => {
+  const many = (n, of) => Array.from({ length: n }, (_, i) => of(i)), units = many(300, i => unit(i + 1));
+  const events = [make(1, units), pack(2, 'ADD', TRUCK, [...units, ...many(300, i => own('pallet/' + i))]), ...many(300, () => see(3, 'staging_outbound', [TRUCK]))];
+  const code = "const { workerData: { kit, document, root }, parentPort } = require('node:worker_threads');" +
+    "const { history } = require(kit + 'history.cjs'), { trace } = require(kit + 'trace.cjs'); parentPort.postMessage(trace(history([document]), root).notLeft.things);";
+  const things = await new Promise((resolve, reject) => {
+    const worker = new Worker(code, { eval: true, resourceLimits: { maxOldGenerationSizeMb: 200 }, workerData: { kit: path.join(__dirname, '../kits/full/epcis/'), document: doc(events), root: RAW } });
+    worker.on('message', resolve);
+    worker.on('error', reject); // 300 times 300 times 300 names were more than a gigabyte
+  });
+  assert.equal(things, 300);
 });

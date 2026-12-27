@@ -695,7 +695,8 @@ function trace(h, root, at, options = {}) {
     if (OTHER_WAYS_OUT.has(kind)) for (const id of view.past) earlier(eventID, id);
     if (!leaving && !arriving && ['ObjectEvent', 'TransactionEvent'].includes(type) && action !== 'ADD' &&
       (kind === null || !standard || BEFORE_LEAVING.has(kind) || OTHER_WAYS_OUT.has(kind) || sign(ev, kind))) {
-      for (const id of [...items, ...view.nested]) push(passing, id, { eventID, time, bizStep: kind, view, shown: new Set(idsOf(view)) });
+      const shown = new Set(idsOf(view)); // one for all: a truck can hold very many pallets
+      for (const id of [...items, ...view.nested]) push(passing, id, { eventID, time, bizStep: kind, view, shown });
     }
     // Taken out at the very moment at which the container may have left.
     if (!arriving && taken.has(time) && (leaving || (['ObjectEvent', 'TransactionEvent'].includes(type) &&
@@ -849,6 +850,12 @@ function trace(h, root, at, options = {}) {
   for (const [id, list] of births) if (!makes.has(id)) made.set(id, list);
   // An amount of a lot: more of it is at hand than was left when some had ended.
   // Taken off its number and then destroyed is one end, so the steps are not added up.
+  const seenAmounts = new Map(); // where such lots are counted, packed or used
+  for (const { ev, time, kind } of endedLots.size ? events : []) {
+    const process = ev.type === 'TransformationEvent';
+    if (ev.type === 'TransactionEvent' || ev.action === 'DELETE' || destroys(ev) || kind === 'void_shipping' || (!process && (LEAVES.has(kind) || ARRIVES.has(kind)))) continue;
+    for (const x of process ? things(ev, 'input') : named(ev).amounts) if (endedLots.has(x.key)) push(seenAmounts, x.key, { eventID: ev.eventID, time, x });
+  }
   for (const [id, list] of endedLots) {
     const source = made.get(id) || (flow.get(id) || []).filter(q => !q.scan.leaving);
     if (!affected(id) || lotSerials.get(id)?.size || [...source, ...list].some(x => x.quantity === null)) continue;
@@ -860,11 +867,7 @@ function trace(h, root, at, options = {}) {
       if (quantity === null ? rest <= 0 : quantity > rest) alerts.push({ eventID, id, reason: 'GONE_BEFORE_SCAN', ended: past.at(-1).eventID, ...more });
     };
     for (const q of flow.get(id) || []) compare(q.scan.eventID, q.scan.time, q, q.load ? { container: q.load.container } : {});
-    for (const { ev, time, kind } of events) {
-      const process = ev.type === 'TransformationEvent';
-      if (ev.type === 'TransactionEvent' || ev.action === 'DELETE' || destroys(ev) || kind === 'void_shipping' || (!process && (LEAVES.has(kind) || ARRIVES.has(kind)))) continue;
-      for (const x of process ? things(ev, 'input') : named(ev).amounts) if (x.key === id) compare(ev.eventID, time, x);
-    }
+    for (const { eventID, time, x } of seenAmounts.get(id) || []) compare(eventID, time, x);
   }
 
   // ---- Goods that got away without a shipment, and goods that came back. ----
