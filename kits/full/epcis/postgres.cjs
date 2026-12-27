@@ -150,10 +150,13 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
     return Object.keys(more).length ? { ...more, ...found } : found;
   }
   // An event with such a prefix does not say what the full address stands for,
-  // so the search names both spellings.
+  // so the search names the address and every short spelling of it. It may ask
+  // with one prefix for what an event wrote with another.
   const spelled = core => (Object.keys(core).some(k => IDENTIFIERS.test(k))
-    ? "(SELECT jsonb_object_agg(c.key, CASE WHEN c.key ~ '" + IDENTIFIERS.source + "' THEN c.value || coalesce((SELECT jsonb_agg(DISTINCT p.key || ':' || substr(v.value, length(p.base) + 1)) " +
-      'FROM jsonb_array_elements_text(c.value) v, (SELECT DISTINCT x.key, x.value AS base FROM ' + declarations + ", jsonb_each_text(h.prefixes) x) p WHERE starts_with(v.value, p.base) AND length(v.value) > length(p.base)), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
+    ? "(WITH p AS MATERIALIZED (SELECT DISTINCT x.key, x.value #>> '{}' AS base FROM " + declarations + ", jsonb_each(h.prefixes) x WHERE jsonb_typeof(x.value) = 'string') " +
+      "SELECT jsonb_object_agg(c.key, CASE WHEN c.key ~ '" + IDENTIFIERS.source + "' THEN c.value || coalesce((SELECT jsonb_agg(DISTINCT s.id) FROM jsonb_array_elements_text(c.value) v, " +
+      "LATERAL (SELECT v.value AS id UNION SELECT p.base || substr(v.value, length(p.key) + 2) FROM p WHERE starts_with(v.value, p.key || ':') AND substr(v.value, length(p.key) + 2, 2) <> '//') f, " +
+      "LATERAL (SELECT f.id UNION SELECT p.key || ':' || substr(f.id, length(p.base) + 1) FROM p WHERE starts_with(f.id, p.base) AND length(f.id) > length(p.base)) s WHERE trace.epcis_identifier(to_jsonb(s.id))), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
     : jsonValue(core));
 
   return {
@@ -227,9 +230,10 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
             ' events and one read returns at most ' + EVENT_LIMIT + '. ' + NARROW, 'TooLarge');
         });
       const body = doc.epcisBody.queryResults.resultsBody;
-      const prefixes = await withPrefixes(doc['@context'][1], body.eventList);
+      const rest = Object.fromEntries(parts.filter(here));
+      const prefixes = await withPrefixes(doc['@context'][1], [body.eventList, rest]);
       if (prefixes) doc['@context'][1] = prefixes;
-      body.eventList = compile(Object.fromEntries(parts.filter(here)), doc['@context'][1])(body.eventList);
+      body.eventList = compile(rest, doc['@context'][1])(body.eventList);
       return doc;
     },
   };

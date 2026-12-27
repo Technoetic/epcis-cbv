@@ -127,11 +127,28 @@ test('a search for an address asks for the short spelling as well, and other con
   const id = "https://example.com/id/pump'1";
   for (const name of ['MATCH_epc', 'MATCH_anyEPCClass', 'EQ_readPoint', 'EQ_bizLocation', 'EQ_eventID', 'EQ_transformationID']) {
     const sql = await sent({ [name]: [id], EQ_action: ['OBSERVE'] });
-    assert.match(sql, /starts_with\(v\.value, p\.base\)/, name);
+    assert.match(sql, /starts_with\(f\.id, p\.base\)/, name);
+    // The condition can have a prefix of its own.
+    assert.match(sql, /starts_with\(v\.value, p\.key \|\| ':'\)/, name);
     assert.deepEqual(decoded(sql), [JSON.stringify({ [name]: [id], EQ_action: ['OBSERVE'] })]);
     assert.doesNotMatch(sql, /pump/);
   }
   for (const filter of [{}, { EQ_action: ['ADD'], GE_eventTime: '2026-12-01T00:00:00Z' }, { EQ_bizStep: ['shipping'] }]) assert.doesNotMatch(await sent(filter), /starts_with/);
+});
+
+test('a prefix that only the condition has is asked for, and the events are compared by address', async () => {
+  const event = { type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-000000000001', eventTime: '2026-12-01T00:00:00Z', eventTimeZoneOffset: '+09:00',
+    action: 'OBSERVE', sourceList: [{ type: 'location', source: 'https://example.com/id/dock' }] };
+  for (const [wanted, base, found] of [['two:dock', 'https://example.com/id/', 1], ['two:dock', 'https://example.com/other/', 0]]) {
+    const { scripts, db } = recorder([queryDocument([PINNED], [event]), { two: base }]);
+    const { eventList } = (await db.query({ EQ_source_location: [wanted] })).epcisBody.queryResults.resultsBody;
+    assert.equal(eventList.length, found, base);
+    assert.deepEqual(decoded(scripts[1]), [JSON.stringify(['two'])]);
+  }
+  // A full address needs no prefix, and no second statement.
+  const { scripts, db } = recorder([queryDocument([PINNED], [event])]);
+  assert.equal((await db.query({ EQ_source_location: ['https://example.com/id/dock'] })).epcisBody.queryResults.resultsBody.eventList.length, 1);
+  assert.equal(scripts.length, 1);
 });
 
 test('the prefixes that each event declared itself are read by event ID, without error declarations', async () => {
