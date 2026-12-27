@@ -143,6 +143,16 @@ test('complete, equal documents raise nothing', () => {
   assert.deepEqual(partner(linked, linked).alerts.map(x => [x.reason, x.side]), [['UNDECLARED_PREFIX', 'left'], ['UNDECLARED_PREFIX', 'right']]);
 });
 
+test('the relation says which side holds the events of the other', () => {
+  const [a, b, c] = [1, 2, 3].map(n => event(n)), other = { ...b, disposition: 'damaged' };
+  const relation = (left, right) => partner(doc(...left), doc(...right)).catalogRelationship;
+  for (const [left, right, expected] of [[[a, b], [b, a], 'equal'], [[a], [a, b], 'subset'], [[a, b], [a], 'superset'], [[a], [b], 'disjoint'], [[a, b], [b, c], 'overlapping'],
+    // An event that says two things is no common ground, whichever side has more.
+    [[a, b], [a, other], 'overlapping'], [[b], [a, other], 'overlapping'], [[a, b], [other], 'overlapping']]) assert.equal(relation(left, right), expected);
+  assert.deepEqual(revisit(doc(a, b, c), doc(a, other)).alerts.map(x => [x.reason, x.count, x.examples]),
+    [['UNEXPLAINED_CONFLICTS', 2, [b.eventID, c.eventID]], ['UNEXPLAINED_VANISHED', 1, [c.eventID]]]);
+});
+
 test('a withdrawal is compared like everything else', () => {
   const declared = change => changed(CORRECTION, list => change(list[0]));
   const both = partner([R7, CORRECTION], [R7, CORRECTION]);

@@ -481,16 +481,16 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | `UNEXPLAINED_RESURRECTION` | 취소한 사건이 나중 것에서 취소 기록 없이 다시 쓰입니다(`snapshotRevisit`). | 나중에 내보낸 것에 오류 선언이 빠졌는지 |
 | `MISSING_ORIGINALS`, `UNRESOLVED_CORRECTIONS` | 그쪽에 원래 사건이나 대체 사건이 없습니다. | 빠진 파일 |
 
-[문서를 읽을 때](#document)의 이유도 `side`와 함께 나옵니다.
+[문서를 읽을 때](#document)의 이유도 `side`와 함께 나옵니다. `CONTEXT_NOT_READ`는 여기서 `alerts`가 아니라 `notices`에 나옵니다. 그 주소가 정했을 이름이 문서에 있으면 `UNDECLARED_PREFIX` 같은 알림이 따로 나오기 때문입니다.
 
 `unexplainedConflicts`의 `code`입니다. 한 사건에 여럿이면 표에서 위에 있는 것을 적고, 필드마다의 것은 `differences`에 있습니다.
 
 | `code` | 무슨 일인가 | 할 일 |
 |---|---|---|
 | `CLOCK_SKEW_EXCEEDED` | 사건 시각의 차이가 `--clock-skew-sec`보다 큽니다. | 맞는 시각 찾기. 허용 범위를 늘려 없애지 마세요. |
-| `EVENT_ORDER_EXCHANGED` | 시각의 차이는 허용 범위 안이지만, 같은 물건에 관한 두 사건의 순서가 양쪽에서 다릅니다. | 어느 것이 먼저였는지. 추적의 답이 달라집니다. |
-| `QUANTITY_OR_SENSOR_DISAGREEMENT` | 수량, 개수나 측정값이 허용 범위를 넘어 다릅니다. | 원래 기록의 그 줄 |
-| `EVENT_PAYLOAD_CONFLICT` | 다른 필드의 값이 다르거나 한쪽에만 있습니다. | 틀린 쪽을 오류 선언과 새 사건으로 정정 |
+| `EVENT_ORDER_EXCHANGED` | 시각의 차이는 허용 범위 안이지만, 같은 물건에 관한 두 사건이나 같은 기기나 장소의 두 측정이 양쪽에서 순서가 다릅니다. | 어느 것이 먼저였는지. 추적의 답이 달라집니다. |
+| `QUANTITY_OR_SENSOR_DISAGREEMENT` | 수량, 개수나 측정값이 허용 범위를 넘어 다르거나, 한 기기가 한 사건 안에서 잰 값의 순서가 다릅니다. | 원래 기록의 그 줄 |
+| `EVENT_PAYLOAD_CONFLICT` | 다른 필드의 값이 다르거나 한쪽에만 있습니다. 일련번호 옆에 적은 로트나 유통기한이 다른 것도 여기에 들어갑니다. | 틀린 쪽을 오류 선언과 새 사건으로 정정 |
 | `DECLARATION_CONFLICT` | 양쪽이 모두 취소했지만 까닭, 시각이나 대체 사건이 다릅니다. | 어느 취소가 맞는지 |
 
 `UNEXPLAINED_VANISHED`와 `UNEXPLAINED_RESURRECTION`은 같은 이름의 알림과 같습니다. 취소한 사건의 내용이 양쪽에서 다르면 `withdrawnOn`에 취소한 쪽이 있습니다.
