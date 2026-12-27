@@ -2030,7 +2030,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     // Asked for and not done is not the same as nothing found.
     for (const s of orderedSeriesForCross.filter(s => !compared.has(JSON.stringify([s.type, s.component, s.uom, s.deviceID])))) {
       const peer = sameKind[JSON.stringify([s.type, s.component])].some(x => x.deviceID !== s.deviceID);
-      tell(peer || !compared.size ? alerts : notices, 'DEVICES_NOT_COMPARED', 'a device was to be compared with others, but no other device measured the same in the same unit at least four times beside it, with the same goods or at the same place',
+      tell(peer || !compared.size ? alerts : notices, 'DEVICES_NOT_COMPARED', 'a device was to be compared with others, but no other device measured the same in the same unit at least four times beside it, with the same goods or at the same place. Several readings of one device in an event about goods were taken on the way there, not at its place',
         { type: s.type, component: s.component, uom: s.uom, deviceID: s.deviceID });
     }
     if (!orderedSeriesForCross.length) tell(alerts, 'DEVICES_NOT_COMPARED', 'there is no series of a device that could be compared with another');
