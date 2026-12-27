@@ -59,6 +59,9 @@ test('every connection without a wait time is reported at its own line', () => {
     ['both', [FIRST + 1, FIRST + 3], BARE, send('c = sqlite3.connect(DB)')],
     ['one argument per line', [FIRST + 3], SOUND, send('c = sqlite3.connect(', '    DB,', ')')],
   ]);
+  const said = (time) => t14(HEAD + def('opened', `return sqlite3.connect(DB${time})`) + REST).findings.map((f) => f.message);
+  assert.match(said(', timeout=0').join(), /^Edge SQLite connection sets its busy_timeout to 0/);
+  assert.match(said('').join(), /^Edge SQLite buffer sets no busy_timeout/);
   const { findings } = t14(`import sqlite3\nc = sqlite3.connect(DB)\nc.execute("PRAGMA journal_mode = DELETE")\nc.execute("BEGIN")\n`);
   assert.deepEqual(findings.map((f) => [f.line, /journal_mode|busy_timeout|BEGIN|parent directory/.exec(f.message)[0]]), [[3, 'journal_mode'], [2, 'busy_timeout'], [4, 'BEGIN'], [2, 'parent directory']]);
 });
@@ -156,6 +159,13 @@ test('a wait time that callers give is read where they are in the file', () => {
     ['0 given', [FIRST + 1], opened('=30'), send('c = opened(DB, timeout=0)')],
     ['0 given by one of two', 'not_checked', opened('=30'), send('c = opened(DB, timeout=0)', 'd = opened(DB)')],
     ['nothing given', 'pass', opened('=30'), send('c = opened(DB)')],
+    ...[['', [FIRST + 4]], [', 0', [FIRST + 4]], [', 5', 'pass']].map(([more, wanted]) => ['kept in self, called with' + more, wanted,
+      'class A:\n    def __init__(self, path, wait=0):\n        self.wait = wait\n    def opened(self):\n        return sqlite3.connect(DB, timeout=self.wait)\n', send(`a = A(DB${more})`)]),
+    ['a name that stands for itself', 'pass', 'A = B\nB = A\n', def('opened', 'return sqlite3.connect(DB, timeout=A)')],
+    // Following every way through them would take days.
+    ['two names that stand for each other in many places', [FIRST + 602], 'A = B\nB = A\n'.repeat(300), 'A = 0\n', def('opened', 'return sqlite3.connect(DB, timeout=A)')],
+    ['the caller hands on a list', 'pass', opened('=0'), send('c = opened(*GIVEN)')],
+    ['0 may be put into the PRAGMA', 'not_checked', `def opened(ms=0):\n    c = sqlite3.connect(DB, timeout=5)\n    c.execute(f"PRAGMA busy_timeout = {ms}")\n    return c\n`],
     ['a class', [FIRST + 2], 'class A:\n    def __init__(self, path, wait=5):\n        self.db = sqlite3.connect(path, wait)\n', send('a = A(DB, 0)')],
   ]);
 });
@@ -181,6 +191,11 @@ test('a PRAGMA with a name of its own, and other ways to name a connection', () 
     ['a loop over PRAGMAs, two connections', 'pass', ...each(bare, 'for p in ("journal_mode = WAL", "busy_timeout = 5000"):', '    c.execute(f"PRAGMA {p}")')],
     ['a loop over PRAGMAs, only one of them', [FIRST + 6], def('opened', bare, 'for p in ("PRAGMA user_version", "PRAGMA busy_timeout = 5000"):', '    c.execute(p)', 'return c'), send(bare)],
     ['the text is replaced before it is run', [FIRST + 3], ...each(bare, 'sql = "PRAGMA busy_timeout = 5000"', 'sql = "SELECT 1"', 'c.execute(sql)')],
+    ['the text is replaced only in a branch', 'not_checked', ...each(bare, 'sql = "PRAGMA busy_timeout = 5000"', 'if DB:', '    sql = "SELECT 1"', 'c.execute(sql)')],
+    ['the same name for another text elsewhere', [FIRST + 6], def('opened', bare, 'sql = "PRAGMA busy_timeout = 5000"', 'c.execute(sql)'), send('sql = "SELECT 1"', bare, 'c.execute(sql)')],
+    ['a constant that a helper gets as well', 'not_checked', 'SETUP = "PRAGMA busy_timeout = 5000"\n', def('opened', bare, 'c.execute(SETUP)', 'return c'), send(bare, 'tune(c, SETUP)')],
+    ['a global name', 'pass', SOUND, send('global c', bare, wait(5000))],
+    ['self.db only in a branch', 'not_checked', ...each('if DB:', '    self.db = sqlite3.connect(DB)', 'self.db.execute("PRAGMA busy_timeout = 5000")', bare)],
     [':= in if', 'pass', ...each('if (c := sqlite3.connect(DB)):', `    ${wait(5000)}`)],
     [':= on another one', [FIRST + 3], ...each(bare, `if d := sqlite3.connect(DB): d.execute('PRAGMA busy_timeout = 5000')`)],
     [':= and execute', 'pass', ...each(`(c := sqlite3.connect(DB)).execute('PRAGMA busy_timeout = 5000')`)],
