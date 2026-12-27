@@ -86,6 +86,16 @@ test('null-control: the source documents are counted, however an event is identi
   assert.deepEqual([says(look([all, doc([])])), says(look([all, all]))], [says(look([all])), says(look([all]))]);
 });
 
+test('null-control: a connection that is no signal because one file has all of it is named', () => {
+  const rng = mulberry32(11), bound = i => i < 50 && i % 4 === 0;
+  const events = range(200).map(i => run(i + 1, [bound(i) ? 'A' : 'L' + Math.floor(i / 25) + pick(rng, 3)], bound(i) ? 'M1' : 'M' + (1 + pick(rng, 5))));
+  const whole = look([doc(events)]), parts = look([doc(events.slice(0, 100)), doc(events.slice(100))]);
+  assert.deepEqual([whole.pair.disproportionalitySignal, whole.alerts], [true, undefined]);
+  assert.deepEqual([says(parts), parts.pair.disproportionalitySignal, parts.pair.adjustedPValue], ['no_claim SINGLE_SOURCE_DOCUMENT_ONLY', false, whole.pair.adjustedPValue]);
+  assert.deepEqual(parts.alerts.map(x => [x.reason, x.count, x.examples]), [['SIGNAL_IN_ONE_DOCUMENT_ONLY', 1, [{ a: parts.pair.a.id, b: parts.pair.b.id }]]]);
+  assert.deepEqual(parts.warnings.map(x => x.code), ['SIGNAL_IN_ONE_DOCUMENT_ONLY']);
+});
+
 test('null-control: random data without any connection rarely shows a signal', () => {
   const plans = {
     'many machines and lots': rng => Array.from({ length: 60 }, (_, i) => run(i + 1, some(rng, 20, 3).map(x => 'L' + x), 'M' + some(rng, 10, 1))),

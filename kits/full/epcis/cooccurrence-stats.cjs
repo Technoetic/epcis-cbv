@@ -287,7 +287,7 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   const contextsOf = new Map([...known.keys()].map(key => [key, new Set()]));
   for (const id of runOf.keys()) for (const key of contexts.get(id).resources.keys()) contextsOf.get(key).add(id);
 
-  const counts = { no_claim: 0, preliminary: 0, corroborated: 0 };
+  const counts = { no_claim: 0, preliminary: 0, corroborated: 0 }, inOneDocument = [];
   let signalCount = 0;
   const evaluatedPairs = pairs.map((pair, i) => {
     const x = seen[i], other = contextsOf.get(keyFor(pair.b)), shared = [...contextsOf.get(keyFor(pair.a))].filter(id => other.has(id));
@@ -302,8 +302,10 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
     const share = n => (1 + n) / (1 + permutations), mean = x.sum / permutations;
     const comparable = x.tested && x.llr > 0 && x.together >= minIndependentRuns;
     const adjustedPValue = !x.tested ? null : !comparable ? 1 : share(strongest.filter(y => y >= x.llr - 1e-9).length);
-    const disproportionalitySignal = pairReadiness === 'corroborated' && adjustedPValue !== null && adjustedPValue <= LEVEL;
+    const beyondChance = adjustedPValue !== null && adjustedPValue <= LEVEL && independentContexts >= minIndependentRuns;
+    const disproportionalitySignal = pairReadiness === 'corroborated' && beyondChance;
     if (disproportionalitySignal) signalCount++;
+    else if (beyondChance) inOneDocument.push({ a: pair.a.id, b: pair.b.id });
     return {
       a: pair.a,
       b: pair.b,
@@ -334,6 +336,11 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   } else if (chosen && testedPairs) {
     alerts.push({ reason: 'NULL_CONTROL_WITHOUT_OTHER_RUNS', detail: 'with --root only events connected with it are compared. What occurs in all of them cannot stand out, so the root itself never becomes a signal. ' +
       'Leave --root out to compare with the other runs' });
+  }
+  // A long export has to be cut into files, and a lot is often used up within one of them.
+  if (inOneDocument.length) {
+    alerts.push({ reason: 'SIGNAL_IN_ONE_DOCUMENT_ONLY', detail: 'things that meet more often than chance explains are no signal here, because all of their runs are in one of the documents. ' +
+      'If the documents are parts of one export, look at these pairs too', count: inOneDocument.length, examples: inOneDocument.slice(0, 5) });
   }
   return {
     schema: 'epcis/cooccurrence-null-control/1.0',
