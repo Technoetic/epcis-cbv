@@ -67,12 +67,15 @@ psql -X -d mes_traceability -f sql/queries/q06_audit_integrity_verify.sql
 
 회수 조회 `q02_forward_recall.sql`은 결과가 다섯 개입니다. **마지막 결과를 먼저 보세요.** `ALERT` 행이 있으면 고객 목록이 완전하지 않을 수 있습니다.
 
+부품 교체 `q04_rework_replace.sql`은 한 줄에 여러 개가 든 로트(볼트 4개 등)에서는 뺀 양을 `-v removed_qty=1`처럼 적어야 실행됩니다. 나머지는 장착된 채로 남습니다.
+
 ## 새 버전으로 올리기
 
 1. 새 버전을 같은 프로젝트의 다른 폴더에 만듭니다(`--out traceability-new`). `--force`는 고친 설정까지 덮어씁니다.
 2. 두 폴더를 비교해 현장에서 바꾼 값을 옮깁니다. 처음 받은 파일의 SHA-256은 프로젝트 폴더의 `.pg-traceability/manifest-<만든 시각>.json`에 있습니다. 지금 파일의 SHA-256이 그 값과 다르면 현장에서 고친 파일입니다. `manifest.json`은 방금 만든 폴더의 목록입니다.
 3. 데이터베이스는 파일을 바꿔도 그대로입니다. 아래 표에서 처음 설치한 버전에 맞는 스크립트 하나를 고릅니다. 백업에서 복구한 사본에 먼저 실행한 뒤 운영 데이터베이스에 실행합니다.
 4. 스크립트가 끝난 뒤 `sql/queries/`와 `edge/`의 파일을 새 것으로 바꿉니다. 새 조회 파일은 옮기지 않은 데이터베이스에서 오류로 멈춥니다.
+5. cron이나 모니터링에 복사해 둔 예전 `q06`도 **스크립트와 함께** 바꿉니다. 예전 `q06`은 옮긴 뒤에 쓰인 감사 행을 모두 훼손된 행으로 잘못 알립니다.
 
 | 처음 설치한 버전 | 스크립트 |
 |---|---|
@@ -82,6 +85,6 @@ psql -X -d mes_traceability -f sql/queries/q06_audit_integrity_verify.sql
 
 Superuser로 실행하세요. v0.2.0부터는 `BYPASSRLS`가 있고 `trace_owner`와 `trace_ri_guard`의 구성원인 역할로도 됩니다. 권한이 모자라면 스크립트가 시작할 때 멈추고 필요한 `GRANT`를 알려 줍니다.
 
-옮긴 뒤에는 회수 질의의 `ALERT`가 늘 수 있습니다. 로트째 출하하면 `mes.material_lots.remaining_qty`를 직접 줄여야 하고, 공정 손실을 기록하지 않으면 `LOT_USE_NOT_RECORDED`가 자주 나옵니다.
+옮긴 뒤에는 회수 질의의 `ALERT`가 늘 수 있습니다. 로트째 출하하면 `mes.material_lots.remaining_qty`를 직접 줄여야 하고, 공정 손실을 기록하지 않으면 `LOT_USE_NOT_RECORDED`가, 시리얼에 로트도 부품도 적지 않으면 `SERIAL_WITHOUT_LOT`이 자주 나옵니다. 수량에 `NaN`이 든 행이 있으면 스크립트가 `WARNING`으로 알리고 행은 그대로 둡니다.
 
 버전을 확인하는 질의, 잠금 시간, 확인과 되돌리는 방법은 EPCIS & CBV 플러그인 폴더의 `docs/upgrade-0.2.md`에 있습니다.
