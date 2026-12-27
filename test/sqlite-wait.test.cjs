@@ -159,6 +159,11 @@ test('a wait time that callers give is read where they are in the file', () => {
     ['0 given', [FIRST + 1], opened('=30'), send('c = opened(DB, timeout=0)')],
     ['0 given by one of two', 'not_checked', opened('=30'), send('c = opened(DB, timeout=0)', 'd = opened(DB)')],
     ['nothing given', 'pass', opened('=30'), send('c = opened(DB)')],
+    ...[['', [FIRST + 4]], [', 0', [FIRST + 4]], [', 5', 'pass']].map(([more, wanted]) => ['kept in self, called with' + more, wanted,
+      'class A:\n    def __init__(self, path, wait=0):\n        self.wait = wait\n    def opened(self):\n        return sqlite3.connect(DB, timeout=self.wait)\n', send(`a = A(DB${more})`)]),
+    ['a name that stands for itself', 'pass', 'A = B\nB = A\n', def('opened', 'return sqlite3.connect(DB, timeout=A)')],
+    // Following every way through them would take days.
+    ['two names that stand for each other in many places', [FIRST + 602], 'A = B\nB = A\n'.repeat(300), 'A = 0\n', def('opened', 'return sqlite3.connect(DB, timeout=A)')],
     ['the caller hands on a list', 'pass', opened('=0'), send('c = opened(*GIVEN)')],
     ['0 may be put into the PRAGMA', 'not_checked', `def opened(ms=0):\n    c = sqlite3.connect(DB, timeout=5)\n    c.execute(f"PRAGMA busy_timeout = {ms}")\n    return c\n`],
     ['a class', [FIRST + 2], 'class A:\n    def __init__(self, path, wait=5):\n        self.db = sqlite3.connect(path, wait)\n', send('a = A(DB, 0)')],
