@@ -54,10 +54,11 @@ Optional contracts, all `epcis contracts <name>`:
 - Direct scan or inference: `statusBasis --file … --root …`.
 - Stored judgment: `judgmentProfile`, later `judgmentStaleness` with the same files. `stale` means the inputs, the rules or the calculation changed, not that the judgment was wrong. `differs` means the recorded numbers are not what the documents give: do not use them, judge again. The numbers were calculated again only if `checks.contents` is `match`. Read `alerts` in the judgment too: `current` does not mean complete. [Guide](../../docs/cbv.md#weighted-lineage)
 - Elapsed time between recorded events: `lineageLeadTime`. [Guide](../../docs/epcis.md#v080)
-- Sensor deviations: `sensorTraceAnomaly`, and `--method focus-online` for a series that is still growing. `insufficient: true` is not "normal". Read `sourceAudit`, `gapAudit` and `segments` first; withheld reports are not scored. [Limits](../../docs/sensor-benchmark.md)
-- Common materials and equipment: `lotCooccurrence`. Always needs review.
+- Sensor deviations: `sensorTraceAnomaly`, `--method focus-online` for a growing series, `--method pdrs-linear` for `O(N)` bursts, `--periodic-defrost` to separate repeating defrost cycles (non-prefix-monotonic), and `--cross-sensor-drift` across multiple explicit `deviceID`s. `insufficient: true` is not "normal". Read `sourceAudit`, `gapAudit` and `segments` first; withheld reports are not scored. [Limits](../../docs/sensor-benchmark.md)
+- Common materials and equipment: `lotCooccurrence` (add `--null-control` for `pairReadiness`, permutation null and LLR). Always needs review.
+- Partner & snapshot reconciliation: `partnerReconcile --left … --right …` and `snapshotRevisit --before … --after …` (add `--format prov-json` for W3C PROV-JSON export). [Guide](../../docs/epcis.md#reconcile)
 
-Signatures and masking ([guide](../../docs/signing.md)): `epcis dte wrap … --sign-key`, `epcis dte verify … --verify-key --key-owner --require-authenticated`, `epcis dte mask … --secret-file`. State `signature`, `validity`, `signer` and `authenticated` separately. Never ask for, print or copy a private key or a masking secret. Never call a signed file unsigned because no key was given: it was not checked.
+Signatures and masking ([guide](../../docs/signing.md)): `epcis dte wrap … --sign-key`, `epcis dte verify … --verify-key --key-owner --require-authenticated`, `epcis dte sd-sign|sd-disclose|sd-verify` (offline RFC 9901 SD-JWT selective disclosure), `epcis dte mask … --secret-file`. State `signature`, `validity`, `signer` and `authenticated` separately. Never ask for, print or copy a private key or a masking secret. Never call a signed file unsigned because no key was given: it was not checked.
 
 ## Safety
 

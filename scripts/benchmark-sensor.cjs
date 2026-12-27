@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { sensorTraceAnomaly } = require('../kits/full/epcis/contracts.cjs');
-const { checkFocusPrefixMonotonicity } = require('../kits/full/epcis/sensor-focus.cjs');
+const { checkFocusPrefixMonotonicity, focusOnlineDetect } = require('../kits/full/epcis/sensor-focus.cjs');
+const { analyzePeriodicDefrost, computeVus } = require('../kits/full/epcis/sensor-periodic.cjs');
 const { canonicalJson } = require('../kits/full/epcis/dte.cjs');
 const { readJSON } = require('../kits/full/epcis/input.cjs');
 
@@ -103,11 +104,23 @@ function mad(points, threshold) {
     unscoredReason: points.length > window ? null : 'insufficient' };
 }
 
-function focusOnline(points, threshold) {
+function focusOnline(points, threshold, extra = {}) {
   if (!points.length) return { alerts: [], scored: false, timeGaps: 0, unscoredReason: 'insufficient' };
-  const result = sensorTraceAnomaly([toDocument(points)], { method: 'focus-online', threshold });
+  const result = sensorTraceAnomaly([toDocument(points)], { method: 'focus-online', threshold, ...extra });
   return {
     alerts: result.anomalies.filter(x => x.reason === 'FOCUS_CHANGEPOINT')
+      .map(x => ({ start: at(x.interval.start), end: at(x.interval.end) })),
+    scored: !result.insufficient,
+    timeGaps: result.anomalies.filter(x => x.reason === 'TIME_GAP').length,
+    unscoredReason: result.insufficient ? (result.series[0]?.status ?? 'insufficient') : null,
+  };
+}
+
+function pdrsLinear(points, threshold) {
+  if (!points.length) return { alerts: [], scored: false, timeGaps: 0, unscoredReason: 'insufficient' };
+  const result = sensorTraceAnomaly([toDocument(points)], { method: 'pdrs-linear', threshold });
+  return {
+    alerts: result.anomalies.filter(x => x.reason === 'PDRS_SEGMENT')
       .map(x => ({ start: at(x.interval.start), end: at(x.interval.end) })),
     scored: !result.insufficient,
     timeGaps: result.anomalies.filter(x => x.reason === 'TIME_GAP').length,
@@ -125,6 +138,18 @@ const methods = {
   // Report-only two-axis (score + z) comparison; same threshold and alerts as
   // knn-current-default. It never changes threshold selection for other methods.
   'knn-score-z': { thresholds: [2.5], reportOnly: true, run: (p, t) => knn(p, t, false, { scoreAxes: true }) },
+  // Report-only periodic defrost separated FOCuS comparison (v0.17.0, non-causal full-window L1+Baluev FAP).
+  'focus-periodic-defrost': {
+    thresholds: [10, 15, 25, 40, 60],
+    reportOnly: true,
+    run: (p, t) => focusOnline(p, t, { periodicDefrost: true }),
+  },
+  // Report-only PDRS O(N) linear burst segmentation (v0.17.0, arXiv:2605.02843).
+  'pdrs-linear': {
+    thresholds: [2.5, 3.5, 5, 7],
+    reportOnly: true,
+    run: pdrsLinear,
+  },
 };
 
 function replay(fixture, run, threshold) {
@@ -457,6 +482,73 @@ function focusPrefixMonotonicity(external, threshold) {
   };
 }
 
+function pointScoresForVus(points, mode) {
+  const vals = points.map(p => p.value);
+  if (mode === 'rolling-median-mad') {
+    const out = new Array(points.length).fill(0);
+    const window = 8;
+    for (let i = window; i < points.length; i++) {
+      const history = vals.slice(i - window, i);
+      const center = median(history);
+      const spread = 1.4826 * median(history.map(v => Math.abs(v - center)));
+      out[i] = Math.abs(vals[i] - center) / Math.max(0.10, spread);
+    }
+    return out;
+  }
+  if (mode === 'focus-online' || mode === 'focus-periodic-defrost') {
+    const active = mode === 'focus-periodic-defrost'
+      ? analyzePeriodicDefrost(points).detrendedPoints
+      : points;
+    // Continuous per-point deviation score from causal warmup median/MAD baseline
+    const warmup = 6;
+    if (active.length <= warmup) return new Array(active.length).fill(0);
+    const init = active.slice(0, warmup).map(p => p.value);
+    const mu = median(init);
+    const sigma = Math.max(0.25, 1.4826 * median(init.map(v => Math.abs(v - mu))));
+    const out = active.map((p, i) => (i < warmup ? 0 : Math.abs(p.value - mu) / sigma));
+    // Boost points flagged by FOCuS detector
+    const fRes = focusOnlineDetect(active, { threshold: 10 });
+    for (const fp of fRes.flaggedPoints) out[fp.index] = Math.max(out[fp.index], fp.score);
+    return out;
+  }
+  // Default / pdrs-linear robust z-score ranking
+  const mu = median(vals);
+  const sigma = Math.max(0.25, 1.4826 * median(vals.map(v => Math.abs(v - mu))));
+  return vals.map(v => Math.abs(v - mu) / sigma);
+}
+
+function vusObservation(external) {
+  const fixtures = [...heldout, ...external].filter(f => f.labels.length > 0);
+  const modeList = ['rolling-median-mad', 'focus-online', 'focus-periodic-defrost', 'pdrs-linear'];
+  const maxBuffer = 3;
+  const byMethod = {};
+  for (const mode of modeList) {
+    const rocs = [];
+    const prs = [];
+    for (const f of fixtures) {
+      const bin = f.points.map(p => (f.labels.some(l => p.t >= l.start && p.t <= l.end) ? 1 : 0));
+      const scores = pointScoresForVus(f.points, mode);
+      const res = computeVus(scores, bin, maxBuffer);
+      if (res.vusRoc !== null) {
+        rocs.push(res.vusRoc);
+        prs.push(res.vusPr);
+      }
+    }
+    byMethod[mode] = {
+      evaluatedShipments: rocs.length,
+      meanVusRoc: rocs.length ? rounded(rocs.reduce((a, b) => a + b, 0) / rocs.length) : null,
+      meanVusPr: prs.length ? rounded(prs.reduce((a, b) => a + b, 0) / prs.length) : null,
+    };
+  }
+  return {
+    schema: 'epcis/sensor-vus-metrics/1.0',
+    maxBuffer,
+    positiveShipments: fixtures.length,
+    byMethod,
+    note: 'Clean-room VUS-ROC/VUS-PR (Paparrizos et al. PVLDB 2022, DOI:10.14778/3551793.3551830) over positive-label shipments only; synthetic observation, not a physical product or field performance claim.',
+  };
+}
+
 function benchmark(external = []) {
   const entries = Object.entries(methods);
   const built = {};
@@ -484,6 +576,7 @@ function benchmark(external = []) {
   result.scoreAxes = scoreAxesObservation(external);
   result.truncationMonotonicity = truncationMonotonicity(external);
   result.focusPrefixMonotonicity = focusPrefixMonotonicity(external, built['focus-online'].threshold);
+  result.vusMetrics = vusObservation(external);
   return result;
 }
 
@@ -501,5 +594,5 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { benchmark, evaluate, knn, mad, focusOnline, readExternal, replay, synthetic, toDocument,
-  leakageAudit, truncationMonotonicity, focusPrefixMonotonicity, scoreAxesObservation };
+module.exports = { benchmark, evaluate, knn, mad, focusOnline, pdrsLinear, readExternal, replay, synthetic, toDocument,
+  leakageAudit, truncationMonotonicity, focusPrefixMonotonicity, scoreAxesObservation, vusObservation };

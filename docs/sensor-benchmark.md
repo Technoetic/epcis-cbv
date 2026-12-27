@@ -100,3 +100,13 @@ JSON은 표준 출력에 남고, 검토 사유는 표준 오류로 알립니다.
 한 계열로 합쳐 FOCuS 변화점 1건을 냈습니다. v0.16.0은 16점 미채점 및 검토 필요로 표시합니다.
 기기 ID가 각각 확인된 대조군은 두 계열/경보 0건, 같은 명시 기기가 장소를 옮기며 3→8°C로
 변한 대조군은 한 계열/경보 1건입니다. 합성 실험이며 실제 현장 오경보율이나 개선율을 뜻하지 않습니다.
+
+<a id="v0170-sensor"></a>
+## v0.17.0 주기 제상 분리, PDRS 선형 분할, 다중 센서 드리프트 및 VUS 지표
+
+기존 6개 벤치마크 메서드(`knn-current-default`, `knn-current-tuned`, `knn-no-overlap`, `rolling-median-mad`, `focus-online`, `knn-score-z`)의 임계값과 수치는 그대로 유지하면서 아래 옵트인 기능과 관찰 지표를 추가했습니다.
+
+- **`--periodic-defrost` (`focus-periodic-defrost`)**: 멀티-인스트루먼트 GLS + Baluev 분석적 FAP 상한(`arXiv:0711.0330`, `arXiv:2608.20436`)과 1-노름(L1)·위상 폴딩 주기 중앙값(`arXiv:2405.12324`)으로 반복 제상 주기를 분리합니다. 합성 holdout 12건에서 `focus-periodic-defrost`(임계값 10)는 이탈 재현율 1.0000(4/4), 오경보 0건(정밀도 1.0000)을 기록했습니다. 주기 추정이 전체 창을 사용하므로 `prefixMonotonic`은 `false`로 보고합니다.
+- **`--method pdrs-linear`**: `O(N)` 단일 패스 버스트 분할(`arXiv:2605.02843`)입니다. 합성 holdout 12건(임계값 2.5)에서 재현율 1.0000(4/4), 정밀도 0.4000(출하당 오경보 0.5000)입니다.
+- **`--cross-sensor-drift`**: 같은 측정 유형·성분·단위를 공유하는 명시적 다중 `deviceID` 계열의 겹치는 구간(공백 건너뛰기 없음)에서 상관·오프셋·앙상블 잔차를 비교해(`arXiv:2505.06368`, `arXiv:2502.15074`) 공통 이탈(`corroborated_excursion`)과 단일 기기 드리프트(`single_device_drift`, `SINGLE_DEVICE_DRIFT` 경고)를 구분합니다.
+- **`vusMetrics`**: [Paparrizos 외 PVLDB 2022](https://doi.org/10.14778/3551793.3551830)의 수학 정의를 클린룸으로 구현한 VUS-ROC / VUS-PR 구간 지표(양성 라벨 출하 기준)를 `benchmark-sensor.cjs` 관찰 블록으로 기록합니다. 합성 비교 수치이며 실제 현장 성능이나 제품 적합성 판정이 아닙니다.

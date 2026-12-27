@@ -7,6 +7,7 @@
 | 보낸 파일이 바뀌지 않았음을 확인하게 하기 | [서명](#sign) |
 | 기록을 나중에 끼워 넣거나 지우지 않았음을 보이기 | [투명성 로그](#log) |
 | 로트·일련번호를 숨긴 채 사건만 넘기기 | [가리기](#mask) |
+| 서명을 깨뜨리지 않고 일부 필드만 가려 넘기기 | [SD-JWT 선택적 공개](#sd-jwt) |
 
 명령은 플러그인 루트에서 실행합니다. **Windows PowerShell 5.1에서는 `>` 대신 [Out-File로 저장](results.md#save)하세요.** 예제의 `did:web:example.org`는 여러분 회사의 식별자로 바꿉니다.
 
@@ -208,3 +209,19 @@ node scripts/epcis.cjs contracts verifyReceipt --receipt receipt-only.json --ver
 | 비밀값이 없는 거래처 | 출력 전체 | 프로파일, 건수, 규칙 코드만 비교합니다. 다르면 종료 코드 2입니다. 같아도 `findings`의 위치와 설명은 비교할 수 없으므로 `REPORT_NOT_COMPARED`가 나오고 `authenticated`는 `false`입니다. |
 
 쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0140)에 있습니다.
+
+<a id="sd-jwt"></a>
+## 6. SD-JWT 선택적 공개 (`dte sd-sign` · `sd-disclose` · `sd-verify`)
+
+`dte mask`는 필드를 가리면 원래 서명이 깨집니다. **v0.17.0**의 RFC 9901 SD-JWT 명령은 발행자가 각 민감 필드의 솔트 SHA-256 다이제스트(`_sd`)를 Ed25519 JWS로 서명해 두므로, 중개자가 개인키 없이 선택한 필드만 빼고 전달해도 받는 쪽에서 발행자 서명을 오프라인으로 검증할 수 있습니다.
+
+```sh
+node scripts/epcis.cjs dte sd-sign --file kits/full/examples/epcis/r7.json --id https://example.org/credentials/sd-r7 --issuer did:web:example.org --issuer-name "Example Org" --valid-from 2026-12-26T00:00:00Z --valid-until 2036-12-26T00:00:00Z --sign-key ../my-keys/signing-key.pem --verification-method did:web:example.org#key-1 --decoys 2 > sd-issued.json
+node scripts/epcis.cjs dte sd-disclose --file sd-issued.json --hide bizLocation --hide sourceList > sd-redacted.json
+node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/examples/epcis/r7.json --verify-key ../my-keys/signing-key.pub.pem --key-owner did:web:example.org --require-authenticated
+```
+
+- **기본 선택적 공개 필드**: `readPoint`, `bizLocation`, `sourceList`, `destinationList`, `bizTransactionList`, `ilmd`, `sensorElementList`, `certificationInfo`, 그리고 `ext:`/`x_*:` 확장 필드입니다. `--disclose-field <이름>`(반복 가능) 또는 `--disclose-all`로 대상을 바꿀 수 있고, `--decoys N`(0~16)으로 사건당 미끼 다이제스트를 넣어 가린 필드 수를 흐릴 수 있습니다.
+- **발췌(`sd-disclose`)**: 개인키가 필요 없습니다. `--reveal <필드>`(유지할 필드만 지정, `*`는 전체, `event[0].readPoint`처럼 특정 사건 지정 가능) 또는 `--hide <필드>`(가릴 필드 지정) 중 하나를 씁니다.
+- **검증(`sd-verify`)**: `alg: EdDSA`, `typ: epcis-dte+sd-jwt`, `_sd_alg: sha-256`만 허용하며 위변조·중복·미사용 disclosure, `_sd`/`...` 예약 키 침해, 기존 필드 충돌, 유효 기간 초과, `--key-owner` 불일치를 모두 fail-closed로 거절합니다. `--source`를 주면 공개된 필드가 원본과 같은지 검사하고 가린 필드 목록을 `sourceComparison.redactedByEvent`에 표시합니다.
+- **한계**: 같은 발행본에서 파생한 두 제시본은 동일한 발행자 JWS 서명을 공유하므로 두 제시본을 모두 받은 검증자는 연결할 수 있습니다. 비연결 다중 제시(W3C `vc-di-bbs` BBS+ 페어링)와 키 바인딩 JWT(`kb+jwt`) 오프라인 검증은 범위 밖입니다. [참고문헌](references.md#evidence-v0170)

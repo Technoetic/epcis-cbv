@@ -23,7 +23,7 @@ const HELP = [
   '  epcis query [--where query.json] [--effective] [--disclosure] [--budget-milestones] (--file document.json ... | DB)',
   '  epcis fold --file document.json ... [--at instant] [--as-of-record-time instant]',
   '  epcis dl translate|validate|schemes [--help]',
-  '  epcis dte wrap|verify|secret|mask|prove [--help]',
+  '  epcis dte wrap|verify|secret|mask|prove|sd-sign|sd-disclose|sd-verify [--help]',
   '  epcis contracts --help    recall scope, judgments, receipts, signatures, units and analysis',
   '  epcis capture --file document.json [--policy rollback|proceed] [--cbv compliant|compatible] DB',
   '  epcis serve [--port 0] [--cbv compliant|compatible] DB',
