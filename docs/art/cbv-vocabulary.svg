@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="423" viewBox="0 0 640 423" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz bar light -->
+<title>CBV 어휘 180개 중 측정·단계·상태가 81%</title>
+<desc>CBV 어휘 180개 중 측정·단계·상태가 81%. 8개 어휘군 용어 수 (단위: 개 · 웹 URI/URN 쌍 106 + voc 74). MeasurementType (측정): 72개; BizStep (업무 단계): 41개; Disp (상태): 33개; Comp (센서 성분): 14개; BTT (거래 유형): 13개; SDT (당사자·장소): 3개; ER (오류 사유): 2개; SensorAlertType (경보): 2개</desc>
+<rect x="0.75" y="0.75" width="638.5" height="421.5" rx="12" fill="#ffffff"/>
+<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">CBV 어휘 180개 중 측정·단계·상태가 81%</text>
+<text x="20" y="64.64" font-size="18" fill="#59636e">8개 어휘군 용어 수 (단위: 개 · 웹 URI/URN 쌍 106 + voc 74)</text>
+<text x="259.82" y="104" font-size="20" fill="#1f2328" text-anchor="end">MeasurementType (측정)</text>
+<path data-from="273.82" data-to="565.07" d="M273.82 87H561.07Q565.07 87 565.07 91V103Q565.07 107 561.07 107H273.82Z" fill="#0969da"/>
+<text x="573.07" y="104" font-size="20" fill="#1f2328" font-weight="600">72개</text>
+<text x="259.82" y="141" font-size="20" fill="#1f2328" text-anchor="end">BizStep (업무 단계)</text>
+<path data-from="273.82" data-to="439.67" d="M273.82 124H435.67Q439.67 124 439.67 128V140Q439.67 144 435.67 144H273.82Z" fill="#0969da"/>
+<text x="447.67" y="141" font-size="20" fill="#1f2328" font-weight="600">41개</text>
+<text x="259.82" y="178" font-size="20" fill="#1f2328" text-anchor="end">Disp (상태)</text>
+<path data-from="273.82" data-to="407.31" d="M273.82 161H403.31Q407.31 161 407.31 165V177Q407.31 181 403.31 181H273.82Z" fill="#0969da"/>
+<text x="415.31" y="178" font-size="20" fill="#1f2328" font-weight="600">33개</text>
+<text x="259.82" y="215" font-size="20" fill="#1f2328" text-anchor="end">Comp (센서 성분)</text>
+<path data-from="273.82" data-to="330.46" d="M273.82 198H326.46Q330.46 198 330.46 202V214Q330.46 218 326.46 218H273.82Z" fill="#8c959f"/>
+<text x="338.46" y="215" font-size="20" fill="#1f2328" font-weight="600">14개</text>
+<text x="259.82" y="252" font-size="20" fill="#1f2328" text-anchor="end">BTT (거래 유형)</text>
+<path data-from="273.82" data-to="326.41" d="M273.82 235H322.41Q326.41 235 326.41 239V251Q326.41 255 322.41 255H273.82Z" fill="#8c959f"/>
+<text x="334.41" y="252" font-size="20" fill="#1f2328" font-weight="600">13개</text>
+<text x="259.82" y="289" font-size="20" fill="#1f2328" text-anchor="end">SDT (당사자·장소)</text>
+<path data-from="273.82" data-to="285.96" d="M273.82 272H281.96Q285.96 272 285.96 276V288Q285.96 292 281.96 292H273.82Z" fill="#8c959f"/>
+<text x="293.96" y="289" font-size="20" fill="#1f2328" font-weight="600">3개</text>
+<text x="259.82" y="326" font-size="20" fill="#1f2328" text-anchor="end">ER (오류 사유)</text>
+<path data-from="273.82" data-to="281.91" d="M273.82 309H277.91Q281.91 309 281.91 313V325Q281.91 329 277.91 329H273.82Z" fill="#8c959f"/>
+<text x="289.91" y="326" font-size="20" fill="#1f2328" font-weight="600">2개</text>
+<text x="259.82" y="363" font-size="20" fill="#1f2328" text-anchor="end">SensorAlertType (경보)</text>
+<path data-from="273.82" data-to="281.91" d="M273.82 346H277.91Q281.91 346 281.91 350V362Q281.91 366 277.91 366H273.82Z" fill="#8c959f"/>
+<text x="289.91" y="363" font-size="20" fill="#1f2328" font-weight="600">2개</text>
+<line x1="273.82" y1="83" x2="273.82" y2="374" stroke="#8c959f" stroke-width="1.5"/>
+<text x="20" y="402.64" font-size="18" fill="#59636e">출처: kits/full/epcis/cbv/catalog.cjs · CBV 2.0.0 / EPCIS 2.0.1</text>
+</svg>

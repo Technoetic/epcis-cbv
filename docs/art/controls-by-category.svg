@@ -1,31 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="336" viewBox="0 0 800 336" role="img">
-  <title>24개 PostgreSQL 17 추적성 통제 항목 분포</title>
-  <rect width="800" height="336" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
-  <rect x="0" y="0" width="800" height="5" rx="2" fill="#00F5D4"/>
-  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">24개 PostgreSQL 17 추적성 통제 항목 분포</text>
-  <text x="774" y="38" text-anchor="end" fill="#00F5D4" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">6 CATEGORIES · T01–T24</text>
-  <text x="264" y="88" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">1. PG 17 코어·튜닝·접속 보안 (T01–T04)</text>
-  <rect x="276" y="70" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="70" width="315" height="26" rx="6" fill="#00F5D4"/>
-  <text x="682" y="88" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4건</text>
-  <text x="264" y="130" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">2. 스키마·교정 제약·파티셔닝 (T05–T08)</text>
-  <rect x="276" y="112" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="112" width="315" height="26" rx="6" fill="#38BDF8"/>
-  <text x="682" y="130" fill="#38BDF8" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4건</text>
-  <text x="264" y="172" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">3. 계보 재귀·리콜·인터락·GS1 (T09–T12)</text>
-  <rect x="276" y="154" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="154" width="315" height="26" rx="6" fill="#C8FF00"/>
-  <text x="682" y="172" fill="#C8FF00" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4건</text>
-  <text x="264" y="214" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">4. 엣지 Store-and-Forward·배치 (T13–T15)</text>
-  <rect x="276" y="196" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="196" width="236" height="26" rx="6" fill="#FFBB54"/>
-  <text x="682" y="214" fill="#FFBB54" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">3건</text>
-  <text x="264" y="256" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">5. ALCOA+ 감사 원장·다중 공장 RLS (T16–T19)</text>
-  <rect x="276" y="238" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="238" width="315" height="26" rx="6" fill="#FF2E93"/>
-  <text x="682" y="256" fill="#FF2E93" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4건</text>
-  <text x="264" y="298" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">6. HA·풀링·백업·모니터링 (T20–T24)</text>
-  <rect x="276" y="280" width="394" height="26" rx="6" fill="#131621"/>
-  <rect x="276" y="280" width="394" height="26" rx="6" fill="#C084FC"/>
-  <text x="682" y="298" fill="#C084FC" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">5건</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="349" viewBox="0 0 640 349" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz bar light -->
+<title>정적 통제 24건은 6개 분류에 3~5건씩 배치</title>
+<desc>정적 통제 24건은 6개 분류에 3~5건씩 배치. PostgreSQL 17 키트 점검 항목 수 (단위: 건, T01–T24). T01–04 PG 17 코어·보안: 4건; T05–08 스키마·파티션: 4건; T09–12 계보·리콜·GS1: 4건; T13–15 엣지 수집·배치: 3건; T16–19 감사·공장 RLS: 4건; T20–24 HA·풀링·백업: 5건</desc>
+<rect x="0.75" y="0.75" width="638.5" height="347.5" rx="12" fill="#ffffff"/>
+<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">정적 통제 24건은 6개 분류에 3~5건씩 배치</text>
+<text x="20" y="64.64" font-size="18" fill="#59636e">PostgreSQL 17 키트 점검 항목 수 (단위: 건, T01–T24)</text>
+<text x="260.03" y="104" font-size="20" fill="#1f2328" text-anchor="end">T01–04 PG 17 코어·보안</text>
+<path data-from="274.03" data-to="516.52" d="M274.03 87H512.52Q516.52 87 516.52 91V103Q516.52 107 512.52 107H274.03Z" fill="#8c959f"/>
+<text x="524.52" y="104" font-size="20" fill="#1f2328" font-weight="600">4건</text>
+<text x="260.03" y="141" font-size="20" fill="#1f2328" text-anchor="end">T05–08 스키마·파티션</text>
+<path data-from="274.03" data-to="516.52" d="M274.03 124H512.52Q516.52 124 516.52 128V140Q516.52 144 512.52 144H274.03Z" fill="#8c959f"/>
+<text x="524.52" y="141" font-size="20" fill="#1f2328" font-weight="600">4건</text>
+<text x="260.03" y="178" font-size="20" fill="#1f2328" text-anchor="end">T09–12 계보·리콜·GS1</text>
+<path data-from="274.03" data-to="516.52" d="M274.03 161H512.52Q516.52 161 516.52 165V177Q516.52 181 512.52 181H274.03Z" fill="#8c959f"/>
+<text x="524.52" y="178" font-size="20" fill="#1f2328" font-weight="600">4건</text>
+<text x="260.03" y="215" font-size="20" fill="#1f2328" text-anchor="end">T13–15 엣지 수집·배치</text>
+<path data-from="274.03" data-to="455.89" d="M274.03 198H451.89Q455.89 198 455.89 202V214Q455.89 218 451.89 218H274.03Z" fill="#8c959f"/>
+<text x="463.89" y="215" font-size="20" fill="#1f2328" font-weight="600">3건</text>
+<text x="260.03" y="252" font-size="20" fill="#1f2328" text-anchor="end">T16–19 감사·공장 RLS</text>
+<path data-from="274.03" data-to="516.52" d="M274.03 235H512.52Q516.52 235 516.52 239V251Q516.52 255 512.52 255H274.03Z" fill="#8c959f"/>
+<text x="524.52" y="252" font-size="20" fill="#1f2328" font-weight="600">4건</text>
+<text x="260.03" y="289" font-size="20" fill="#1f2328" text-anchor="end">T20–24 HA·풀링·백업</text>
+<path data-from="274.03" data-to="577.14" d="M274.03 272H573.14Q577.14 272 577.14 276V288Q577.14 292 573.14 292H274.03Z" fill="#0969da"/>
+<text x="585.14" y="289" font-size="20" fill="#1f2328" font-weight="600">5건</text>
+<line x1="274.03" y1="83" x2="274.03" y2="300" stroke="#8c959f" stroke-width="1.5"/>
+<text x="20" y="328.64" font-size="18" fill="#59636e">출처: lib/controls.cjs · blocking 13건 · major 10건 · minor 1건</text>
 </svg>
