@@ -211,7 +211,7 @@ node scripts/epcis.cjs contracts tableReport
 
 | 층위 | 뜻 | 케이스 |
 |---|---|---:|
-| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 35개 |
+| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 36개 |
 | `synthetic-fixture` | 이 프로젝트의 프로파일·정책 선택을 합성 케이스로 고정합니다. | 적합성 스위트 23개, 센서 벤치마크 18개 |
 | `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 583개 |
 | `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 5개, 표준 스냅샷 대조 2건 |
