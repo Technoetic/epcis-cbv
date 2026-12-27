@@ -31,8 +31,9 @@
 }
 ```
 
-파일은 `documentIndex`에 적은 차례대로 줍니다. 첫 파일이 0입니다.
+위의 내용을 `coverage.json`에 저장하고, 공장에서 받은 기록을 `capture.json`이라고 하면 이렇게 실행합니다. 파일은 `documentIndex`에 적은 차례대로 줍니다. 첫 파일이 0입니다.
 
+<!-- verify-docs: skip needs your own manifest and capture file -->
 ```sh
 node scripts/epcis.cjs contracts expectedEventCoverage --manifest coverage.json --file capture.json
 ```

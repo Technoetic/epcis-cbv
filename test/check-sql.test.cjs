@@ -140,6 +140,8 @@ test('T15 judges every connection, and says so when it cannot read one', () => {
   table([
     ['T15', 'pass', 'limit in the call', py("psycopg.connect(os.environ['A'], connect_timeout=5)")],
     ['T15', 'fail', 'the second call has none', py("a = psycopg.connect(os.environ['A'], connect_timeout=5)\nb = psycopg.connect(os.environ['B'])")],
+    ['T15', 'fail', 'a bracket in a string of the call before', py("a = psycopg.connect('options=(')\nb = psycopg.connect(DSN, connect_timeout=T)")],
+    ['T15', 'pass', 'a bracket in a string of the same call', py("psycopg.connect('options=)', connect_timeout=T)")],
     ['T15', 'fail', 'only a parameter has that name', py('def go(dsn, connect_timeout: int = 5):\n    return psycopg.connect(dsn)')],
     ['T15', 'pass', 'limit in the connection text', py("DSN = 'host=db connect_timeout=5'\npsycopg.connect(DSN)")],
     ['T15', 'not_checked', 'JavaScript pool without a visible limit', [F('src/db.js', "const { Pool } = require('pg');\nnew Pool({ connectionString: process.env.DSN });")]],
@@ -245,6 +247,9 @@ test('the other controls read other spellings of the same thing', () => {
     ['T14', 'fail', 'busy_timeout = 0', py(wal.replace('5000', '0'))],
     ['T14', 'pass', 'each connection with its own time', py(two(', timeout=5', ', timeout=5'))],
     ['T14', 'fail', 'only the second connection has a time', py(two('', ', timeout=5'))],
+    ['T14', 'pass', 'one argument per line', py(two('', '').replace(/'d\/x'/g, "\n    'd/x',\n    timeout=30,\n"))],
+    ['T14', 'pass', 'the second connection with one argument per line', py(two(', timeout=30', ',\n    timeout=30,\n'))],
+    ['T14', 'fail', 'PRAGMA on the first connection only', py(`${wal}\nd = sqlite3.connect('d/x', timeout=0)`)],
     ['T14', 'fail', 'module under another name', py("import sqlite3 as db\nc = db.connect('x')\nc.execute('INSERT INTO t VALUES (1)')")],
     ['T14', 'not_checked', 'SQLite in JavaScript', [F('src/buffer.js', "require('better-sqlite3')('x').exec('INSERT INTO q VALUES (1)');")]],
     ['T16', 'pass', 'own names, sound', tenant(SITE)],

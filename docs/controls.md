@@ -152,8 +152,16 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 | ID | 범위 | 심각도 | 무엇을 찾나 | 고치는 기준 | 보지 못하는 것 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `T13` | 일반 | `blocking` | 매개변수를 준 `SET LOCAL app.plant_id = %s`(구문 오류. 값을 직접 끼워 넣는 `psycopg2`에서는 맞는 문장이라 지적하지 않습니다), 세션 전체에 공장을 남기는 `set_config(..., false)` | `SELECT set_config('app.plant_id', %s, true)`를 씁니다. | 정책이 공장 값을 요구하는데 `set_config`가 보이지 않는 수집기, Python·JavaScript가 아닌 코드(`not_checked`) |
-| `T14` | 일반 | `major` | Python `sqlite3` 버퍼의 WAL, `busy_timeout`(또는 `timeout=`), `BEGIN IMMEDIATE`, 폴더 만들기 | 네 가지를 모두 둡니다. | `aiosqlite`, JavaScript의 SQLite(`not_checked`), 전원 차단 시험 |
+| `T14` | 일반 | `major` | Python `sqlite3` 버퍼의 WAL, 연결마다 둔 대기 시간(`timeout=` 또는 `PRAGMA busy_timeout`), `BEGIN IMMEDIATE`, 폴더 만들기 | 네 가지를 모두 둡니다. 대기 시간은 연결마다 0보다 크게 줍니다. | 어느 연결의 것인지 알 수 없는 `PRAGMA busy_timeout`(아래 설명), `aiosqlite`, JavaScript의 SQLite(모두 `not_checked`), 전원 차단 시험 |
 | `T15` | 일반 | `blocking` | `connect_timeout` 없는 `psycopg.connect()`, 파일에 적힌 비밀번호, `COPY` 재전송의 `ON CONFLICT`와 본문 대조 | 접속 제한 시간을 두고, 비밀번호는 환경 변수나 비밀 저장소로 옮깁니다. | 커넥션 풀·SQLAlchemy·JavaScript 드라이버에 제한 시간이 보이지 않으면 `not_checked`. PostgreSQL이나 드라이버의 이름이 없는 코드 파일의 비밀번호, `password`가 아닌 이름의 비밀 |
+
+**`T14`의 대기 시간**: 대기 시간은 연결 하나에만 적용됩니다. 그래서 한 파일에서 여러 번 연결하면 연결마다 따로 판정하고, 대기 시간이 없는 연결의 줄을 알려 줍니다. WAL, `BEGIN IMMEDIATE`, 폴더 만들기는 파일에 한 번 있으면 됩니다.
+
+- **있다고 보는 것**: `sqlite3.connect()`의 `timeout=`이나 둘째 인수, 그리고 같은 함수에서 연결한 뒤 그 변수나 커서로 실행한 `PRAGMA busy_timeout`입니다. 호출을 여러 줄로 써도 됩니다. `self.db = ...`, `with closing(...) as c`, `(c := ...)`도 따라갑니다. `PRAGMA`를 변수에 담아 두거나 목록에 넣고 반복문으로 실행해도 됩니다. 조건문 안의 `PRAGMA`는 실행한 것으로 봅니다.
+- **없다고 보는 것**: SQLite가 0으로 읽는 값입니다. 0, 음수, `False`, 0.001초보다 짧은 시간, 2147483초보다 긴 시간, 무한대가 그렇습니다. 연결한 뒤 `PRAGMA busy_timeout = 0`을 실행하면 `timeout=30`이 있어도 지적합니다. 조건문의 한쪽에서만 0으로 바꿔도 지적합니다. SQL 주석이나 `print()`, 로그 문장에 든 `PRAGMA`는 세지 않습니다.
+- **변수로 준 값**: 있다고 봅니다. 같은 파일에서 그 변수에 0만 넣었으면 없다고 봅니다. 함수의 매개변수이면 같은 파일에서 그 함수를 부르는 곳까지 봅니다. 부르는 곳에 따라 0일 수도 있으면 `not_checked`입니다.
+- **알 수 없는 것(`not_checked`)**: `PRAGMA`가 연결을 인수로 받는 함수, 함수가 돌려준 연결, 다른 메서드에 있거나 여러 연결을 도는 반복문에 있으면 어느 연결의 것인지 알 수 없습니다. 이때 대기 시간이 따로 없는 연결은 판정하지 않습니다. 함께 쓰는 다른 파일에 그런 `PRAGMA`가 있을 때도 같습니다. 파일에 연결이 하나뿐이면 그 연결의 것으로 봅니다. 메모리에 연 것도 연결 하나로 셉니다. 설정을 `**options`로 주거나 `sqlite3.connect`를 부르지 않고 다른 함수에 넘겨도 판정하지 않습니다. `sqlite3.Connection`에서 만든 클래스, `getattr(sqlite3, ...)`로 연 것도 그렇습니다. `connect()`에 `timeout=`을 직접 적으면 판정할 수 있습니다.
+- **보지 않는 연결**: 메모리에 여는 `:memory:`와 `uri=True`를 준 `mode=ro`입니다. `os.environ.get("DB", ":memory:")`처럼 파일일 수도 있으면 봅니다. 조회만 하는 파일도 보지 않습니다.
 
 `T15`가 비밀번호로 보는 것은 다음과 같습니다.
 
