@@ -23,10 +23,10 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs" check --project "<target-root>" -
 
 | State of a control | Meaning |
 |---|---|
-| `pass` | The text the rule looks for is there. The rule reads files, it does not run them. |
-| `fail` | Something is missing or wrong. |
-| `not_applicable` | The control does not belong to this profile. |
-| `not_checked` | Nothing to judge was found. **This is not a pass.** |
+| `pass` | What the rule looks for was read, and nothing is wrong. `evidence` says what was read. Files are read, not run. |
+| `fail` | Something has to be fixed. `findings` gives the file and the line. |
+| `not_applicable` | The project has nothing that this control is about. |
+| `not_checked` | There is, or may be, something to judge, but it could not be read. `reason` says why. **This is not a pass.** |
 
 Exit codes: 0 a verdict was given, 1 wrong command line or project, 2 a finding or hidden characters (only with `--fail-on-finding`), 3 not everything could be checked, with or without that option (a finding comes first: with `--fail-on-finding` it is 2). The rules were written for these two kits and projects made from them. With another schema expect many `not_checked` and a `verdict` of `incomplete`: say that the check gives no answer there, and never report it as passed. Use `--profile full` or `--profile lite` when detection is ambiguous.
 
@@ -54,7 +54,7 @@ Recall queries:
 - q04 changes one mounted row. When a position holds several, it lists them and changes nothing until `old_serial_no`, `old_lot_no` or `old_edge_id` names one. A row may hold an amount of a lot (four bolts): then it also needs `removed_qty`, and the rest stays mounted. Ask the user which part was taken out and how much of it.
 - Confirm that `parent_lot_id` means a physical split. Treat `IDEMPOTENCY_CONFLICT` and SQLite `measurement_conflicts` as discrepancies to reconcile, and preserve original IDs and timestamps.
 
-Collector: `edge_store_and_forward.py status` counts the rows that wait and the rows that were refused, and `rejected` lists the reasons. `requeue` sends a refused row again: use it only after the cause is repaired. `EDGE_SQLITE_PATH` has to name the file that the running collector writes, otherwise the answer is about another store. Exit 3 from these three commands means that there is no store at that path. Without `sslmode=verify-full` or `verify-ca` in `EDGE_PG_DSN` it does not start with a server on another computer. Never suggest `--allow-plaintext` as the repair.
+Collector: `edge_store_and_forward.py status` counts the rows that wait and the rows that were refused, and `rejected` lists the reasons. `requeue` sends a refused row again: use it only after the cause is repaired. When the reason names a value of the row, such as a time without an offset, a person [corrects it first](../../docs/upgrade-0.2.md#rejected). Never guess an offset. `EDGE_SQLITE_PATH` has to name the file that the running collector writes, otherwise the answer is about another store. Exit 3 from these three commands means that there is no store at that path. Without `sslmode=verify-full` or `verify-ca` in `EDGE_PG_DSN` it does not start with a server on another computer. Never suggest `--allow-plaintext` as the repair.
 
 Stop and ask the user before `install.sql`, an upgrade script, `scaffold --force`, q03, q04 or `requeue`: they change data or files.
 

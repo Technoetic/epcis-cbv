@@ -166,7 +166,7 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 | 종료 코드 0 | 명령이 끝났습니다. 검토할 것이 남아 있을 수 있습니다. |
 | 종료 코드 1 | 파일이나 명령이 잘못됐거나, 이 도구가 읽지 못하는 형식입니다. |
 | 종료 코드 2 | 검사 결과가 "아니오"입니다. 낱말이 표준에 맞지 않거나, 해시·서명이 맞지 않거나, 측정값이 정해 준 범위를 벗어난 경우입니다. |
-| 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서를 `validate`, `cbv validate`, `hash`로 검사할 때도 3입니다. |
+| 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서를 검사할 때도 3입니다([명령별 결과](docs/results.md#no-events)). |
 
 자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`, `sensorTraceAnomaly`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
 
@@ -180,7 +180,7 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 | 읽습니다 | 범위 |
 |---|---|
 | EPCIS 2.0 파일 | JSON과 JSON-LD. 파일마다 4 MiB, 한 번에 16개. 사건은 일반 문서 1,000건, 조회 결과 문서 10,000건까지 |
-| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`, 회사 도메인으로 쓴 것 포함)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. 사내 번호 주소는 적힌 그대로 비교합니다. |
+| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`, 회사 도메인으로 쓴 것 포함)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. 사내 번호 주소는 한글과 퍼센트 표기, 서버 이름의 대소문자만 다르면 같은 번호로 봅니다. |
 | 데이터베이스 | 같은 컴퓨터의 PostgreSQL 17 |
 
 | 하지 않습니다 | 대신 쓸 것 |
