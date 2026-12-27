@@ -113,10 +113,10 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7-review.json --ro
 | 빈 Full DB | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/install.sql` |
 | 기본 Full v0.1.0 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_1_0.sql` |
 | 기본 Full v0.2.0 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_2_0.sql` |
-| 기본 Full v0.3.0부터 v0.16.x까지 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_3_0.sql` |
+| 기본 Full v0.3.0부터 v0.17.x까지 | `psql -X -v ON_ERROR_STOP=1 -d "$PGTRACE_LAB_DB" -f kits/full/migrations/from_0_3_0.sql` |
 | Lite | DB 변경이 없습니다. 파일 검사·조회·추적과 실습은 플러그인에서 실행합니다. |
 
-**기존 DB는 이전 스크립트를 실행해야 이 버전의 조회를 쓸 수 있습니다.** 플러그인만 새로 설치하면 DB의 함수와 테이블은 옛 버전 그대로입니다. `mes.shipment_lots`와 `trace.cross_plant_links`가 없어 q01, q02, q09 같은 질의가 오류로 멈춥니다. 세 스크립트는 모두 v0.17.0 스키마로 직접 이전합니다. Superuser로 실행하세요. v0.1.0이 아니면 다른 역할로도 됩니다. [그 역할에 필요한 권한과 바뀌는 것](upgrade-0.2.md#schema-017)을 먼저 읽으세요. 플러그인의 옛 이름을 쓰던 분은 [전환 안내](rename.md)도 확인합니다.
+**기존 DB는 이전 스크립트를 실행해야 이 버전의 조회를 쓸 수 있습니다.** 플러그인만 새로 설치하면 DB의 함수와 테이블은 옛 버전 그대로입니다. `mes.shipment_lots`와 `trace.cross_plant_links`가 없어 q01, q02, q09 같은 질의가 오류로 멈춥니다. 세 스크립트는 모두 v0.18.0 스키마로 직접 이전합니다. Superuser로 실행하세요. v0.1.0이 아니면 다른 역할로도 됩니다. [그 역할에 필요한 권한과 바뀌는 것](upgrade-0.2.md#schema-017)을 먼저 읽으세요. 플러그인의 옛 이름을 쓰던 분은 [전환 안내](rename.md)도 확인합니다.
 
 대상 서버가 수정된 스키마라면 역할·소유자·제약·정책을 먼저 비교합니다. 백업을 복구한 사본에서 기존 행, 매핑과 감사 이력을 확인하고 쓰기를 중단한 뒤 실행합니다. 실패 시 트랜잭션은 롤백됩니다. 커밋 후 원상 복구는 검증한 백업과 이전 애플리케이션으로 합니다. 스캐폴딩으로 기존 DB를 이전할 수는 없습니다.
 
@@ -452,3 +452,20 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 `contracts expectedEventCoverage --manifest coverage.json --file capture.json`은 있어야 할 사건을 적은 목록과 문서를 대조합니다. 목록에는 공장, 로트, 사건 유형, 업무 단계, 기간, 건수를 적습니다. 읽지 못해 알 수 없는 것은 빠졌다고 하지 않고 이유를 따로 적습니다. [기록 완전성 안내](expected-event-coverage.md)
 
 GS1이 공개한 JSON Schema와 SHACL 파일로 따로 검사하는 [파이썬 프로그램](shacl-diagnostic.md)도 있습니다. 선택 사항이며 `validate`나 GS1 인증을 대신하지 않습니다.
+
+<a id="reconcile"></a>
+## 다자·스냅샷 대조, 동시 출현 통계 통제, W3C PROV-JSON (v0.17.0)
+
+모두 옵트인 기능이며 기본 출력과 PostgreSQL 17 스키마는 바꾸지 않습니다.
+
+```sh
+node scripts/epcis.cjs contracts partnerReconcile --left partner-a.json --right partner-b.json --clock-skew-sec 60 --unit-tolerance 0.001 --fail-on-review
+node scripts/epcis.cjs contracts snapshotRevisit --before day1.json --after day2.json --fail-on-review
+node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json --null-control --seed 42 --min-independent-runs 3
+node scripts/epcis.cjs contracts validationReceipt --file kits/full/examples/epcis/r7.json --format prov-json
+```
+
+- **`partnerReconcile` (`--left` / `--right`)**: 두 거래처 문서 집합을 대조해 `matched`, `appeared`, `vanished`, `explainedDifferences`(EPC URN↔Digital Link 표기 동일, `--clock-skew-sec` 이내 시차, Rec 20 단위 환산 일치, `errorDeclaration` 철회)와 `unexplainedConflicts`(`nUnexplained`, `needsConfirmation`)를 분리합니다. 집합 관계(`catalogRelationship`: `equal|subset|superset|disjoint|overlapping`)와 실행한 점검별 결과(`checked[]`)를 함께 남깁니다.
+- **`snapshotRevisit` (`--before` / `--after`)**: 이전 스냅샷과 이후 스냅샷을 비교합니다. `errorDeclaration` 없이 기존 유효 사건이 사라지면 `UNEXPLAINED_VANISHED` 충돌로 표시하고 `needsConfirmation: true`로 올립니다.
+- **`lotCooccurrence --null-control`**: 단일 맥락 쌍은 `pairReadiness: "no_claim"`으로 낮추고, `--min-independent-runs`(기본 3) 이상 반복된 쌍은 결정론적 시드(`--seed`) 치환 귀무 분포(`empiricalPValue`, `permutationNullMean`)와 FAERS형 로그우도비(`llr`, `llrNull95`)를 함께 계산합니다. 통계 필터일 뿐 인과·오염의 증거가 아닙니다.
+- **`--format prov-json`**: `validationReceipt`, `judgmentProfile`, `partnerReconcile`, `snapshotRevisit` 결과를 W3C PROV-JSON(`prefix`, `entity`, `activity`, `agent`, `wasGeneratedBy`, `used`, `wasDerivedFrom`, `wasAssociatedWith`)으로 감싸 내보냅니다. [참고문헌](references.md#evidence-v0170)

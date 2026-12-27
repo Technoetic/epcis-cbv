@@ -188,7 +188,7 @@ test('noise and correlation raise few false alarms, and the detector still finds
     }
     return hits / runs;
   };
-  assert.ok(share(.3, .8, 36) <= .05); // 0.52 before v0.17.0
+  assert.ok(share(.3, .8, 36) <= .05); // 0.52 before v0.18.0
   assert.ok(share(.3, .8, 144) <= .08); // 0.90
   assert.ok(share(.5, 0, 36) <= .10); // 0.27
   assert.ok(share(.12, 0, 36, i => i >= 15 && i < 22 ? 1.05 : 0) >= .85);

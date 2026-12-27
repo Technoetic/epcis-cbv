@@ -4,7 +4,7 @@
 -- Expected result: 0 rows from BOTH checks = 100% internal chain integrity.
 -- The NOTICE says how many rows were checked. An application role sees one plant
 -- or nothing, so for such a role this script stops with an error.
--- Rows written before 0.17 carry hash version 1 and are checked by that rule.
+-- Rows written before 0.18 carry hash version 1 and are checked by that rule.
 -- ==============================================================================
 
 DO $scope$

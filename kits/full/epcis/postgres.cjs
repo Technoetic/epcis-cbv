@@ -239,7 +239,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
       // and ordering use the same implementation as local file queries.
       const here = ([k]) => /^(order|eventCountLimit|maxEventCount|EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k);
       const parts = Object.entries(filter), core = Object.fromEntries(parts.filter(x => !here(x)));
-      // Kits before 0.17 compare a term with cbv: as plain text, so ask for both.
+      // Kits before 0.18 compare a term with cbv: as plain text, so ask for both.
       for (const [k, kind] of Object.entries({ EQ_bizStep: 'BizStep', EQ_disposition: 'Disp', EQ_errorReason: 'ER' })) {
         if (Object.hasOwn(core, k)) core[k] = core[k].flatMap(v => { const t = term(kind, v); return TERMS[kind].includes(t) ? [t, 'cbv:' + kind + '-' + t] : [v]; });
       }

@@ -81,7 +81,7 @@ psql -X -d mes_traceability -f sql/queries/q06_audit_integrity_verify.sql
 |---|---|
 | 0.1.0 | `migrations/from_0_1_0.sql` |
 | 0.2.0 | `migrations/from_0_2_0.sql` |
-| 0.3.0부터 0.16.x까지 | `migrations/from_0_3_0.sql` |
+| 0.3.0부터 0.17.x까지 | `migrations/from_0_3_0.sql` |
 
 Superuser로 실행하세요. v0.2.0부터는 `BYPASSRLS`가 있고 `trace_owner`와 `trace_ri_guard`의 구성원인 역할로도 됩니다. 권한이 모자라면 스크립트가 시작할 때 멈추고 필요한 `GRANT`를 알려 줍니다.
 

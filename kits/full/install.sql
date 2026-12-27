@@ -18,5 +18,5 @@ BEGIN;
 \ir sql/05_rls_and_grants.sql
 \ir sql/06_autovacuum.sql
 ALTER TABLE master.items VALIDATE CONSTRAINT ck_items_gtin14_check_digit;
-COMMENT ON SCHEMA trace IS 'EPCIS & CBV Full kit, database schema 0.17';
+COMMENT ON SCHEMA trace IS 'EPCIS & CBV Full kit, database schema 0.18';
 COMMIT;

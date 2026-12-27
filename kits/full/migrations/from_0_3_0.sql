@@ -1,4 +1,4 @@
--- Upgrade a stock Full kit of 0.3.0 to 0.16.x to database schema 0.17. The SQL
+-- Upgrade a stock Full kit of 0.3.0 to 0.17.x to database schema 0.18. The SQL
 -- did not change between those releases. Run as installation administrator.
 -- First rehearse on a restored copy. Pause writers and back up the database.
 --
@@ -10,5 +10,5 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 \ir check_role.sql
-\ir steps_0_17_0.sql
+\ir steps_0_18_0.sql
 COMMIT;

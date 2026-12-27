@@ -25,7 +25,7 @@ function bodyOf(name) {
   assert.ok(start >= 0, name);
   return source.slice(start, source.indexOf('\n}\n', start));
 }
-const HELPERS = ['signingOptions', 'verifyKeyOptions', 'maskOptions', 'gcpOptions', 'outputReview'];
+const HELPERS = ['signingOptions', 'verifyKeyOptions', 'maskOptions', 'gcpOptions', 'outputReview', 'formatOf'];
 
 // Text of the code that answers one command.
 function codeOf(command, name) {

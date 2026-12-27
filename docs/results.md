@@ -322,7 +322,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 오류 선언이 가리키는 원래 사건이나 대체 사건이 없습니다. | 그 사건을 먼저 저장하거나 같은 문서에 넣습니다. |
 | 이미 다른 선언으로 취소한 사건입니다. | 대체 사건도 틀렸다면 대체 사건을 취소합니다. |
 | 접두사가 이 공장에 다른 주소로 저장돼 있습니다. | 이 문서에서는 다른 접두사를 씁니다. |
-| 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-017)를 실행하고 다시 저장합니다. |
+| 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-018)를 실행하고 다시 저장합니다. |
 
 문서의 `epcisBody`에 `eventList` 말고 다른 필드가 있으면 `capture`와 `serve`는 아무것도 저장하지 않고 `Unsupported`로 거절합니다. 데이터베이스에는 `eventList`의 사건만 남으므로, 받아 두면 나중에 `trace --db`가 빠진 사건을 알릴 수 없기 때문입니다. 안내에 나온 필드가 사건 목록이면 사건을 `eventList`로 옮기고, 아니면 그 필드를 지운 뒤 다시 저장하세요.
 

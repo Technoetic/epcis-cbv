@@ -184,13 +184,212 @@ def inspect(document, ref):
     return result
 
 
+MAX_DATASET_FILES = 64
+
+
+def _match_biz_step(value, target):
+    if not isinstance(value, str):
+        return False
+    return (value == target or
+            value.endswith(f"/BizStep-{target}") or
+            value.endswith(f":bizstep:{target}"))
+
+
+def _extract_extension_prefixes(document):
+    ctx = document.get("@context")
+    items = ctx if isinstance(ctx, list) else ([ctx] if ctx is not None else [])
+    prefixes = {}
+    for item in items:
+        if isinstance(item, dict):
+            for key, val in item.items():
+                if isinstance(key, str) and not key.startswith("@") and isinstance(val, str):
+                    prefixes[key] = val
+    return prefixes
+
+
+def _canonical_event_body(event):
+    body = {k: v for k, v in event.items() if k != "recordTime"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def inspect_dataset(documents, ref=None, names=None):
+    """Opt-in multi-graph SHACL-DS dataset diagnostic (arXiv:2505.09198).
+
+    Each input EPCIS document is treated as a distinct named graph
+    (`urn:epcis:dataset:graph:<idx>`). Checks cross-graph invariants without
+    altering the pinned single-document official SHACL behavior.
+    """
+    if not isinstance(documents, list) or len(documents) < 1 or len(documents) > MAX_DATASET_FILES:
+        raise ValueError(f"dataset diagnostic requires 1..{MAX_DATASET_FILES} documents")
+    graphs = []
+    # Track assertions across named graphs
+    assertions_by_id = {}   # eventID -> list of (graph_iri, canonical_body)
+    declarations_by_id = {} # eventID -> list of (graph_iri, corrective_ids)
+    prefixes_by_key = {}    # prefix -> dict(uri -> list of graph_iri)
+    ship_events = []        # (eventID, epc)
+    recv_events = []        # (eventID, epc, graph_iri)
+
+    for idx, doc in enumerate(documents):
+        graph_iri = f"urn:epcis:dataset:graph:{idx}"
+        doc_bytes = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        doc_sha = hashlib.sha256(doc_bytes).hexdigest()
+        declared = declared_counts(doc)
+        entry = {
+            "graph": graph_iri,
+            "source": names[idx] if names and idx < len(names) else f"doc-{idx}",
+            "sha256": doc_sha,
+            "declared": declared,
+        }
+        if ref is not None:
+            entry["singleGraph"] = inspect(doc, ref)
+        graphs.append(entry)
+
+        for prefix, ns_uri in _extract_extension_prefixes(doc).items():
+            prefixes_by_key.setdefault(prefix, {}).setdefault(ns_uri, []).append(graph_iri)
+
+        body = doc.get("epcisBody") if isinstance(doc, dict) else None
+        events = body.get("eventList") if isinstance(body, dict) and isinstance(body.get("eventList"), list) else []
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            eid = ev.get("eventID")
+            is_decl = "errorDeclaration" in ev
+            if isinstance(eid, str) and eid:
+                if is_decl:
+                    ed = ev.get("errorDeclaration") or {}
+                    corr = ed.get("correctiveEventIDs") if isinstance(ed, dict) else []
+                    corr_list = [c for c in corr if isinstance(c, str)] if isinstance(corr, list) else []
+                    declarations_by_id.setdefault(eid, []).append((graph_iri, corr_list))
+                else:
+                    assertions_by_id.setdefault(eid, []).append((graph_iri, _canonical_event_body(ev)))
+
+            if is_decl:
+                continue
+            biz_step = ev.get("bizStep")
+            epc_list = ev.get("epcList") if isinstance(ev.get("epcList"), list) else []
+            if _match_biz_step(biz_step, "shipping") or _match_biz_step(biz_step, "departing"):
+                for epc in epc_list:
+                    if isinstance(epc, str):
+                        ship_events.append((eid, epc))
+            elif _match_biz_step(biz_step, "receiving"):
+                for epc in epc_list:
+                    if isinstance(epc, str):
+                        recv_events.append((eid, epc, graph_iri))
+
+    # Exclude retracted events (those covered by an errorDeclaration) from effective shipping/receiving sets
+    retracted_ids = set(declarations_by_id.keys())
+    shipped_epcs = {epc for eid, epc in ship_events if not (isinstance(eid, str) and eid in retracted_ids)}
+    received_epcs = [(epc, graph_iri, eid) for eid, epc, graph_iri in recv_events
+                     if not (isinstance(eid, str) and eid in retracted_ids)]
+
+    violations = []
+    advisories = []
+
+    # 1. Cross-graph conflicting event payloads for the same eventID
+    for eid in sorted(assertions_by_id):
+        rows = assertions_by_id[eid]
+        distinct_bodies = {b for _, b in rows}
+        distinct_graphs = sorted({g for g, _ in rows})
+        if len(distinct_bodies) > 1 and len(distinct_graphs) > 1:
+            violations.append({
+                "constraint": "CROSS_GRAPH_EVENT_CONFLICT",
+                "eventID": eid,
+                "graphs": distinct_graphs,
+                "detail": "same eventID appears in multiple named graphs with conflicting payloads",
+            })
+
+    # 2. Cross-graph dangling errorDeclaration / correctiveEventIDs
+    for eid in sorted(declarations_by_id):
+        if eid not in assertions_by_id:
+            violations.append({
+                "constraint": "CROSS_GRAPH_MISSING_ORIGINAL",
+                "eventID": eid,
+                "graphs": sorted({g for g, _ in declarations_by_id[eid]}),
+                "detail": "errorDeclaration retracts an eventID absent from all named graphs in the dataset",
+            })
+        for graph_iri, corr_ids in declarations_by_id[eid]:
+            for cid in corr_ids:
+                if cid not in assertions_by_id:
+                    violations.append({
+                        "constraint": "CROSS_GRAPH_DANGLING_CORRECTION",
+                        "eventID": eid,
+                        "correctiveEventID": cid,
+                        "graphs": [graph_iri],
+                        "detail": "errorDeclaration references a correctiveEventID absent from all named graphs",
+                    })
+
+    # 3. Cross-graph extension context prefix drift
+    for prefix in sorted(prefixes_by_key):
+        bindings = prefixes_by_key[prefix]
+        if len(bindings) > 1:
+            violations.append({
+                "constraint": "CROSS_GRAPH_CONTEXT_DRIFT",
+                "prefix": prefix,
+                "bindings": {uri: sorted(set(gs)) for uri, gs in sorted(bindings.items())},
+                "detail": "same extension prefix resolves to different namespace URIs across named graphs",
+            })
+
+    # 4. Cross-graph receiving without prior effective shipping in dataset (advisory only)
+    for epc, graph_iri, eid in sorted(received_epcs, key=lambda item: (item[0], item[1], item[2] or "")):
+        if epc not in shipped_epcs:
+            advisories.append({
+                "constraint": "CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT",
+                "epc": epc,
+                "graph": graph_iri,
+                "eventID": eid,
+                "detail": "receiving event references an EPC with no matching effective shipping/departing event in the dataset",
+            })
+
+    return {
+        "report": "epcis-shacl-ds-diagnostic/v1",
+        "mode": "dataset",
+        "graphCount": len(graphs),
+        "perGraphOfficialShacl": "evaluated" if ref is not None else "not_requested",
+        "graphs": graphs,
+        "shaclDs": {
+            "status": "violation" if violations else "no_violation",
+            "violationCount": len(violations),
+            "advisoryCount": len(advisories),
+            "violations": violations,
+            "advisories": advisories,
+        },
+        "caveat": "Dataset-level SHACL-DS cross-graph checks inspect structural/referential consistency across supplied named graphs offline; passing does not certify GS1 conformance or physical movement.",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--local", type=Path, required=True, help="Directory of three pinned GS1 artifacts")
-    parser.add_argument("--file", type=Path, required=True, help="One capture JSON document")
+    parser.add_argument("--local", type=Path, required=False, help="Directory of three pinned GS1 artifacts")
+    parser.add_argument("--file", type=Path, action="append", required=True, help="Capture JSON document (repeat with --dataset)")
+    parser.add_argument("--dataset", action="store_true", help="Run multi-graph SHACL-DS dataset diagnostic across supplied --file graphs")
     args = parser.parse_args()
     try:
-        result = inspect(load_document(args.file), references(args.local))
+        if args.dataset:
+            if len(args.file) > MAX_DATASET_FILES:
+                raise ValueError(f"dataset diagnostic supports at most {MAX_DATASET_FILES} --file arguments")
+            ref = references(args.local) if args.local else None
+            docs = [load_document(p) for p in args.file]
+            result = inspect_dataset(docs, ref=ref, names=[p.name for p in args.file])
+            print(json.dumps(result, indent=2))
+            if ref is not None:
+                single_violation = False
+                for g in result["graphs"]:
+                    sg = g["singleGraph"]
+                    if (sg["coverage"]["status"] != "count_match" or
+                            sg["officialShacl"]["status"] not in ("violation", "no_violation")):
+                        return 2
+                    if any(sg[k]["status"] == "violation" for k in ("jsonSchema", "officialShacl", "isolatedEventTime")):
+                        single_violation = True
+                if single_violation or result["shaclDs"]["status"] == "violation":
+                    return 1
+                return 0
+            return 1 if result["shaclDs"]["status"] == "violation" else 0
+
+        if len(args.file) != 1:
+            raise ValueError("multiple --file arguments require --dataset")
+        if args.local is None:
+            raise ValueError("--local is required unless --dataset is specified")
+        result = inspect(load_document(args.file[0]), references(args.local))
     except Exception as error:
         print(json.dumps({"report": "epcis-shacl-diagnostic/v1", "status": "input_or_engine_error",
                           "errorType": type(error).__name__, "message": str(error)

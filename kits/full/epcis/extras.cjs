@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
-const { MAX_RECEIPT_BYTES, readJSON, readReceipt, receiptText, reviewLine } = require('./input.cjs');
+const { MAX_RECEIPT_BYTES, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine } = require('./input.cjs');
 const { history } = require('./history.cjs');
 const { queryInFull, withID } = require('./eventid.cjs');
 const { foldState } = require('./fold.cjs');
@@ -11,6 +11,9 @@ const {
   toDigitalLink, toUrn, translate, inspectIdentifier, schemes,
 } = require('./digitallink.cjs');
 const { wrapDte, verifyDte, maskEvents, verifyConnectivity, isEmpty } = require('./dte.cjs');
+const { sdSignDte, sdDisclose, sdVerifyDte } = require('./sdjwt.cjs');
+const { partnerReconcile, snapshotRevisit } = require('./reconcile.cjs');
+const { toProvJson } = require('./prov.cjs');
 const { readSecretFile, writeSecretFile } = require('./masking.cjs');
 const {
   asWarnings, disclosureForLocalQuery,
@@ -42,10 +45,17 @@ function outputFile(value, what) {
 }
 
 // A report that can miss something: one line on stderr, and exit 2 if asked.
-function outputReview(report, opts) {
-  output(report);
+function outputReview(report, opts, format = x => x) {
+  output(format(report));
   reviewLine(report);
   if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
+}
+
+// The same content as a provenance record. The verdict and what is said on
+// stderr do not depend on it.
+function formatOf(opts, kind) {
+  check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format), 'format', 'expected json or prov-json', 'InvalidInput');
+  return opts.format === 'prov-json' ? report => toProvJson(report, { kind }) : undefined;
 }
 
 // The same for a report that keeps its warnings in a disclosure.
@@ -327,6 +337,65 @@ function runDte(args) {
     if (!result.linked) process.exitCode = result.alerts.some(x => x.reason === 'NO_EVENTS') ? 3 : 2;
     return;
   }
+  if (sub === 'sd-sign') {
+    const { opts, reps } = parseArgs(rest, accepted('dte', sub));
+    check(reps.file && reps.file.length, 'file', 'supply 1..16 EPCIS documents', 'InvalidInput');
+    check(opts.id, 'id', 'supply --id <credential URI>', 'InvalidInput');
+    check(opts.issuer, 'issuer', 'supply --issuer <DID>', 'InvalidInput');
+    check(opts['issuer-name'], 'issuer-name', 'supply --issuer-name <name>', 'InvalidInput');
+    check(opts['sign-key'], 'sign-key', 'supply --sign-key <key.pem|jwk>', 'InvalidInput');
+    check(opts['verification-method'], 'verification-method', 'supply --verification-method <URI>', 'InvalidInput');
+    const files = readFiles(reps.file);
+    const decoys = numberOpt(opts, 'decoys');
+    const sdJwt = sdSignDte(files.map(x => x.doc), {
+      id: opts.id,
+      issuer: opts.issuer,
+      issuerName: opts['issuer-name'],
+      name: opts.name,
+      validFrom: opts['valid-from'],
+      validUntil: opts['valid-until'],
+      untpContext: opts['untp-context'],
+      signKey: readKeyFile(opts['sign-key'], 'private'),
+      verificationMethod: opts['verification-method'],
+      ...(opts.created !== undefined ? { created: opts.created } : {}),
+      ...(reps['disclose-field'] && reps['disclose-field'].length ? { discloseFields: reps['disclose-field'] } : {}),
+      ...(opts['disclose-all'] ? { discloseAll: true } : {}),
+      ...(decoys !== undefined ? { decoys } : {}),
+    });
+    outputFile(sdJwt, 'sd-jwt');
+    reviewEmpty(files);
+    return;
+  }
+  if (sub === 'sd-disclose') {
+    const { opts, reps } = parseArgs(rest, accepted('dte', sub));
+    check(opts.file, 'file', 'supply --file <sdjwt.json>', 'InvalidInput');
+    const input = readSdJwtInput(opts.file);
+    const derived = sdDisclose(input, {
+      ...(reps.reveal && reps.reveal.length ? { reveal: reps.reveal } : {}),
+      ...(reps.hide && reps.hide.length ? { hide: reps.hide } : {}),
+    });
+    outputFile(derived, 'sd-jwt');
+    return;
+  }
+  if (sub === 'sd-verify') {
+    const { opts, reps } = parseArgs(rest, accepted('dte', sub));
+    check(opts.file, 'file', 'supply --file <sdjwt.json>', 'InvalidInput');
+    const input = readSdJwtInput(opts.file);
+    const sourceDocs = reps.source && reps.source.length ? documentsOf(readFiles(reps.source)) : undefined;
+    check(opts['verify-key'] !== undefined || (opts['key-owner'] === undefined && opts['verification-method'] === undefined),
+      'verify-key', '--key-owner and --verification-method require --verify-key', 'InvalidInput');
+    const report = sdVerifyDte(input, {
+      ...(sourceDocs ? { documents: sourceDocs } : {}),
+      ...(opts.at !== undefined ? { at: opts.at } : {}),
+      ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
+      ...(opts['key-owner'] !== undefined ? { keyOwner: opts['key-owner'] } : {}),
+      ...(opts['verification-method'] !== undefined ? { expectedVerificationMethod: opts['verification-method'] } : {}),
+    });
+    output(report);
+    reviewLine(report);
+    process.exitCode = trustExitCode(report, opts['require-authenticated']);
+    return;
+  }
   throw new ProfileError('dte', names('dte'), 'InvalidInput');
 }
 
@@ -383,9 +452,10 @@ function runContracts(args) {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.mask || (opts['secret-file'] === undefined && !opts['allow-guessable']), 'mask',
       '--secret-file and --allow-guessable require --mask', 'InvalidInput');
+    const format = formatOf(opts, 'validationReceipt');
     const docs = documentsOf(readFiles(reps.file || []));
     return validate(docs, opts.profile || 'compliant',
-      { receipt: true, ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
+      { receipt: true, format, ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
   }
   if (name === 'verifyReceipt') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
@@ -595,14 +665,16 @@ function runContracts(args) {
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
     check(!(opts.profile && opts['profile-file']), 'profile',
       'supply --profile or --profile-file, not both', 'InvalidInput');
+    const format = formatOf(opts, 'judgmentProfile');
     const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
-    outputReview(judge(docs, { root: opts.root,
+    const report = judge(docs, { root: opts.root,
       profile: opts['profile-file'] ? readJSON(opts['profile-file']) : opts.profile || 'baseline',
       ...(budget !== undefined ? { budget } : {}),
       ...(reps.exclude?.length ? { exclude: reps.exclude } : {}),
       maskOptions: maskOptions(opts),
-      ...signingOptions(opts) }), opts);
+      ...signingOptions(opts) });
+    outputReview(report, opts, format);
     return;
   }
   if (name === 'judgmentStaleness') {
@@ -648,11 +720,20 @@ function runContracts(args) {
         if (v !== undefined) adjust[key] = v;
       }
     }
+    const seed = numberOpt(opts, 'seed');
+    const permutations = numberOpt(opts, 'permutations');
+    const minIndependentRuns = numberOpt(opts, 'min-independent-runs');
+    check(opts['null-control'] || (seed === undefined && permutations === undefined && minIndependentRuns === undefined),
+      'null-control', '--seed, --permutations and --min-independent-runs require --null-control', 'InvalidInput');
     const result = lotCooccurrence(docs, {
       root: opts.root, window, resources,
       ...(minCount !== undefined ? { minCount } : {}),
       ...(rareThreshold !== undefined ? { rareThreshold } : {}),
       ...(adjust !== undefined ? { adjust } : {}),
+      ...(opts['null-control'] ? { nullControl: true } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(permutations !== undefined ? { permutations } : {}),
+      ...(minIndependentRuns !== undefined ? { minIndependentRuns } : {}),
       ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
@@ -706,7 +787,7 @@ function runContracts(args) {
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const numeric = {};
     for (const key of ['window-size', 'step', 'k', 'min-points', 'threshold', 'time-gap-factor',
-      'warmup', 'min-shift', 'scale-floor', 'target']) {
+      'warmup', 'min-shift', 'scale-floor', 'target', 'defrost-fap', 'drift-threshold']) {
       const v = numberOpt(opts, key);
       if (v !== undefined) numeric[key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
     }
@@ -725,6 +806,8 @@ function runContracts(args) {
       ...(opts.classify ? { classify: true } : {}),
       ...(opts['score-axes'] ? { scoreAxes: true } : {}),
       ...(opts['interval-weighted'] ? { intervalWeighted: true } : {}),
+      ...(opts['periodic-defrost'] ? { periodicDefrost: true } : {}),
+      ...(opts['cross-sensor-drift'] ? { crossSensorDrift: true } : {}),
       ...(scoreBands !== undefined ? { scoreBands } : {}),
       ...(calibration !== undefined ? { calibration } : {}),
       ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
@@ -740,6 +823,34 @@ function runContracts(args) {
     if (limitCheck) process.exitCode = { within: 0, exceeded: 2 }[limitCheck.verdict] ?? 3;
     // 2 and 3 of a verdict say already that somebody has to look.
     if (reviewRequired && opts['fail-on-review'] && !process.exitCode) process.exitCode = 2;
+    return;
+  }
+  if (name === 'partnerReconcile') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const format = formatOf(opts, 'partnerReconcile');
+    const leftDocs = documentsOf(readFiles(reps.left || []));
+    const rightDocs = documentsOf(readFiles(reps.right || []));
+    const clockSkewSec = numberOpt(opts, 'clock-skew-sec');
+    const unitTolerance = numberOpt(opts, 'unit-tolerance');
+    const report = partnerReconcile(leftDocs, rightDocs, {
+      ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
+      ...(unitTolerance !== undefined ? { unitTolerance } : {}),
+    });
+    outputReview(report, opts, format);
+    return;
+  }
+  if (name === 'snapshotRevisit') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const format = formatOf(opts, 'snapshotRevisit');
+    const beforeDocs = documentsOf(readFiles(reps.before || []));
+    const afterDocs = documentsOf(readFiles(reps.after || []));
+    const clockSkewSec = numberOpt(opts, 'clock-skew-sec');
+    const unitTolerance = numberOpt(opts, 'unit-tolerance');
+    const report = snapshotRevisit(beforeDocs, afterDocs, {
+      ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
+      ...(unitTolerance !== undefined ? { unitTolerance } : {}),
+    });
+    outputReview(report, opts, format);
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

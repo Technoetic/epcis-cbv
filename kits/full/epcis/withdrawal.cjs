@@ -24,7 +24,7 @@ const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse
   'PartyInOtherScheme PercentilePair PlaceInOtherScheme PrivateTerm RawTag ReceivingInTransit RemovedTerm ReservedNamespace SensorFieldTwice SensorTimeAfterEvent SubstanceIdentifier ' +
   'TaxonomyIdentifier TransactionInOtherScheme UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownCbvAttribute UnknownTerm UnreadField ' +
   'UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
-// Codes of rules that are gone. v0.17.0 reads https://gs1.org/voc/, which CBV
+// Codes of rules that are gone. v0.18.0 reads https://gs1.org/voc/, which CBV
 // 2.0 itself uses, as the measurement types of the standard.
 const RETIRED = ['LegacyVocNamespace'];
 

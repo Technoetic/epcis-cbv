@@ -1,4 +1,4 @@
--- Full 0.1.0 -> database schema 0.17. Run as installation administrator in a maintenance
+-- Full 0.1.0 -> database schema 0.18. Run as installation administrator in a maintenance
 -- window after backup, testing on a restored copy, and pausing writers.
 -- This targets the stock v0.1.0 schema. No demo rows are added or deleted.
 \set ON_ERROR_STOP on
@@ -63,5 +63,5 @@ ALTER FUNCTION trace.protect_referenced_calibration() OWNER TO trace_owner;
 \ir ../sql/03_epcis.sql
 \ir ../sql/03_epcis_capture.sql
 \ir ../sql/03_epcis_query.sql
-\ir steps_0_17_0.sql
+\ir steps_0_18_0.sql
 COMMIT;

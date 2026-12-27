@@ -59,9 +59,9 @@ function documentsOf(files) {
 
 // Prints a verdict, or a receipt of it, for cbv validate, validate --cbv and
 // contracts validationReceipt. They must not answer differently.
-function validate(docs, mode, { receipt, ...options } = {}) {
+function validate(docs, mode, { receipt, format = x => x, ...options } = {}) {
   const result = receipt ? validationReceipt(docs, mode, options) : review(docs, mode);
-  const text = receipt ? receiptText(result) : JSON.stringify(result, null, 2);
+  const text = receipt ? receiptText(format(result)) : JSON.stringify(result, null, 2);
   if (!result.valid) process.exitCode = 2;
   else if (!result.events) process.exitCode = 3; // nothing was checked
   console.log(text);

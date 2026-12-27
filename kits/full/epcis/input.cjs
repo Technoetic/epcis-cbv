@@ -122,6 +122,30 @@ function readReceipt(file) {
   return readLimited(file, MAX_RECEIPT_BYTES, 'Issue it for fewer documents at a time');
 }
 
+// Single-pass bounded reader for SD-JWT artifacts (either JSON object or compact text).
+function readSdJwtInput(file) {
+  check(typeof file === 'string' && file.length > 0, 'file', 'supply a local SD-JWT file path', 'InvalidInput');
+  let stat;
+  try { stat = fs.lstatSync(file); } catch {
+    throw new ProfileError(file, 'SD-JWT file not found', 'InvalidInput');
+  }
+  check(stat.isFile(), 'file', 'expected a regular SD-JWT file', 'InvalidInput');
+  check(stat.size > 0 && stat.size <= MAX_RECEIPT_BYTES, 'file',
+    path.basename(file) + ' must be a non-empty file of at most ' + (MAX_RECEIPT_BYTES / 1024 / 1024) + ' MiB',
+    stat.size > MAX_RECEIPT_BYTES ? 'TooLarge' : 'InvalidInput');
+  const bytes = fs.readFileSync(file);
+  check(bytes.length <= MAX_RECEIPT_BYTES, 'file', 'SD-JWT file exceeds size limit', 'TooLarge');
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new ProfileError('file', 'invalid UTF-8', 'InvalidInput'); }
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
+  check(trimmed.length > 0, 'file', 'SD-JWT file is empty', 'InvalidInput');
+  if (trimmed.startsWith('{')) {
+    return parseJSON(Buffer.from(trimmed, 'utf8'), MAX_RECEIPT_BYTES);
+  }
+  return trimmed;
+}
+
 // Refuse to issue what readReceipt could not read back.
 function receiptText(value, what = 'receipt', advice = 'issue receipts for fewer documents at a time or without the masked events') {
   const fits = ok => check(ok, what, 'larger than ' + MAX_RECEIPT_BYTES / 1024 / 1024 + ' MiB, ' + advice, 'TooLarge');
@@ -186,4 +210,4 @@ async function capture(store, doc, policy = 'rollback', cbv) {
   return { ...stats, rejected: errors.length, errors: errors.sort((a, b) => a.index - b.index) };
 }
 
-module.exports = { MAX_BYTES, parseJSON, readJSON, readReceipt, receiptText, reviewLine, MAX_RECEIPT_BYTES, capture };
+module.exports = { MAX_BYTES, parseJSON, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine, MAX_RECEIPT_BYTES, capture };

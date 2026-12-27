@@ -14,6 +14,7 @@ const { validationReceipt, verifyReceipt } = require('../kits/full/epcis/assuran
 const { wrapDte, maskEvents, verifyConnectivity } = require('../kits/full/epcis/dte.cjs');
 const { auditDocumentUnits } = require('../kits/full/epcis/cbv/unit-convert.cjs');
 const { createEd25519KeyPair } = require('../kits/full/epcis/signing.cjs');
+const { sdSignDte } = require('../kits/full/epcis/sdjwt.cjs');
 
 const full = JSON.parse(fs.readFileSync(path.join(__dirname, '../kits/full/examples/epcis/r7.json'), 'utf8'));
 const empty = { ...full, epcisBody: { eventList: [] } };
@@ -45,13 +46,14 @@ function folder(t) {
     return file;
   };
   const pair = createEd25519KeyPair();
-  return { put, key: put('key.pem', pair.privateKeyPem) };
+  const issued = sdSignDte([full], { id: 'https://example.org/dte/1', issuer: ISSUER, issuerName: 'Example Org', signKey: pair.privateKey, verificationMethod: ISSUER + '#key-1' });
+  return { put, key: put('key.pem', pair.privateKeyPem), sdJwt: put('sd-jwt.json', issued) };
 }
 
 const WRAP = ['--id', 'https://example.org/dte/1', '--issuer', ISSUER, '--issuer-name', 'Example Org'];
 // Every command that reads documents: its arguments, the exit code for one
 // without events, and what stderr has to name.
-function calls({ put, key }, doc) {
+function calls({ put, key, sdJwt }, doc) {
   const file = ['--file', put('document.json', doc)], root = ['--root', LOT], sign = ['--sign-key', key, '--verification-method', ISSUER + '#key-1'];
   const receipt = ['--receipt', put('receipt.json', validationReceipt([doc]).receipt)];
   const manifest = put('manifest.json', { schema: 'epcis-coverage-manifest/v1', sources: [{ id: 'line', plant: 'p', documentIndex: 0 }],
@@ -85,6 +87,11 @@ function calls({ put, key }, doc) {
     'dte mask': [['dte', 'mask', ...file, '--allow-guessable'], 0, 'NO_EVENTS, GUESSABLE_HASHES'],
     'dte verify --source': [['dte', 'verify', '--file', put('credential.json', wrapDte([full], { id: 'https://example.org/dte/1', issuer: ISSUER, issuerName: 'Example Org' })), '--source', file[1]], 2, 'SOURCE_MISMATCH'],
     'dte prove --original': [['dte', 'prove', '--masked', put('masked.json', maskEvents([full], { allowGuessable: true })), '--original', file[1]], 3, 'NO_EVENTS'],
+    'dte sd-sign': [['dte', 'sd-sign', ...file, ...WRAP, ...sign], 1, 'there is no event in the input'],
+    'dte sd-verify --source': [['dte', 'sd-verify', '--file', sdJwt, '--source', file[1]], 2, 'EVENT_EXTRA'],
+    // Nothing on a side is nothing to compare, and two exports with a wrong filter are not equal.
+    partnerReconcile: [['contracts', 'partnerReconcile', '--left', file[1], '--right', file[1]], 3, 'NO_EVENTS'],
+    snapshotRevisit: [['contracts', 'snapshotRevisit', '--before', file[1], '--after', file[1]], 3, 'NO_EVENTS'],
     judgmentStaleness: [['contracts', 'judgmentStaleness', '--judgment', put('judgment.json', require('../kits/full/epcis/lineage.cjs').judge([doc], { root: LOT })), ...file], 0, 'JUDGMENT_HAS_ALERTS'],
   };
 }
@@ -103,8 +110,8 @@ test('no command answers a document without an event with 0 and without a word',
     for (const group of ['contracts', 'dte']) {
       for (const command of Object.keys(commands[group])) {
         const { values } = accepted(group, command);
-        // verifyArtifact is about a signature, whatever was signed.
-        if ((values.includes('file') || values.includes('original')) && command !== 'verifyArtifact') assert.ok(covered.includes(group + ' ' + command), command);
+        // verifyArtifact is about a signature, whatever was signed, and sd-disclose reads what sd-sign made.
+        if (['file', 'original', 'left', 'before'].some(x => values.includes(x)) && !['verifyArtifact', 'sd-disclose'].includes(command)) assert.ok(covered.includes(group + ' ' + command), command);
       }
     }
   }
@@ -178,7 +185,7 @@ test('every command that reads several documents names the empty one, and no oth
     assert.doesNotMatch(complete.err + complete.out, /NO_EVENTS/, call);
     compared++;
   }
-  assert.equal(compared, 29);
+  assert.equal(compared, 33);
   const plan = { schema: 'epcis-coverage-manifest/v1', sources: [{ id: 'a', plant: 'p', documentIndex: 0 }, { id: 'b', plant: 'p', documentIndex: 1 }], expected: [] };
   const coverage = await run(t, ['contracts', 'expectedEventCoverage', '--manifest', dir.put('plan.json', plan), '--file', more, '--file', none]);
   assert.match(coverage.err, /NO_EVENTS \([^()]*none\.json\)$/);

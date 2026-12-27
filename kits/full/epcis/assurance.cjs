@@ -502,7 +502,7 @@ function rulesetComponents(overrides = {}) {
   return {
     terms: overrides.terms || TERMS_DIGEST,
     unitTable: overrides.unitTable || UNIT_TABLE_DIGEST,
-    // Since v0.17.0: the list of codes that Recommendation 20 gave up.
+    // Since v0.18.0: the list of codes that Recommendation 20 gave up.
     unitConversions: overrides.unitConversions || UNIT_CONVERSIONS_DIGEST,
     validator: overrides.validator || VALIDATOR_VERSION,
     conformanceCases: overrides.conformanceCases ||

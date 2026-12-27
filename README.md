@@ -1,6 +1,6 @@
 # EPCIS & CBV
 
-[![릴리스 v0.17.0](docs/art/badge-release.svg)](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.17.0) [![PostgreSQL 17 네이티브](docs/art/badge-pg17.svg)](docs/pg17-adaptation.md) [![24개 정적 통제 항목](docs/art/badge-controls.svg)](docs/controls.md) [![Full 15개 및 Lite 3개 핵심 테이블 프로파일](docs/art/badge-profiles.svg)](#profiles) [![MIT 라이선스](docs/art/badge-license.svg)](LICENSE)
+[![릴리스 v0.18.0](docs/art/badge-release.svg)](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.18.0) [![PostgreSQL 17 네이티브](docs/art/badge-pg17.svg)](docs/pg17-adaptation.md) [![24개 정적 통제 항목](docs/art/badge-controls.svg)](docs/controls.md) [![Full 15개 및 Lite 3개 핵심 테이블 프로파일](docs/art/badge-profiles.svg)](#profiles) [![MIT 라이선스](docs/art/badge-license.svg)](LICENSE)
 
 거래처가 "EPCIS로 이력을 보내 달라"고 했을 때 쓰는 명령줄 도구입니다. 이력 파일을 만들거나 받는 엔지니어와 품질 담당자를 위해 만들었습니다. 만들고, 포장하고, 출하한 기록 파일이 GS1 표준 어휘에 맞는지 검사하고, 문제가 생긴 원료 로트가 어느 제품에 들어가 어디로 나갔는지 찾습니다. 파일은 내 컴퓨터 안에서만 읽고 밖으로 보내지 않습니다. **EPCIS**는 언제 어디서 무엇이 일어났는지 적는 형식, **CBV**는 거기에 쓰는 낱말(출하, 수령, 운송 중 등)의 표준이며 둘 다 국제 표준 기구 GS1이 정했습니다.
 
@@ -21,7 +21,7 @@
 | 원료 로트에서 출하된 제품까지 추적 | `node scripts/epcis.cjs demo` | [EPCIS 안내](docs/epcis.md) · [epcis](skills/epcis/SKILL.md) |
 | 제조 이력용 PostgreSQL 17 DB 생성 또는 24개 항목 점검 | `node scripts/epcis.cjs check --project kits/full --profile full` | [통제 항목](docs/controls.md) · [traceability](skills/traceability/SKILL.md) |
 | 결과 JSON의 `reviewRequired`·경고·종료 코드 판독 | `trace` 등에 `--fail-on-review` 추가 | [결과 읽는 법](#results) · [상세](docs/results.md) |
-| 조회·해시·시점 재구성·서명·선택 기능 `contracts` 25가지 | `node scripts/epcis.cjs --help` | [명령 모음](#commands) |
+| 조회·해시·시점 재구성·서명(SD-JWT)·선택 기능 `contracts` 27가지 | `node scripts/epcis.cjs --help` | [명령 모음](#commands) |
 
 <a name="first-run"></a>
 
@@ -32,7 +32,7 @@ Node.js 22.16 이상과 Git이 필요합니다. 추가 npm 패키지는 없으�
 **1. 저장소 받기**
 
 ```sh
-git clone --branch v0.17.0 https://github.com/Technoetic/EPCIS-CBV.git
+git clone --branch v0.18.0 https://github.com/Technoetic/EPCIS-CBV.git
 cd EPCIS-CBV
 ```
 
@@ -97,14 +97,14 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 
 ## 설치
 
-Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.17.0)에서 `epcis-0.17.0.zip`을 받아 풀어 실행합니다. 설치 없이 브라우저로 바로 보려면 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.17.0/epcis-cbv-v0.17.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.17.0/epcis-r7-v0.17.0.html)을 받으세요.
+Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.18.0)에서 `epcis-0.18.0.zip`을 받아 풀어 실행합니다. 설치 없이 브라우저로 바로 보려면 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.0/epcis-cbv-v0.18.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.0/epcis-r7-v0.18.0.html)을 받으세요.
 
 AI 에이전트에서 쓰려면 아래 표대로 플러그인을 등록합니다.
 
 | 호스트 | 설치 | 새 버전으로 올리기 · 지우기 |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add Technoetic/EPCIS-CBV`<br>`claude plugin install epcis@epcis-local` | 올리기: `claude plugin marketplace update epcis-local` 후 `claude plugin update epcis@epcis-local`<br>지우기: `claude plugin uninstall epcis@epcis-local` |
-| Codex | `codex plugin marketplace add Technoetic/EPCIS-CBV@v0.17.0`<br>`codex plugin add epcis@epcis-local` | 올리기: `codex plugin marketplace remove epcis-local` 후 새 버전으로 다시 설치<br>지우기: `codex plugin remove epcis@epcis-local` |
+| Codex | `codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.0`<br>`codex plugin add epcis@epcis-local` | 올리기: `codex plugin marketplace remove epcis-local` 후 새 버전으로 다시 설치<br>지우기: `codex plugin remove epcis@epcis-local` |
 | Antigravity CLI | 받은 저장소 폴더에서 `agy plugin install .` | 올리기: 새 버전 폴더에서 `agy plugin install .`<br>끄기: `agy plugin disable epcis` |
 
 [단계별 안내와 옛 이름(`pg-traceability`)에서 옮기기](docs/rename.md)
@@ -215,7 +215,7 @@ node scripts/epcis.cjs scaffold --project ../my-mes-db --profile full --out trac
 node scripts/epcis.cjs check --project ../my-mes-db --profile full --fail-on-finding
 ```
 
-설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. Full은 월별 파티션을 [매일 준비하는 작업](docs/upgrade-0.2.md#partitions)을 등록해야 합니다. 이미 쓰고 있는 데이터베이스는 파일만 바꾸면 안 되고 [이전 스크립트](docs/upgrade-0.2.md#schema-017)를 실행해야 합니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
+설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. Full은 월별 파티션을 [매일 준비하는 작업](docs/upgrade-0.2.md#partitions)을 등록해야 합니다. 이미 쓰고 있는 데이터베이스는 파일만 바꾸면 안 되고 [이전 스크립트](docs/upgrade-0.2.md#schema-018)를 실행해야 합니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
 
 > [!WARNING]
 > `ops/`의 설정은 예시입니다. `REPLACE_WITH_…`로 적힌 비밀번호와 키, 예시 주소 `10.10.20.x`, `keepalived.conf`의 `auth_pass`를 현장 값으로 바꾸기 전에는 쓰지 마세요.
@@ -245,11 +245,11 @@ node scripts/epcis.cjs capacity --lines 10 --rate 1 --days 300 --years 15 --disk
 | `hash` | 사건 내용의 표준 해시 계산과 대조 | [해시](docs/epcis.md#hash) |
 | `fold` | 특정 시점에 알고 있던 이력 재구성 | [시점 재구성](docs/epcis.md#fold) |
 | `dl` | 식별자 표기 변환과 검사 | [식별자 변환](docs/epcis.md#dl) |
-| `dte` | 증명서 봉투에 담기, 대조, 식별자 가리기 | [서명과 가리기](docs/signing.md) |
+| `dte` | 증명서 봉투, SD-JWT 선택적 공개, 대조, 식별자 가리기 | [서명과 가리기](docs/signing.md) |
 | `check` | 데이터베이스 프로젝트의 24개 항목 점검 | [통제 항목](docs/controls.md) |
 | `scaffold`, `capacity` | 키트 복사, 용량 어림 | [PostgreSQL 17 키트](#profiles) |
 | `capture`, `serve` | DB에 저장, 로컬 실습용 HTTP | [DB와 HTTP](docs/epcis.md#postgres) |
-| `contracts` | 아래의 선택 기능 25가지 | |
+| `contracts` | 아래의 선택 기능 27가지 | |
 
 ```sh
 node scripts/epcis.cjs cbv lookup shipping
@@ -264,7 +264,7 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 **처음에는 몰라도 됩니다.** 회수 범위를 넓게 잡을 때 `blastRadius`부터 보세요. 표준이 아니라 이 프로젝트가 정한 기능이며, **연구** 표시는 물류 밖의 연구(인공지능, 천문, 생물, 수학)에서 방법을 가져온 것으로 없어도 검사와 추적에는 지장이 없습니다. 옵션은 `node scripts/epcis.cjs contracts <이름> --help`로 확인합니다(`<이름>`을 빼면 전체 목록). [출처와 가져온 범위](docs/references.md)
 
 <details>
-<summary>선택 기능 contracts 25가지 전체 목록</summary>
+<summary>선택 기능 contracts 27가지 전체 목록</summary>
 
 | 쓰임 | 하위 명령 | 하는 일 |
 |---|---|---|
@@ -283,6 +283,7 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 | 분석 | `lotCooccurrence` (연구) | 함께 쓰인 원료·설비 찾기. 원인이라는 증거는 아닙니다. |
 | 분석 | `sensorTraceAnomaly` (연구) | 온도 등 측정값이 허용 범위를 벗어난 구간과 튀는 구간 찾기 ([쓰는 법과 한계](docs/sensor-benchmark.md#sensor-reference)) |
 | 분석 | `expectedEventCoverage` (연구) | 선언한 예상 사건 수와 읽은 원본 기록 대조 ([안내](docs/expected-event-coverage.md)) |
+| 분석 | `partnerReconcile`, `snapshotRevisit` (연구) | 거래처·스냅샷 간 설명된 차이와 미설명 충돌 대조 ([안내](docs/epcis.md#reconcile)) |
 | 도구 자체 점검 | `conformanceSuite`, `evidenceCoverage`, `tableReport` (연구) | 검사 규칙과 어휘·단위표가 온전한지 확인 |
 
 </details>
