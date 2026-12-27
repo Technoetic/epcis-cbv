@@ -1,15 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1012" height="198" viewBox="0 0 1012 198" role="img">
-  <title>EPCIS &amp; CBV</title>
-  <rect width="1012" height="198" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
-  <rect x="0" y="0" width="1012" height="5" rx="2" fill="#00F5D4"/>
-  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">EPCIS &amp; CBV</text>
-  <text x="986" y="38" text-anchor="end" fill="#00F5D4" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">ARCHITECTURE &amp; VERIFICATION METRICS</text>
-  <rect x="26" y="62" width="228" height="104" rx="9" fill="#131621" stroke="#27304A" stroke-width="1.2"/><rect x="26" y="62" width="228" height="4" rx="2" fill="#00F5D4"/><text x="40" y="90" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">정적 통제 항목</text><text x="40" y="130" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="28" font-weight="800">24</text><text x="40" y="152" fill="#CBD5E1" font-family="Segoe UI, Arial, sans-serif" font-size="11">T01–T24 PG 17·RLS·감사·HA</text>
-  <rect x="182" y="76" width="62" height="20" rx="4" fill="#1E293B" stroke="#00F5D4" stroke-width="1"/><text x="213.0" y="90" text-anchor="middle" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700">6 CATS</text>
-  <rect x="270" y="62" width="228" height="104" rx="9" fill="#131621" stroke="#27304A" stroke-width="1.2"/><rect x="270" y="62" width="228" height="4" rx="2" fill="#FF2E93"/><text x="284" y="90" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">핵심 테이블</text><text x="284" y="130" fill="#FF2E93" font-family="ui-monospace, Consolas, monospace" font-size="28" font-weight="800">15T / 3T</text><text x="284" y="152" fill="#CBD5E1" font-family="Segoe UI, Arial, sans-serif" font-size="11">ISA-95 다중공장 &amp; 경량 3테이블</text>
-  <rect x="386" y="76" width="102" height="20" rx="4" fill="#1E293B" stroke="#FF2E93" stroke-width="1"/><text x="437.0" y="90" text-anchor="middle" fill="#FF2E93" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700">FULL · LITE</text>
-  <rect x="514" y="62" width="228" height="104" rx="9" fill="#131621" stroke="#27304A" stroke-width="1.2"/><rect x="514" y="62" width="228" height="4" rx="2" fill="#C8FF00"/><text x="528" y="90" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">CI 라이브 DB 검증</text><text x="528" y="130" fill="#C8FF00" font-family="ui-monospace, Consolas, monospace" font-size="28" font-weight="800">61</text><text x="528" y="152" fill="#CBD5E1" font-family="Segoe UI, Arial, sans-serif" font-size="11">Full 51 + Lite 10 확장 검증</text>
-  <rect x="654" y="76" width="78" height="20" rx="4" fill="#1E293B" stroke="#C8FF00" stroke-width="1"/><text x="693.0" y="90" text-anchor="middle" fill="#C8FF00" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700">PG 17 CI</text>
-  <rect x="758" y="62" width="228" height="104" rx="9" fill="#131621" stroke="#27304A" stroke-width="1.2"/><rect x="758" y="62" width="228" height="4" rx="2" fill="#FFBB54"/><text x="772" y="90" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">외부 npm 의존성</text><text x="772" y="130" fill="#FFBB54" font-family="ui-monospace, Consolas, monospace" font-size="28" font-weight="800">0</text><text x="772" y="152" fill="#CBD5E1" font-family="Segoe UI, Arial, sans-serif" font-size="11">Node.js 내장 모듈로 실행</text>
-  <rect x="898" y="76" width="78" height="20" rx="4" fill="#1E293B" stroke="#FFBB54" stroke-width="1"/><text x="937.0" y="90" text-anchor="middle" fill="#FFBB54" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700">NODE 22+</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="294" viewBox="0 0 640 294" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz kpi light -->
+<title>EPCIS &amp; CBV</title>
+<desc>EPCIS &amp; CBV. 정적 통제 항목: 24, 6개 분류 T01–T24; 핵심 테이블: 15 / 3, Full 15개 · Lite 3개; PG 17 CI 라이브 검증: 61, Full 51 + Lite 10; CBV 2.0 표준 어휘: 180, 8개 어휘군 · npm 0개</desc>
+<rect x="0.75" y="0.75" width="638.5" height="292.5" rx="12" fill="#ffffff"/>
+<rect x="20" y="16" width="294" height="108" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="20" y="30" width="4" height="80" fill="#0969da" rx="2"/>
+<text x="34" y="45.64" font-size="18" fill="#59636e">정적 통제 항목</text>
+<text x="34" y="83.36" font-size="32" fill="#1f2328" font-weight="600">24</text>
+<text x="34" y="107.64" font-size="18" fill="#59636e">6개 분류 T01–T24</text>
+<rect x="326" y="16" width="294" height="108" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="326" y="30" width="4" height="80" fill="#00b894" rx="2"/>
+<text x="340" y="45.64" font-size="18" fill="#59636e">핵심 테이블</text>
+<text x="340" y="83.36" font-size="32" fill="#1f2328" font-weight="600">15 / 3</text>
+<text x="340" y="107.64" font-size="18" fill="#59636e">Full 15개 · Lite 3개</text>
+<rect x="20" y="136" width="294" height="108" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="20" y="150" width="4" height="80" fill="#008a17" rx="2"/>
+<text x="34" y="165.64" font-size="18" fill="#59636e">PG 17 CI 라이브 검증</text>
+<text x="34" y="203.36" font-size="32" fill="#1f2328" font-weight="600">61</text>
+<text x="34" y="227.64" font-size="18" fill="#59636e">Full 51 + Lite 10</text>
+<rect x="326" y="136" width="294" height="108" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
+<rect x="326" y="150" width="4" height="80" fill="#f47230" rx="2"/>
+<text x="340" y="165.64" font-size="18" fill="#59636e">CBV 2.0 표준 어휘</text>
+<text x="340" y="203.36" font-size="32" fill="#1f2328" font-weight="600">180</text>
+<text x="340" y="227.64" font-size="18" fill="#59636e">8개 어휘군 · npm 0개</text>
+<text x="20" y="273.64" font-size="18" fill="#59636e">v0.17.0 기준 · Node.js 22.16+ · 외부 npm 의존성 0개</text>
 </svg>
