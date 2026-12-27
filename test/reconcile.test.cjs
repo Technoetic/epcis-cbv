@@ -408,6 +408,22 @@ test('readings that changed places are found, although the order of the list say
   assert.equal(partner(one, series([['20', 5], ['00', 4], ['10', 9]])).counts.nUnexplained, 0);
   assert.equal(partner(one, series([['00', 9], ['10', 4], ['20', 5]])).counts.nUnexplained, 1);
   assert.equal(partner(one, series([['00', 4], ['10', 9]])).counts.nUnexplained, 1);
+
+  // Within the tolerance, and told apart by a state instead of a number.
+  const states = (...list) => doc(event(1, { sensorElementList: list.map(([second, more, device]) => ({
+    sensorMetadata: { time: `2026-03-01T09:00:${second}Z`, ...(device ? { deviceID: 'https://id.gs1.org/8004/9520123456788' + device } : {}) }, sensorReport: [{ type: 'Temperature', ...more }] })) }));
+  for (const [first, last] of [[{ stringValue: 'open' }, { stringValue: 'closed' }], [{ booleanValue: true }, { booleanValue: false }],
+    [{ value: 4, uom: 'CEL' }, { value: 9, uom: 'CEL', exception: 'ALARM_CONDITION' }]]) {
+    const before = states(['00', first], ['30', last]);
+    for (const [left, right] of [[before, states(['00', last], ['30', first])], [states(['10', last], ['40', first]), before]]) {
+      const [found, ...more] = partner(left, right).unexplainedConflicts;
+      assert.deepEqual([found.code, more], ['QUANTITY_OR_SENSOR_DISAGREEMENT', []]);
+      assert.match(found.detail, /is after sensorElementList\[\d\].* on the left and before it on the right/);
+    }
+    // The clock was off, or two devices have two clocks.
+    assert.deepEqual(partner(before, states(['50', last], ['20', first])).alerts, []);
+    assert.deepEqual(partner(states(['00', first, 'D1'], ['30', last, 'D2']), states(['40', first, 'D1'], ['30', last, 'D2'])).alerts, []);
+  }
 });
 
 test('all differences of one event are named, and the worst one gives the code', () => {

@@ -287,9 +287,26 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
       if (p.quantity === q.quantity && p.uom !== q.uom && [p, q].every(z => (z.uom || 'C62') === 'C62')) say(name, 'UNIT_CONVERSION_EQUIVALENT');
       else amount(name, p.quantity, p.uom, q.quantity, q.uom, { exact: p.uom === 'C62' || !canConvert(p.uom, p.uom) });
     }),
-    elements: (at, x, y) => pairUp(at, x, y, aboutElement, orderOfElement, (name, p, q) => fields(name + '.', p, q)),
+    elements: (at, x, y) => {
+      pairUp(at, x, y, aboutElement, orderOfElement, (name, p, q) => { around = [p, q].map(el => el.sensorMetadata); fields(name + '.', p, q); });
+      // A clock that is off moves all readings of a device alike, so their order says which state came last.
+      for (const list of readings.values()) {
+        const i = list.sort(byOrder).findIndex(({ order }, k) => k && order[1] < list[k - 1].order[1]);
+        if (i > 0) differ(list[i].at, `${list[i].at} is after ${list[i - 1].at} ${here} and before it ${there}`);
+      }
+    },
     reports: (at, x, y) => pairUp(at, x, y, aboutReport, orderOfReport, report),
   };
+  // What one device said about one property: the two times of each reading.
+  const readings = new Map();
+  let around = [];
+  function reading(at, ...reports) {
+    const [p, q] = reports.map((r, i) => ({ ...around[i], ...r })), order = [p, q].map(r => r.time ?? r.endTime ?? r.startTime);
+    if (order.includes(undefined)) return;
+    const series = JSON.stringify([...['deviceID', 'microorganism', 'chemicalSubstance'].map(k => p[k] && keyOf(p[k])), ...['type', 'component'].map(k => wordKey(p[k], ext[0]))]);
+    if (!readings.has(series)) readings.set(series, []);
+    readings.get(series).push({ at, order: order.map(instant) });
+  }
 
   // What an entry is about: everything but times and numbers.
   const about = (obj, prefixes, but) => Object.entries(obj).filter(([k, v]) => !but.includes(k) && !none(v)).map(([k, v]) => {
@@ -309,6 +326,7 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
     const type = lookup(x.type)?.entry.term, numbers = NUMBERS.filter(k => k in x || k in y);
     for (const k of numbers) amount(at + '.' + k, x[k], x.uom, y[k], y.uom, { measurement: type, exact: type === 'Count', spread: k === 'sDev' });
     if (!numbers.length && x.uom !== y.uom) unlike(at + '.uom', x.uom, y.uom);
+    reading(at, x, y);
   }
 
   const written = [a, b].map(({ event }) => asWritten(event));
