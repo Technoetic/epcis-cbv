@@ -2,7 +2,7 @@
 
 // Offline BioQ/AstroQ-style result contracts. Each function works only on
 // local EPCIS documents and standard rules; no service is contacted.
-const { check, expand, instant, term } = require('./profile.cjs');
+const { check, classify: readTerm, expand, instant, term } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace, lineageLeadTime, ABOUT_THE_COUNT } = require('./trace.cjs');
@@ -10,6 +10,7 @@ const { keyOf, flaw } = require('./identity.cjs');
 const { passOn } = require('./notes.cjs');
 const { compile } = require('./query.cjs');
 const { lookup, entries, groups } = require('./cbv/catalog.cjs');
+const { measurements: MEASUREMENTS } = require('./cbv/unit-table.json');
 const { inspectIdentifier, toDigitalLink } = require('./digitallink.cjs');
 const { canonicalJson } = require('./dte.cjs');
 const { contentKey } = require('./hash.cjs');
@@ -496,7 +497,7 @@ function lotCooccurrence(documents, options = {}) {
     (contentKeyOrder ? compareText(tailKey(x.evidenceEventIDs), tailKey(y.evidenceEventIDs)) : 0));
 
   // A source or destination of a type that nobody can read is not among the suppliers.
-  const noted = notedAbout(h, events, {
+  const noted = notedAbout(h, events, { NO_EVENTS: () => 'alert',
     IDENTIFIER_PREFIX_NOT_READ: near => near && 'alert', IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: near => near && 'alert',
     UNDECLARED_PREFIX: (near, where) => near && /\.(?:source|destination)List\[\d+\]\.type$/.test(where) && 'alert',
   }, scope?.alerts);
@@ -798,7 +799,7 @@ function identifierRetirementChain(input = {}, options = {}) {
     } else {
       const h = history(docs);
       // What can hide an event, or which event another one names.
-      ({ alerts } = passOn(h, () => false, {
+      ({ alerts } = passOn(h, () => false, { NO_EVENTS: () => 'alert',
         IDENTIFIER_PREFIX_NOT_READ: (near, where) => /\.(?:eventID|correctiveEventIDs\[\d+\])$/.test(where) && 'alert',
         IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, where) => /\.(?:eventID|errorDeclaration)$/.test(where) && 'alert' }));
       const byId = new Map();
@@ -964,6 +965,11 @@ const WITHHELD = {
   SENSOR_SOURCE_UNKNOWN: 'reports that name no device may come from several, so they are not put into one series. Nobody looked for changes or pauses in them. State limits to have each one compared',
 };
 
+// Whether a value in this unit can be of this measurement. The table of the
+// standard rules some out: a percentage is no temperature.
+const unitFits = (type, uom) => !uom || !Object.hasOwn(MEASUREMENTS, type) || MEASUREMENTS[type].codes.includes(uom) ||
+  !Object.values(MEASUREMENTS).some(m => m.codes.includes(uom));
+
 const seriesName = key => [key.type, key.component, key.uom ?? 'no unit'].filter(Boolean).join(' ');
 
 // The options that single out one of several measurements, as few as possible.
@@ -1037,6 +1043,8 @@ const NUMBERS = ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'];
 // With a substance the truth value says whether it is there at all.
 const isPresence = report => 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
 const isQuantity = (report, type) => !isPresence(report) && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType';
+// No sender can have a term of its own there, so https://gs1.org/vocab/Temperature is a wrong address.
+const ON_GS1 = /^https?:\/\/(?:[^/?#]*[.@])?gs1\.org\.?(?::\d*)?(?:[/?#]|$)/i;
 
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
@@ -1120,7 +1128,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     if (!entry.examples.some(x => JSON.stringify(x) === text)) entry.examples.push(example);
   };
   const limitReadings = new Map(); // JSON of the series key -> { key, list }
-  const numeric = new Map(); // JSON of the series key -> key, for all that limits or a target could be meant for
+  const numeric = new Map(); // JSON of the series key -> { key, oddType, oddComponent }, for all that limits or a target could be meant for
   const leftOut = []; // reports that no limit was compared with
   const withheld = []; // reports with numbers that have no place in a series: { checked, example, row }
   let numericReports = 0;
@@ -1137,13 +1145,29 @@ function sensorTraceAnomaly(documents, options = {}) {
   const devices = new Map();
   const device = id => { const key = id && keyOf(id); if (key && !devices.has(key)) devices.set(key, id); return key ? devices.get(key) : null; };
   const kind = report => ({ type: name('MeasurementType', report.type), component: report.component !== undefined ? name('Comp', report.component) : null });
+  // A name that is neither in the standard nor declared may be a misspelt one, so
+  // its report may be what the limits or the target are about. The reader looked at each document
+  // with its own prefixes; a copy of a history no longer has all of its findings.
+  const unknown = new Set(), place = (ei, ri, field) => `sensorElementList[${ei}].sensorReport[${ri}].${field}`;
+  const referred = limits || target !== undefined;
+  if (referred) passOn(h, id => id, { UNKNOWN_SENSOR_TERM: (id, where) => { unknown.add(id + ' ' + where?.replace(/^.*?(?=sensorElementList\[)/, '')); } });
+  const odd = (ev, report, ei, ri) => {
+    const strange = (group, field) => {
+      // A truth value about a substance is no measured value, but a number beside it is.
+      if (!referred || report[field] === undefined || (isPresence(report) && !NUMBERS.some(k => k in report))) return false;
+      const full = expand(String(report[field]), h.context?.[1]);
+      return lookup(full)?.entry.group !== group && (ON_GS1.test(full) ||
+        unknown.has(ev.eventID + ' ' + place(ei, ri, field)) || !!readTerm(group, report[field], h.context?.[1]).error);
+    };
+    return { oddType: strange('MeasurementType', 'type'), oddComponent: strange('Comp', 'component') };
+  };
   // A declaration takes readings away, and the replacement that it names may not be here.
   for (const ev of (h.raw || []).filter(ev => ev.errorDeclaration && ev.sensorElementList?.length && chosen(ev))) {
     tell(notices, 'READINGS_WITHDRAWN', 'an error declaration withdrew these events; their readings are not used', { eventID: ev.eventID });
     const missing = (ev.errorDeclaration.correctiveEventIDs || []).filter(x => h.unresolved.includes(x));
     if (!missing.length) continue;
     tell(alerts, 'UNRESOLVED_CORRECTIONS', 'withdrawn readings have a replacement that is not in the documents; what it says is not known', { eventID: ev.eventID, correctiveEventIDs: missing });
-    for (const report of ev.sensorElementList.flatMap(x => x.sensorReport)) reported.push({ ...kind(report), hasNumber: true });
+    ev.sensorElementList.forEach((x, ei) => x.sensorReport.forEach((report, ri) => reported.push({ ...kind(report), uom: report.uom, hasNumber: true, ...odd(ev, report, ei, ri) })));
   }
   // A cold store that reports its own temperature names no goods. Whether these were there, the answer cannot know.
   for (const ev of scope && !options.events ? h.effective : []) {
@@ -1154,12 +1178,12 @@ function sensorTraceAnomaly(documents, options = {}) {
   // The window goes by the time of the event. A logger that hands over its readings on arrival took them earlier.
   for (const ev of options.events || h.effective) {
     if (inWindow(ev, window) || (scope && !scope.covers(ev))) continue;
-    for (const { sensorMetadata: meta = {}, sensorReport } of ev.sensorElementList || []) for (const report of sensorReport) {
-      const point = report.time || meta.time, own = kind(report), example = { eventID: ev.eventID, type: own.type };
+    for (const [ei, { sensorMetadata: meta = {}, sensorReport }] of (ev.sensorElementList || []).entries()) for (const [ri, report] of sensorReport.entries()) {
+      const point = report.time || meta.time, own = { ...kind(report), uom: report.uom, ...odd(ev, report, ei, ri) }, example = { eventID: ev.eventID, type: own.type };
       const [from, to] = [point || meta.startTime || ev.eventTime, point || meta.endTime || ev.eventTime].map(x => instant(x, 'sensor time')).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
       if ((window.lt !== null && from >= window.lt) || (window.ge !== null && (to < window.ge || (to === window.ge && from < to)))) continue;
       const hasNumber = NUMBERS.some(k => k in report);
-      if (!hasNumber && !reportedBy(report, name) && !isQuantity(report, own.type)) continue;
+      if (!hasNumber && !reportedBy(report, name) && !isQuantity(report, own.type) && !(own.oddType && report.exception === undefined)) continue;
       if (!limits) tell(notices, 'READINGS_OUTSIDE_WINDOW', 'readings taken in the time window are not used, because their event is outside it', example);
       else leftOut.push({ ...own, hasNumber, example, open: options.uom === undefined || !hasNumber || report.uom === options.uom, why: 'taken in the time window, but its event is outside' });
     }
@@ -1172,17 +1196,20 @@ function sensorTraceAnomaly(documents, options = {}) {
         const key = { ...kind(report), uom: report.uom ?? null, deviceID: device(report.deviceID || meta.deviceID) };
         const exception = reportedBy(report, name), time = report.time || meta.time;
         // A value that the sensor itself calls an error is no reading.
-        return { report, ri, key, id: JSON.stringify(key), exception, used: exception === 'ERROR_CONDITION' ? {} : report,
+        return { report, ri, key, strange: odd(ev, report, ei, ri), id: JSON.stringify(key), exception, used: exception === 'ERROR_CONDITION' ? {} : report,
           about: JSON.stringify([key, time ? String(instant(time, 'sensor time')) : null, report.chemicalSubstance, report.microorganism]) };
       });
       // A summary may state its minimum in one report and its maximum in the
       // next, about the same moment and the same substance.
       const extremes = new Set(reports.flatMap(({ about, used }) => sides.filter(side => used[side + 'Value'] !== undefined).map(side => side + about)));
-      for (const { report, ri, key, id, exception, used, about } of reports) {
+      for (const { report, ri, key, strange, id, exception, used, about } of reports) {
         const { type, component, uom, deviceID } = key, example = { eventID: ev.eventID, type };
         // A percentile or a mean beyond a limit means that readings were beyond it.
         const numbers = NUMBERS.map(k => used[k]).filter(Number.isFinite);
-        if (numbers.length && (limits || (used.value ?? used.meanValue) !== undefined)) numeric.set(id, key);
+        if (numbers.length && (limits || (used.value ?? used.meanValue) !== undefined)) {
+          const { oddType, oddComponent } = numeric.get(id) || strange;
+          numeric.set(id, { key, oddType: oddType && strange.oddType, oddComponent: oddComponent && strange.oddComponent });
+        }
         const low = Math.min(...numbers), high = Math.max(...numbers), outside = low < limits?.min || high > limits?.max;
         // A minimum alone says nothing about an upper limit, unless it is above it.
         const extreme = side => used.value !== undefined || extremes.has(side + about);
@@ -1197,7 +1224,7 @@ function sensorTraceAnomaly(documents, options = {}) {
             'summaries without the minimum or maximum that a limit is about: what they state is inside, single readings may not have been', example);
         }
         if (exception) {
-          reported.push({ type, component, hasNumber: numbers.length > 0 });
+          reported.push({ type, component, uom, hasNumber: numbers.length > 0, ...strange });
           tell(alerts, ...REPORTED[exception] || OTHER_REPORTED, REPORTED[exception] ? example : { ...example, exception });
         }
         if (numbers.length && report.exception === undefined && (['stringValue', 'hexBinaryValue', 'uriValue'].some(k => k in report) || ('booleanValue' in report && !isPresence(report)))) {
@@ -1208,7 +1235,7 @@ function sensorTraceAnomaly(documents, options = {}) {
         const nothing = !numbers.length && report.exception !== undefined && !exception;
         if (nothing || (!limits && !numbers.length && !marked)) tell(notices, 'NOT_A_NUMBER', NOT_A_NUMBER, example);
         else if (limits && !checked) {
-          leftOut.push({ type, component, hasNumber: numbers.length > 0, example, open: !marked && !numbers.length && isQuantity(report, type), why: marked ? 'marked as an error by the sensor' : !numbers.length ? 'no number'
+          leftOut.push({ type, component, uom, hasNumber: numbers.length > 0, ...strange, example, open: !marked && !numbers.length && isQuantity(report, type), why: marked ? 'marked as an error by the sensor' : !numbers.length ? 'no number'
             : applies(key) ? 'without a ' + missing + 'imum' : uom ? 'in the unit ' + uom : 'without a unit' });
         }
         if (!numbers.length) continue;
@@ -1272,8 +1299,12 @@ function sensorTraceAnomaly(documents, options = {}) {
   // well as temperature, or to Celsius and Fahrenheit alike, would be a guess.
   // Limits hold for every component of a vector, a target is one level of one.
   let stated = measurement, appliedTo = [];
+  // A report without a number often has neither unit nor component, so it
+  // belongs to a measurement by its type.
+  const partOf = x => component === undefined || x.component === component || (x.component === null && !x.hasNumber);
+  const misspelt = x => (x.oddType ? unitFits(stated, x.uom) && (partOf(x) || x.oddComponent) : x.oddComponent && x.type === stated && !partOf(x));
   if (limits || target !== undefined) {
-    const keys = [...numeric.values()], meant = keys.filter(applies);
+    const keys = [...numeric.values()].map(x => x.key), meant = keys.filter(applies);
     const kindOf = key => seriesName(target === undefined ? { ...key, component: null } : key);
     const kinds = [...new Set(meant.map(kindOf))].sort();
     if (kinds.length > 1) check(false, 'measurement', 'the documents hold ' + kinds.join(', ') +
@@ -1289,26 +1320,28 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const other of new Set(keys.filter(k => same(k) && !applies(k)).map(seriesName))) {
       tell(alerts, 'REFERENCE_NOT_APPLIED', 'readings in another unit were not compared with the limits or the target', other);
     }
-    for (const other of new Set(keys.filter(k => !same(k)).map(seriesName))) {
-      tell(notices, 'OTHER_MEASUREMENT', 'the limits or the target are not for these measurements', other);
+    const others = maybe => new Set([...numeric.values()].filter(x => !same(x.key) && !!misspelt({ ...x, ...x.key, hasNumber: true }) === maybe).map(x => seriesName(x.key)));
+    for (const other of others(false)) tell(notices, 'OTHER_MEASUREMENT', 'the limits or the target are not for these measurements', other);
+    // Limits count these reports one by one, see NOT_COMPARED.
+    for (const other of limits ? [] : others(true)) {
+      tell(alerts, 'REFERENCE_NOT_APPLIED', 'readings under a type or component that may be a misspelt one were not compared with the target', other);
     }
   }
   // Who states limits for one measurement does not ask about the samples of another.
   const notAsked = type => limits && stated !== undefined && type !== stated;
   const asks = x => !x.checked && measured(x.row) && !notAsked(x.row.type);
   for (const x of withheld) for (const reason of x.row.reasons) tell(asks(x) ? alerts : notices, reason, WITHHELD[reason], x.example);
-  // A report without a number often has neither unit nor component, so it
-  // belongs to a measurement by its type.
-  const partOf = x => component === undefined || x.component === component || (x.component === null && !x.hasNumber);
   let notCompared = 0;
   for (const x of leftOut) {
     // All measurements of the standard are quantities. One without a number, or
     // one that the window left out, may be what the limits are about, as long as
     // nobody named the measurement.
-    if ((stated === undefined || x.type === stated || (measurement === undefined && x.open)) && partOf(x)) {
+    const named = (stated === undefined || x.type === stated || (measurement === undefined && x.open)) && partOf(x);
+    if (named || misspelt(x)) {
       notCompared++;
       tell(alerts, 'NOT_COMPARED', 'reports that the limits could not be compared with; the verdict does not cover them. ' +
-        'If they are about another measurement, name the one that the limits are for', { ...x.example, why: x.why });
+        'If they are about another measurement, name the one that the limits are for', { ...x.example,
+        why: named ? x.why : 'the ' + (x.oddType ? 'type' : 'component') + ' is not in the standard, and nothing shows that it is a term of the sender, so it may be a misspelt one' });
     } else if (x.why === 'no number') tell(notices, 'NOT_A_NUMBER', NOT_A_NUMBER, x.example);
   }
   let limitCheck = null;
@@ -1321,7 +1354,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     }
     const beyond = anomalies.filter(a => a.reason === 'LIMIT_EXCEEDED');
     // Without a stated measurement nobody can tell that an alarm is about another one.
-    const doubt = notCompared > 0 || reported.some(x => (measurement === undefined || x.type === measurement) && partOf(x));
+    const doubt = notCompared > 0 || reported.some(x => ((measurement === undefined || x.type === measurement) && partOf(x)) || misspelt(x));
     limitCheck = { min: limits.min ?? null, max: limits.max ?? null, appliedTo, readings, notCompared, intervals: beyond.length,
       longestPause: longestPause([...limitReadings.values()].flatMap(x => x.list)),
       verdict: !readings ? 'not-checked' : beyond.length ? 'exceeded' : doubt ? 'incomplete' : 'within' };
@@ -1742,7 +1775,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   for (const s of seriesOut) {
     if (s.status === 'unordered') tell(alerts, 'UNORDERED_SAMPLES', 'two samples of one series have the same time; the series was not scored', s.key);
     else if (s.status === 'insufficient') {
-      tell(limitCheck && (applies(s.key) || notAsked(s.key.type)) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
+      tell(limitCheck && (applies(s.key) || !measured(s.key) || notAsked(s.key.type)) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
     } else if (method === 'knn' && !limitCheck) {
       tell(notices, 'COMPARED_WITH_ITSELF', 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
     }

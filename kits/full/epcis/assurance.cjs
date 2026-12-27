@@ -635,16 +635,18 @@ function receiptMasker(receipt, options) {
 }
 
 // What the receipt says about its documents. An intact receipt of a check that
-// failed must not read like a check that passed.
+// failed, or that had nothing to check, must not read like a check that passed.
 function recordedVerdict({ profile, verdict }) {
-  const { valid = null, errors = null, warnings = null, codes } = verdict !== null && typeof verdict === 'object' ? verdict : {};
-  const shown = { profile: typeof profile === 'string' ? profile : null, valid, errors, warnings };
-  if (valid === true && errors === 0) return { shown, alerts: [] };
+  const { valid = null, events = null, errors = null, warnings = null, codes } = verdict !== null && typeof verdict === 'object' ? verdict : {};
+  const shown = { profile: typeof profile === 'string' ? profile : null, valid, events, errors, warnings };
+  const empty = events === 0
+    ? [entry('RECORDED_VERDICT_EMPTY', 'the receipt records a check of documents that hold no event, so nothing was checked; valid is about the receipt, not about the documents')] : [];
+  if (valid === true && errors === 0) return { shown, alerts: empty };
   const failed = valid === false || (Number.isSafeInteger(errors) && errors > 0);
   return { shown, alerts: [failed
     ? entry('RECORDED_VERDICT_FAILED', 'the receipt records a check that the documents did not pass; valid is about the receipt, not about the documents',
       { errors, ...(codes !== null && typeof codes === 'object' ? { codes: Object.keys(codes).slice(0, 5) } : {}) })
-    : entry('RECORDED_VERDICT_NOT_READABLE', 'the receipt does not say whether the documents passed')] };
+    : entry('RECORDED_VERDICT_NOT_READABLE', 'the receipt does not say whether the documents passed'), ...empty] };
 }
 
 const WHY = {

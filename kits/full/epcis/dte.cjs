@@ -69,6 +69,20 @@ function issuerObject(issuer, issuerName) {
   return copy;
 }
 
+// An EPCIS document without an event follows the standard and says nothing.
+// Commands that take any file have to tell it from the others. Some of them do
+// not check the file, so one without any list counts too, and so do the
+// envelopes and masked files that are made of events.
+function isEmpty(doc) {
+  const none = list => !Array.isArray(list) || !list.length, types = [].concat(doc?.type);
+  if (types.includes('EPCISDocument') || types.includes('EPCISQueryDocument')) {
+    return none(doc.epcisBody?.eventList ?? doc.epcisBody?.queryResults?.resultsBody?.eventList);
+  }
+  if (/^epcis\/dte-mask\//.test(doc?.schema)) return none((doc.advisory ?? doc).events);
+  // The model of credentials also allows one subject without a list.
+  return types.includes('DigitalTraceabilityEvent') && ![].concat(doc.credentialSubject ?? []).length;
+}
+
 function wrapDte(documents, options = {}) {
   check(Array.isArray(documents) && documents.length > 0, 'documents',
     'supply at least one EPCIS document', 'InvalidInput');
@@ -86,6 +100,7 @@ function wrapDte(documents, options = {}) {
     }
     events.push(...list);
   }
+  check(events.length > 0, 'eventList', 'there is no event in the input. dte verify refuses an envelope without events, so none was made', 'InvalidInput');
   check(epcisContexts.size === 1, '@context',
     'use one EPCIS context URL across the wrapped documents', 'Conflict');
   check(events.length <= 1000, 'credentialSubject', 'profile event limit exceeded', 'TooLarge');
@@ -460,6 +475,7 @@ function maskEvents(input, options = {}) {
   const summary = { events: masked.length, hashedValues: total(masking.hashed), mappedParties: total(masking.mapped),
     unmappedParties: total(unmapped), removedFields: total(masking.removed) };
   const alerts = [...masker.alerts], notices = [];
+  if (!events.length) alerts.unshift(entry('NO_EVENTS', 'there is no event in the input, so the masked file holds none'));
   if (summary.unmappedParties) {
     notices.push({ reason: 'UNMAPPED_PARTY', detail: 'places and parties without an entry in the party map were hashed',
       count: summary.unmappedParties, examples: Object.keys(unmapped) });
@@ -560,7 +576,8 @@ function verifyConnectivity(maskedInput, candidates, options = {}) {
     else unmatched.push(candidate);
   }
   const goodsOrEventMatched = matches.some(namesGoodsOrEvent);
-  const alerts = single || goodsOrEventMatched || !matches.length ? []
+  const alerts = [].concat(candidates).every(isEmpty) ? [entry('NO_EVENTS', 'there is no event in the documents, so nothing was compared with the masked file')]
+    : single || goodsOrEventMatched || !matches.length ? []
     : [entry('NO_GOODS_OR_EVENT_MATCHED', 'the document and the masked file share only places, parties, product numbers without a lot or serial number or the like, and no goods and no event. That does not show that they are about the same delivery',
       { count: matches.length, fields: [...new Set(matches.flatMap(m => m.fields.map(f => f.replace(/^events\[\d+\]\./, '').replace(/\[\d+\]/g, '[]'))))].slice(0, 5) })];
   return { schema: 'epcis/dte-connectivity/1.1', scheme: masker.scheme, linked: matches.length > 0, ok: matches.length > 0, goodsOrEventMatched,
@@ -600,6 +617,6 @@ function verifyCommitment(value, commitment) {
 module.exports = {
   CREDENTIAL_CONTEXT, UNTP_CONTEXT, HASH_PREFIX, HASH_TAG, KEYED_PREFIX, MASK_SCHEMA,
   wrapDte, verifyDte, extractEvents, credentialContext,
-  hashUri, maskEvents, collectIdentifiers, verifyConnectivity,
+  hashUri, maskEvents, collectIdentifiers, verifyConnectivity, isEmpty,
   canonicalJson, commitValue, verifyCommitment, budgetBlock, BUDGET_THRESHOLDS,
 };

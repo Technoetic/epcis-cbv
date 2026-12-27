@@ -14,6 +14,8 @@
 //      target = si / targetMultiplier - targetOffset
 //    and are refused when allowAffine is false (mass-balance ratios).
 //  - A temperature below absolute zero is refused in both directions.
+//  - A result that a double cannot hold (Infinity, 0 for an amount that is not
+//    0, or so close to 0 that digits are lost) is refused.
 //  - C62 is a count of things unless the caller states that the number is a
 //    ratio (measurement: 'Dimensionless'): 5 pieces are not 500 percent.
 //  - Deprecated (Rec 20 status D, 71 codes) and marked-for-deletion (status X,
@@ -25,6 +27,8 @@ const unitTable = require('./unit-table.json');
 const convTable = require('./unit-conversions.json');
 
 const DIMENSIONLESS_VECTOR = 'A0E0L0I0M0H0T0D1';
+// Below it a double has fewer than its 15 to 17 digits, in the end only one.
+const SMALLEST_IN_FULL = 2 ** -1022;
 const DEPRECATED_D = new Set(convTable.deprecatedCodes.D || []);
 const DEPRECATED_X = new Set(convTable.deprecatedCodes.X || []);
 const UNITS = Object.freeze(Object.assign(Object.create(null), convTable.units));
@@ -328,6 +332,15 @@ function convertUnit(value, fromCode, toCode, options = {}) {
   if (from.measurements.includes('Temperature') && siValue < 0) {
     throw new ProfileError('value', `${value} ${fromCode} is below absolute zero`, 'BELOW_ABSOLUTE_ZERO');
   }
+  // Beyond the range of a double an amount would come out as Infinity, or as 0
+  // although it is there. A temperature may really become 0.
+  // Shortly above 0 it loses digits first: 3e-321 g would be 5e-324 kg.
+  for (const result of [converted, siValue]) {
+    const small = result === 0 ? value !== 0 && !from.measurements.includes('Temperature') : Math.abs(result) < SMALLEST_IN_FULL && result !== value;
+    if (Number.isFinite(result) && !small) continue;
+    throw new ProfileError('value', `${value} ${fromCode} is too ${small ? 'small' : 'large'} to convert: the result would come out as ${result}` +
+      (small && result ? ' with digits lost' : ''), 'OUT_OF_RANGE');
+  }
 
   return {
     schema: 'epcis/unit-conversion/1.0',
@@ -402,11 +415,13 @@ function auditUnitCodes(codes) {
 function auditDocumentUnits(documents) {
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one EPCIS document', 'InvalidInput');
   const occurrences = [];
+  let read = 0;
   const add = (code, eventID, field) => {
     occurrences.push({ eventID, field, ...auditUnitCode(code) });
   };
   for (const doc of documents) {
     const events = validateDocument(doc, true);
+    read += events.length;
     for (const ev of events) {
       for (const listName of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
         (ev[listName] || []).forEach((q, idx) => {
@@ -425,8 +440,9 @@ function auditDocumentUnits(documents) {
   return {
     schema: 'epcis/unit-audit/1.0',
     mode: 'documents',
-    ok: !hasDeprecated,
-    reviewRequired: hasDeprecated || summary.unreviewed > 0,
+    ok: read ? !hasDeprecated : null,
+    reviewRequired: !read || hasDeprecated || summary.unreviewed > 0,
+    ...(read ? {} : { alerts: [{ reason: 'NO_EVENTS', detail: 'there is no event in the input, so no unit was looked at' }] }),
     total: occurrences.length,
     summary,
     occurrences,

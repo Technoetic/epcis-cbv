@@ -62,6 +62,20 @@ test('a temperature below absolute zero is refused, absolute zero itself is not'
   assert.equal(convertUnit(-5, 'KGM', 'GRM').value, -5000);
 });
 
+test('an amount that a double cannot hold is refused instead of becoming 0 or Infinity', () => {
+  for (const [value, from, to] of [[1e308, 'TNE', 'KGM'], [-1e308, 'TNE', 'KGM'], [1e308, 'KGM', 'GRM'], [1e308, 'CEL', 'FAH'],
+    [5e-324, 'GRM', 'KGM'], [1e-323, 'GRM', 'TNE'], [1e-320, 'MMT', 'KMT'],
+    // The result would fit, but siValue would not.
+    [1e308, 'TNE', 'TNE'], [5e-324, 'GRM', 'GRM']]) code(() => convertUnit(value, from, to), 'OUT_OF_RANGE');
+  // Before it becomes 0 a result loses its digits: 3e-321 g would be 5e-324 kg.
+  for (const [value, from, to] of [[3e-321, 'GRM', 'KGM'], [-3e-321, 'GRM', 'KGM'], [1e-306, 'GRM', 'KGM'], [1e-303, 'GRM', 'TNE'], [1e-306, 'GRM', 'GRM']]) {
+    assert.throws(() => convertUnit(value, from, to), e => e.code === 'OUT_OF_RANGE' && / with digits lost$/.test(e.reason), value + ' ' + from + ' -> ' + to);
+  }
+  for (const [value, from, to, expected] of [[1e308, 'KGM', 'KGM', 1e308], [1e-304, 'GRM', 'KGM', 1e-307], [3e-321, 'KGM', 'KGM', 3e-321], [1e300, 'GRM', 'KGM', 1e297], [0, 'GRM', 'KGM', 0], [-0, 'GRM', 'KGM', 0],
+    // A temperature may really be 0.
+    [32, 'FAH', 'CEL', 0], [-273.15, 'CEL', 'KEL', 0], [0, 'CEL', 'CEL', 0]]) assert.equal(convertUnit(value, from, to).value, expected, value + ' ' + from + ' -> ' + to);
+});
+
 test('a count is not a percentage unless the caller says the value is a ratio', () => {
   for (const ratio of ['P1', '59', '61']) {
     code(() => convertUnit(5, 'C62', ratio), 'INCOMPATIBLE_MEASUREMENT');
@@ -87,6 +101,12 @@ test('the command line refuses the same conversions with exit 2 and a reason', (
   assert.equal(cold.status, 2);
   assert.equal(cold.body.code, 'BELOW_ABSOLUTE_ZERO');
   assert.equal(run('--value', '5', '--from', 'C62', '--to', 'P1').status, 2);
+  // JavaScript reads the first one as 0. Zero in any spelling stays zero.
+  assert.deepEqual(run('--value', '1e-400', '--from', 'GRM', '--to', 'KGM'), { status: 2,
+    body: { ok: false, code: 'OUT_OF_RANGE', reason: '1e-400 is too small to convert: it would be read as 0' } });
+  assert.deepEqual(run('--value', '1e308', '--from', 'TNE', '--to', 'KGM').body.code, 'OUT_OF_RANGE');
+  const zero = run('--value', '0e-400', '--from', 'GRM', '--to', 'KGM');
+  assert.deepEqual([zero.status, zero.body.value], [0, 0]);
   for (const some of [['--from', 'GLL', '--to', 'LTR'], ['--value', '1', '--to', 'LTR'], ['--value', '1', '--from', 'GLL']]) {
     const r = cli('contracts', 'convertUnit', ...some);
     assert.equal(r.status, 1);

@@ -361,7 +361,7 @@ node scripts/epcis.cjs dte wrap --file kits/full/examples/epcis/r7.json --id htt
 node scripts/epcis.cjs dte verify --file credential.json --source kits/full/examples/epcis/r7.json
 ```
 
-`dte wrap`은 원본 사건을 고치지 않고 `[DigitalTraceabilityEvent, VerifiableCredential]` 봉투의 `credentialSubject` 배열에 넣습니다. 컨텍스트는 W3C VC v2, UNTP 0.8.0, GS1 EPCIS 2.0.1 순서이며 `ext`/`x_name` 확장 컨텍스트도 보존합니다. `dte verify --source`는 원본 사건과 비교해 바뀐 곳(`EVENT_MODIFIED`)을 찾습니다.
+`dte wrap`은 원본 사건을 고치지 않고 `[DigitalTraceabilityEvent, VerifiableCredential]` 봉투의 `credentialSubject` 배열에 넣습니다. 사건이 없는 문서로는 봉투를 만들지 않습니다. 컨텍스트는 W3C VC v2, UNTP 0.8.0, GS1 EPCIS 2.0.1 순서이며 `ext`/`x_name` 확장 컨텍스트도 보존합니다. `dte verify --source`는 원본 사건과 비교해 바뀐 곳(`EVENT_MODIFIED`)을 찾습니다.
 
 위 예제의 봉투에는 서명이 없어 `notices`에 `UNSIGNED_ENVELOPE`이 나옵니다. 서명은 `dte wrap --sign-key`로 붙이고 `dte verify --verify-key`로 확인합니다. 서명이 있는데 키를 주지 않으면 확인하지 않았다고 알립니다. DID 문서·컨텍스트·키를 인터넷에서 내려받지 않습니다. 키 만들기부터 가리기(`dte mask`, `dte prove`)까지 [서명 안내](signing.md)에 순서대로 있습니다.
 

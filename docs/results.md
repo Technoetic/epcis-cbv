@@ -66,7 +66,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `alerts`의 `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
-| `NO_EVENTS` | 문서에 사건이 없습니다. 확인한 것이 없으므로 `validate`는 3으로 끝납니다. | 내보낸 프로그램의 기간과 조건 확인 |
+| `NO_EVENTS` | 문서에 사건이 없습니다. 명령마다 어떻게 끝나는지는 [아래](#no-events)에 있습니다. | 내보낸 프로그램의 기간과 조건 확인 |
 | `UNREAD_FIELD` | 사건 목록 옆에 이 도구가 읽지 않는 필드가 있습니다. | 사건이 그 안에 들어 있는지 확인 |
 | `UNREADABLE_IDENTIFIER` | GS1 번호처럼 보이지만 자릿수, 글자, 검증 숫자가 맞지 않습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름도 해당합니다. 적힌 글자 그대로 비교하므로 같은 물건의 다른 표기와 이어지지 않습니다. | 번호의 자릿수와 검증 숫자 |
 | `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 일련번호 없이 종류만 적은 용기, 서류, 부품 번호도 해당합니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기. 하나뿐인 물건이면 일련번호까지 적기 |
@@ -107,6 +107,21 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `MASTER_DATA_NOT_READ` | 문서에 든 기준 정보(`epcisMasterData`)는 읽지 않습니다. |
 | `NAMESPACE_WITHOUT_ENDING` | 접두사의 주소가 `/`나 `#`로 끝나지 않습니다. 이름이 주소 끝에 바로 붙습니다. |
 | `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
+
+<a id="no-events"></a>
+**사건이 없는 문서**는 표준에 맞는 문서라 오류가 아닙니다. 그러나 내보내는 조건이 틀렸을 때도 똑같이 생겼습니다. 그래서 어떤 명령도 이런 문서에 말없이 0으로 끝나지 않습니다. `NO_EVENTS`나, 찾는 것이 없다는 다른 이유(`ROOT_NOT_OBSERVED`, `NO_READINGS` 등)가 표준 오류에 나옵니다.
+
+| 명령 | 사건이 없는 문서만 주었을 때 | 종료 코드 |
+|---|---|---:|
+| `validate`, `cbv validate`, `validationReceipt`, `auditUnit`, `hash` | 확인한 것이 없습니다. | 3 |
+| `capture` | 저장한 사건이 없습니다. | 0 |
+| `dte prove --original` | 가린 파일과 비교한 것이 없습니다. | 3 |
+| `dte wrap` | 봉투를 만들지 않습니다. 사건이 없는 봉투는 `dte verify`가 거절합니다. | 1 |
+| `dte mask`, `cbv normalize`, `signArtifact`, `transparencyLog` | 결과를 만들고 사건이 없다고 알립니다. | 0 |
+
+**사건이 든 파일과 빈 파일을 함께 주면** 답은 사건이 든 파일에 관한 것이고 종료 코드도 그대로입니다. 내보내기 하나가 비어 있었다는 것을 놓치기 쉬우므로, 빈 파일의 이름을 표준 오류에 `NO_EVENTS (파일 이름)`으로 적습니다. 표준 출력의 `reviewRequired`는 바뀌지 않으므로, 여러 파일을 자동으로 처리하면 표준 오류도 읽으세요. `transparencyLog`는 이름 대신 항목 번호를 결과의 `alerts`에 적습니다.
+
+`signArtifact`와 `transparencyLog`는 파일의 내용을 검사하지 않습니다. 그래서 사건 목록이 아예 없는 EPCIS 문서, 사건이 없는 봉투, 사건이 없는 가린 파일도 `NO_EVENTS`로 알립니다.
 
 <a id="trace"></a>
 ### 출하 추적(`trace`, `statusBasis`)
@@ -318,7 +333,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `verdict` | 뜻 | 종료 코드 |
 |---|---|---:|
-| `within` | 그 측정의 보고를 모두 비교했고, 모두 한계 안이며, 센서도 경보나 오류를 알리지 않았습니다. | 0 |
+| `within` | 그 측정의 보고를 모두 비교했고, 모두 한계 안이며, 센서도 경보나 오류를 알리지 않았습니다. 그 측정일지도 모르는 보고도 없습니다. | 0 |
 | `exceeded` | 한계를 벗어난 값이 있습니다. | 2 |
 | `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. | 3 |
 | `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
@@ -339,8 +354,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|---|
 | `ANOMALIES_FOUND` | 이상 후보가 있습니다. | `anomalies`의 값과 시각 |
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
-| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
-| `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
+| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정과 성분이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
+| `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이나 이름을 알 수 없는 측정이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
@@ -348,7 +363,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `SENSOR_AGGREGATE_NOT_POINT` | 평균, 최솟값, 최댓값, 백분위만 있는 보고라 이상 후보를 찾을 때 쓰지 않습니다. | `--min`, `--max` 사용 |
 | `SENSOR_POINT_TIME_UNRESOLVED` | 잰 기간만 있고 잰 시각이 없는 값이라 이상 후보를 찾을 때 쓰지 않습니다. | 잰 시각을 적거나 `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
-| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. 측정 종류의 이름이 표준에 없고 보낸 쪽이 따로 정한 이름이라는 근거도 없으면 [그 측정일 수 있으므로](sensor-benchmark.md#sensor-reference) 여기에 셉니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건, 측정 종류의 철자 |
 | `UNRESOLVED_CORRECTIONS` | 취소된 측정값을 대신할 새 기록이 파일에 없습니다. 한계를 주었으면 판정은 `within`이 되지 않습니다. | 빠진 파일 |
 | `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
 | `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
@@ -495,12 +510,13 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `convertUnit` | `INCOMPATIBLE_DIMENSION`, `INCOMPATIBLE_MEASUREMENT` | 길이와 무게처럼 서로 다른 양이거나, 단위는 같아 보여도 재는 것이 다릅니다. |
 | `convertUnit` | `AFFINE_RATIO_DISALLOWED` | `--no-affine`을 주었는데 섭씨·화씨처럼 0의 자리가 다른 단위입니다. |
 | `convertUnit` | `BELOW_ABSOLUTE_ZERO` | 절대 영도보다 낮은 온도입니다. |
+| `convertUnit` | `OUT_OF_RANGE` | 값이 너무 크거나 작아 환산할 수 없습니다. 답으로 냈다면 무한대가 되거나, 0이 아닌 양이 0이 되거나, 0에 너무 가까워 뒷자리가 사라집니다. |
 | `dl` | `CheckDigitMismatch`, `InvalidIdentifier` | 검증 숫자가 틀렸거나 자릿수나 글자가 맞지 않습니다. |
 | `dl` | `GcpLengthRequired` | URN으로 바꾸려면 회사 코드의 길이가 필요합니다. |
 | `dl` | `UnsupportedScheme`, `UnsupportedDomain` | 이 도구가 바꾸지 않는 종류의 번호나 도메인입니다. |
 | `cbv lookup` | `UnknownTerm`, `WrongVocabulary` | 표준에 없거나 다른 종류의 용어입니다. |
 
-`auditUnit`의 `status`는 네 가지입니다. `active-reviewed`는 검토한 단위입니다. `deprecated`와 `marked-for-deletion`은 쓰지 말아야 할 코드이며 2로 끝납니다. `unreviewed`는 이 도구가 검토하지 않은 코드이며 0으로 끝나고 `reviewRequired`가 `true`입니다.
+`auditUnit`의 `status`는 네 가지입니다. `active-reviewed`는 검토한 단위입니다. `deprecated`와 `marked-for-deletion`은 쓰지 말아야 할 코드이며 2로 끝납니다. `unreviewed`는 이 도구가 검토하지 않은 코드이며 0으로 끝나고 `reviewRequired`가 `true`입니다. `--file`로 준 문서에 사건이 하나도 없으면 `ok`가 `null`이고 `NO_EVENTS`로 알리며 3으로 끝납니다. 사건은 있는데 단위 코드가 없으면 0입니다.
 
 `cbv party`는 조건이 하나라도 빠지면 연결을 보류하고 2로 끝납니다.
 
@@ -550,7 +566,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 원본의 일부만 든 봉투는 `SOURCE_SUBSET`으로 경고하고 0으로 끝납니다. 서명이 없는 봉투는 `UNSIGNED_ENVELOPE`로 알립니다.
 
-**가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다.
+**가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다. `--original`로 준 문서에 사건이 없으면 비교한 것이 없으므로 `NO_EVENTS`로 알리고 3으로 끝납니다.
 
 **검증 기록(`verifyReceipt`, `withdrawalImpact`)**
 
@@ -559,6 +575,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `RECEIPT_MISMATCH` | 검증 기록이 문서나 자기 해시와 맞지 않습니다. 어느 부분인지는 `mismatches`에 있습니다([설명](cbv.md#receipt)). | 2 |
 | `RECEIPT_NOT_CONFIRMED` | 문서와 비교하지도, 서명을 확인하지도 않았습니다. `--file`이나 `--verify-key`를 주세요. | 0 |
 | `RECORDED_VERDICT_FAILED` | 검증 기록에 적힌 판정이 불합격입니다. `valid`는 검증 기록에 관한 값이고 문서에 관한 값이 아닙니다. | 0 |
+| `RECORDED_VERDICT_EMPTY` | 사건이 없는 문서의 검증 기록입니다. 검증 기록은 온전하지만 확인한 사건이 없습니다. 사건 수는 `verdict.events`에 있습니다. | 0 |
 | `RECORDED_VERDICT_NOT_READABLE` | 검증 기록에서 합격 여부를 읽을 수 없습니다. | 0 |
 | `REPORT_NOT_COMPARED` | 검증 기록을 둘러싼 보고서의 일부를 비교하지 못했습니다. `receipt.verdict`를 읽으세요. | 0 |
 | `OLDER_MASK` | 옛 버전이 가린 파일이라 숨겨야 할 필드가 보일 수 있습니다. 남에게 주지 마세요. | 0 |
@@ -592,6 +609,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `INVALID_RECEIPT`, `INVALID_ARTIFACT`, `INVALID_RECORDED_AT`, `INVALID_LEAF_HASH`, `INVALID_ROOT_HASH`, `INVALID_AUDIT_PATH`, `INVALID_CONSISTENCY_PROOF`, `INVALID_CONSISTENCY_PATH`, `INVALID_OLD_ROOT`, `INVALID_NEW_ROOT`, `UNSUPPORTED_HASH_ALGORITHM` | 증명 파일이나 준 값의 형식이 틀렸습니다. | 2 |
 | `TREE_HEAD_NOT_SIGNED` | 만든 로그에 서명이 없습니다. 받는 쪽은 믿을 근거를 따로 받아야 합니다. | 0 |
 | `EXISTING_LOG_NOT_SIGNED` | 서명한 적이 없는 로그에 처음 서명했습니다. 전에 든 항목이 바뀌지 않았는지는 알 수 없습니다. | 0 |
+| `NO_EVENTS` | 이번에 넣은 파일 가운데 사건이 없는 EPCIS 문서가 있습니다. `examples`의 `index`가 그 항목의 번호입니다. 로그는 만듭니다. | 0 |
 
 `notices`는 여러분이 준 값에 기대는 부분을 알려 줍니다. `TREE_SIZE_NOT_STATED`는 항목 번호와 항목 수가 파일에 적힌 말일 뿐이라는 뜻입니다. `RECORDED_TIME_RESTS_ON_ROOT`와 `RECORDED_TIME_NOT_PROTECTED`는 기록 시각을 대표값의 출처만큼만 믿을 수 있거나, 옛 로그 형식이라 보호하지 않는다는 뜻입니다. `ENTRY_NOT_CHECKED`는 로그에 든 파일 자체의 서명이나 기간은 확인하지 않았다는 뜻입니다. `ROOTS_FROM_CALLER`는 두 대표값을 여러분이 준 그대로 믿었다는 뜻입니다.
 

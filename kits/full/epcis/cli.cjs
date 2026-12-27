@@ -182,6 +182,11 @@ function validate(docs, target) {
   reviewLine(result);
 }
 
+// Zero stored events and an empty list of hashes look like work that was done.
+function nothingIn(files, docs) {
+  require('./cbv/cli.cjs').reviewEmpty(files.map((file, i) => ({ file, doc: docs[i] })));
+}
+
 async function run(argv) {
   if (argv[0] === 'cbv') return require('./cbv/cli.cjs').run(argv.slice(1));
   const [command, ...args] = argv;
@@ -204,7 +209,7 @@ async function run(argv) {
     require('./cbv/review.cjs').modeName(opts.cbv);
     check(!opts.target, 'target', 'run the 1.2 loss review separately from CBV checks');
   }
-  const docs = files.map(readJSON);
+  const docs = files.length > 1 ? require('./cbv/cli.cjs').documentsOf(files.map(file => ({ file, doc: readJSON(file) }))) : files.map(readJSON);
   if (command === 'validate' && opts.cbv) return require('./cbv/cli.cjs').validate(docs, opts.cbv);
   const db = opts.db && database({ db: opts.db, plant: opts.plant, pgBin: opts['pg-bin'] });
   if (command === 'serve') {
@@ -216,7 +221,8 @@ async function run(argv) {
   if (command === 'capture') {
     const stats = await capture(db, docs[0], opts.policy, opts.cbv);
     if (stats.rejected) process.exitCode = 2;
-    return output(stats);
+    output(stats);
+    return nothingIn(files, docs);
   }
   if (command === 'hash') {
     const { events, ext } = envelope(docs[0], true);
@@ -228,7 +234,8 @@ async function run(argv) {
     }
     const rows = events.map((ev, i) => hashRow(ev, ext, i));
     process.exitCode = hashExit(rows);
-    return output(rows);
+    output(rows);
+    return nothingIn(files, docs);
   }
   if (command === 'query') {
     const review = alerts => reviewLine({ alerts, reviewRequired: alerts.length > 0 });
