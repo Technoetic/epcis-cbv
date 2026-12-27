@@ -192,6 +192,19 @@ test('one event is created once, a changed one under the same ID is a conflict',
   assert.equal(store.events.length, 8);
 });
 
+test('a job names a field beside eventList that would be left out, and stores nothing', async t => {
+  const { store, request } = await service(t, memoryStore([]));
+  const body = document(event(7));
+  for (const [more, headers, success] of [[{ moreEvents: [event(8)] }, {}, false], [{ moreEvents: [event(8)] }, { 'GS1-Capture-Error-Behaviour': 'proceed' }, false], [{}, {}, true]]) {
+    const { headers: { location } } = await request('/capture', { body: { ...body, epcisBody: { ...body.epcisBody, ...more } }, headers });
+    const job = await until(async () => { const j = (await request(location)).data; return !j.running && j; });
+    assert.deepEqual([job.success, job.errors.length, store.events.length], [success, success ? 0 : 1, success ? 1 : 0]);
+    if (success) continue;
+    assert.equal(job.errors[0].status, 400);
+    assert.match(job.errors[0].detail, /epcisBody\.moreEvents.*beside eventList.*Move the events into eventList/);
+  }
+});
+
 test('a capture job reports what happened and is forgotten after 15 minutes', async t => {
   const { request, status, clock } = await service(t);
   const run = async (body, headers) => {

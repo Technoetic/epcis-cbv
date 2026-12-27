@@ -264,6 +264,9 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `WINDOW_LIMITED` | 기간을 정했으므로 그 밖의 사건은 읽지 않았습니다. | 기간을 넓히거나 `--around` 사용 |
 | `OTHER_EVENTS_NOT_CHECKED` | `--around`로 읽은 것 말고 다른 사건이 너무 많아 살펴보지 못했습니다. 건수는 `count`에 있습니다. 대상 물건이 용기째 나간 기록이 거기 있을 수 없으면 `notices`에 나옵니다. | 기간을 나눠 확인([읽는 범위](epcis.md#database-window)) |
 | `STORED_EVENT_REFUSED` | 저장된 사건 가운데 이 버전이 읽지 못한 것이 있습니다. `examples`에 사건 ID와 이유가 있습니다. 답과 이어지거나 이어지는지 알 수 없는 사건이면 경고이고, 답과 관계가 없으면 `notices`에 나옵니다. | 그 사건의 원본에서 대상 물건이 움직였는지 확인 |
+| `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT` | 저장된 사건의 번호에 그 사건의 문서가 선언하지 않은 접두사가 있어서, 이 공장의 다른 문서가 선언한 주소로 읽었습니다. 두 회사가 같은 접두사를 다른 뜻으로 썼다면 다른 물건일 수 있습니다. | 그 사건을 보낸 곳에 접두사의 주소 확인 |
+
+그 밖의 `reason`은 파일에서 읽을 때와 같습니다. 다만 `examples`에 문서 번호가 없습니다. 어느 사건인지는 `eventID`로 찾습니다. `trace`의 `path`는 그 사건 안의 필드이고, `query`의 `path`에 있는 번호는 받은 답에서 그 사건의 순서입니다.
 
 데이터베이스를 읽지 못하면 한 줄로 이유를 내고 1로 끝납니다.
 
@@ -284,6 +287,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 이미 다른 선언으로 취소한 사건입니다. | 대체 사건도 틀렸다면 대체 사건을 취소합니다. |
 | 접두사가 이 공장에 다른 주소로 저장돼 있습니다. | 이 문서에서는 다른 접두사를 씁니다. |
 | 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-017)를 실행하고 다시 저장합니다. |
+
+문서의 `epcisBody`에 `eventList` 말고 다른 필드가 있으면 `capture`와 `serve`는 아무것도 저장하지 않고 `Unsupported`로 거절합니다. 데이터베이스에는 `eventList`의 사건만 남으므로, 받아 두면 나중에 `trace --db`가 빠진 사건을 알릴 수 없기 때문입니다. 안내에 나온 필드가 사건 목록이면 사건을 `eventList`로 옮기고, 아니면 그 필드를 지운 뒤 다시 저장하세요.
 
 <a id="sql-kit"></a>
 ### SQL 키트의 회수 질의
@@ -428,9 +433,11 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `IdentifierSyntax` | GS1 번호의 자릿수, 글자, 검증 숫자가 틀렸습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름은 `compatible`에서 경고입니다. | 오류 |
 | `IdentifierNotEncoded` | 번호에 주소에 쓸 수 없는 글자(한글 등)가 있습니다. 퍼센트 표기로 적으세요. | 경고 |
 | `ContainerInItself` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 오류 |
-| `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 장소 자리에 상자 번호를 적었습니다. | 오류 |
+| `IdentifierRole` | 그 자리에 맞는 종류의 번호가 아닙니다. 예를 들어 물건 자리에 장소 번호를 적었거나, 장소나 당사자 자리에 상자 번호의 웹 주소를 적었습니다. | 오류 |
+| `PlaceInOtherScheme` | 장소(`readPoint`, `bizLocation`, `type`이 `location`인 출발지와 도착지)를 자산 번호(GIAI)나 상자 번호(SSCC) 같은 다른 종류의 EPC URN으로 적었습니다. 표준이 허용하지만 권하지 않습니다. 장소 번호(SGLN)로 적으세요. | 경고 |
+| `PartyInOtherScheme` | 소유자나 점유자를 자산 번호(GIAI)나 서비스 관계 번호(GSRN) 같은 다른 종류의 EPC URN으로 적었습니다. 표준이 허용하지만 권하지 않습니다. 당사자 번호(PGLN)로 적으세요. | 경고 |
 | `DigitalLinkNotRead` | 다른 도메인의 GS1 Digital Link처럼 보이지만 번호를 읽을 수 없습니다. | 경고 |
-| `LegacyPartySGLN` | 당사자를 옛 방식대로 장소 번호로 적었습니다. 장소로 소유자를 짐작하지 마세요. | 경고 |
+| `LegacyPartySGLN` | 소유자나 점유자를 옛 방식대로 장소 번호(SGLN)로 적었습니다. URN과 웹 주소를 같게 봅니다. 당사자 번호(PGLN)로 바꾸고, 장소로 소유자를 짐작하지 마세요. | 경고 |
 | `NoEventID` | `eventID`가 없습니다. 나중에 이 사건을 정정할 수 없습니다. | 경고 / 없음 |
 | `EventIDShape` | `eventID`가 UUID URN도 CBV 해시 ID도 아닙니다. | 오류 / 경고 |
 | `EventHashNotRecomputed` | sha-256이 아닌 해시 ID라 이 도구로는 맞는지 확인할 수 없습니다. sha-256 ID도 이 명령은 모양만 봅니다. 내용과 맞는지는 `epcis hash`로 확인하세요. | 경고 |
@@ -632,7 +639,7 @@ epcis: review required — 1 reason(s): ROOT_NOT_OBSERVED
 | `InvalidInput` | 표준이나 이 도구의 규칙에 맞지 않습니다. 어느 필드인지 함께 나옵니다. | 그 필드를 고칩니다. |
 | `Unsupported` | 표준은 허용하지만 이 도구가 처리하지 않습니다. 문서가 틀렸다는 뜻이 아닙니다. | [다른 도구](../README.md#scope)를 확인합니다. |
 | `TooLarge` | 크기나 건수 한도를 넘었습니다. | 안내에 나온 대로 기간이나 로트로 나눕니다. |
-| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 이미 있습니다. 파일을 읽을 때는 사건 ID와 다른 필드가 함께 나옵니다. 한 사건에 서로 다른 오류 선언이 둘 있을 때도 나옵니다. | 어느 쪽이 맞는지 확인하고, 틀린 쪽은 오류 선언으로 정정합니다. 서로 다른 사건이면 하나에 다른 `eventID`를 줍니다. |
+| `Conflict` | 같은 `eventID`에 내용이 다른 사건이 이미 있습니다. 파일을 읽을 때는 사건 ID와 다른 필드가 함께 나옵니다. 한 사건에 서로 다른 오류 선언이 둘 있을 때, 접두사를 선언하지 않고 저장한 사건을 선언이 있는 문서로 다시 보낼 때도 나옵니다. | 어느 쪽이 맞는지 확인하고, 틀린 쪽은 오류 선언으로 정정합니다. 서로 다른 사건이면 하나에 다른 `eventID`를 줍니다. |
 | `Unavailable` | 데이터베이스에 접속하지 못했거나, 권한이 없거나, 시간 안에 끝나지 않았습니다. | [데이터베이스에서 읽을 때](#database)를 봅니다. |
 
 `validate`는 이 코드를 `errors`에 냅니다. 다른 명령은 `자리 — 설명` 한 줄을 표준 오류에 내고 1로 끝납니다. HTTP 서버는 `Conflict`에 409, `TooLarge`에 413, `Unavailable`에 503, 나머지에 400을 돌려주며 같은 설명을 `detail`에 넣습니다.

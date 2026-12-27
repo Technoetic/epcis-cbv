@@ -153,7 +153,13 @@ function forDatabase(doc, ext, eventList) {
 
 async function capture(store, doc, policy = 'rollback', cbv) {
   if (cbv !== undefined) modeName(cbv);
-  const { events, ext } = envelope(doc);
+  // The reader reports a field beside eventList. Nothing of it is stored, so
+  // no answer from the database could report it again.
+  const unread = [];
+  const { events, ext } = envelope(doc, false, (kind, reason, detail, { path }) => { if (reason === 'UNREAD_FIELD') unread.push(path); });
+  check(!unread.length, unread[0], (unread.length > 1 ? 'one of ' + unread.length + ' fields' : 'a field') + ' beside eventList. ' +
+    'The database keeps the events of eventList only, so no later answer could say that this was left out. ' +
+    'Move the events into eventList, or remove the field', 'Unsupported');
   check(!ext[CONTEXT].remote.length, '@context', 'names another context address. This tool fetches none, so the database could not say later ' +
     'what the names from it mean. Declare the prefixes in the document itself, such as { "ext": "https://example.com/vocab/" }, and leave that address out', 'Unsupported');
   check(['rollback', 'proceed'].includes(policy), 'policy', 'expected rollback or proceed');

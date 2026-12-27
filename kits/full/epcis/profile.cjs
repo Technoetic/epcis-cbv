@@ -180,6 +180,7 @@ function term(kind, value, path = kind, ext) {
 
 // The document-wide facts about @context that are not prefixes.
 const CONTEXT = Symbol('context');
+const ofGS1 = prefix => Object.hasOwn(PREDECLARED, prefix) ? [PREDECLARED[prefix], ...SAME[prefix] || []] : undefined;
 const TERM_KEYS = ['@id', '@type', '@prefix', '@container', '@language', '@direction', '@protected'];
 
 /**
@@ -192,7 +193,7 @@ const TERM_KEYS = ['@id', '@type', '@prefix', '@container', '@language', '@direc
  */
 function context(value) {
   const unsupported = (ok, path, reason) => check(ok, path, reason, 'Unsupported');
-  const ext = {}, remote = [], types = {}, open = [];
+  const ext = {}, remote = [], types = {}, open = [], named = [];
   const parts = Array.isArray(value) ? value : [value];
   const where = i => Array.isArray(value) ? '@context[' + i + ']' : '@context';
   check(value !== undefined && parts.length > 0, '@context', 'missing. Add ' + CANONICAL);
@@ -213,12 +214,11 @@ function context(value) {
       unsupported(entry !== null && (!expandedTerm || Object.keys(entry).every(k => TERM_KEYS.includes(k))), at,
         'only prefixes and types of values are read from a context, not nested or cancelled definitions');
       if (key.includes(':')) {
-        unsupported(expandedTerm && (!('@id' in entry) || entry['@id'] === key), at, 'a name with a prefix cannot get another address');
-        types[key] = entry;
+        named.push([key, expandedTerm ? entry : { '@id': entry }, at]);
         continue;
       }
       const base = expandedTerm ? entry['@id'] : entry;
-      const same = Object.hasOwn(PREDECLARED, key) && [PREDECLARED[key], ...SAME[key] || []];
+      const same = ofGS1(key);
       if (same) {
         unsupported(same.includes(base), at, key + ' is declared by the GS1 context and cannot get another address. Rename the prefix');
         // An Event Hash ID contains this address as the document spells it.
@@ -240,6 +240,19 @@ function context(value) {
       if (!/[/#:?=]$/.test(base)) open.push(key);
     }
   });
+  // JSON-LD lets a name with a prefix repeat its address in full. Its prefix
+  // may stand further down. What is kept is the type: the address says nothing
+  // new, and the database takes no other one than the name itself.
+  for (const [key, entry, at] of named) {
+    const { '@id': id = key, ...type } = entry, cut = key.indexOf(':');
+    const address = expand(key, ext), quoted = x => JSON.stringify(x).slice(0, 200);
+    const addresses = ofGS1(key.slice(0, cut))?.map(base => base + key.slice(cut + 1)) || [address];
+    unsupported(typeof id === 'string' && addresses.includes(expand(id, ext)), at, 'a name with a prefix cannot get another address. ' +
+      (address === key ? 'Its prefix is not declared' : 'Its prefix gives ' + quoted(address)) + ', this entry gives ' + quoted(id) +
+      '. Leave the address out, or take a name with another prefix');
+    delete types[key];
+    if (id === key || Object.keys(type).length) types[key] = id === key ? entry : type;
+  }
   check(parts.length > remote.length + parts.filter(p => typeof p !== 'string').length, '@context',
     'no GS1 EPCIS 2.0 context among the addresses. This tool reads EPCIS 2.0 in JSON only. Use ' + CANONICAL, 'Unsupported');
   const draft = parts.every(p => typeof p !== 'string' || remote.includes(p) || p.includes('//gs1.github.io/'));

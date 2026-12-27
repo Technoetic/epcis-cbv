@@ -31,11 +31,14 @@ function modeName(mode) {
 function identityRole(id) {
   if (/^urn:epc:id:pgln:/i.test(id)) return 'party';
   if (/^urn:epc:id:sgln:/i.test(id) || /^geo:/i.test(id)) return 'place';
-  if (/^urn:epc:tag:/i.test(id)) return 'tag';
+  if (/^urn:epc:(?:tag|raw):/i.test(id)) return 'tag';
   if (/^urn:epc:(?:class|idpat):/i.test(id)) return 'class';
   if (/^urn:epc:id:/i.test(id)) return 'object';
+  // CBV 2.0 section 6.2 keeps these two for what sections 8.5.3 and 8.8.3 name.
+  if (/^urn:epcglobal:cbv:bt:/i.test(id)) return 'transaction';
+  if (/^urn:epcglobal:cbv:xform:/i.test(id)) return 'transformation';
   const { gs1, scheme, level } = describe(id);
-  if (!gs1 || /^gsrn/.test(scheme)) return;
+  if (!gs1) return;
   if (scheme === 'pgln') return 'party';
   if (scheme === 'sgln') return 'place';
   return level === 'instance' ? 'object' : 'class';
@@ -53,15 +56,22 @@ function roles(event, ext, at, issue, strict) {
     else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
     return !wrong.sure;
   }
-  function expect(value, expected, path) {
+  // open: this place or party may be named by an EPC URI of any scheme.
+  function expect(value, expected, path, open) {
     if (!readable(value, path)) return;
-    const actual = identityRole(full(value));
-    if (actual && actual !== expected) {
-      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(full(value))) {
-        issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
-      } else {
-        issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
-      }
+    const id = full(value), actual = identityRole(id);
+    if (!actual || actual === expected) return;
+    if (expected === 'party' && actual === 'place' && describe(id).gs1) {
+      // CBV 2.0 sections 7.4 and 8.7.1 leave a location number for a party to
+      // the time of the change to party numbers, in every spelling.
+      issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
+    } else if (open && /^urn:epc:id:/i.test(id)) {
+      // Sections 8.4.1 and 8.7.1 advise against this in an EPC URI. Sections
+      // 8.4.2 and 8.7.2 forbid it in a GS1 Digital Link.
+      if (expected === 'place') issue('PlaceInOtherScheme', path, 'CBV 2.0 allows this identifier for a place and advises against it. Use the location number (SGLN).', true);
+      else issue('PartyInOtherScheme', path, 'CBV 2.0 allows this identifier for a party and advises against it. Use the party number (PGLN).', true);
+    } else {
+      issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
     }
   }
   for (const k of ['epcList', 'inputEPCList', 'outputEPCList', 'childEPCs']) {
@@ -76,11 +86,11 @@ function roles(event, ext, at, issue, strict) {
       expect(event.parentID, 'object', at('parentID'));
     }
   }
-  for (const k of ['readPoint', 'bizLocation']) if (event[k]) expect(event[k].id, 'place', at(k + '.id'));
+  for (const k of ['readPoint', 'bizLocation']) if (event[k]) expect(event[k].id, 'place', at(k + '.id'), true);
   for (const k of ['source', 'destination']) {
     event[k + 'List']?.forEach((row, i) => {
       const role = code(row.type), path = at(k + 'List') + '[' + i + '].' + k;
-      if (role) expect(row[k], role === 'location' ? 'place' : 'party', path);
+      if (role) expect(row[k], role === 'location' ? 'place' : 'party', path, true);
       else readable(row[k], path);
     });
   }

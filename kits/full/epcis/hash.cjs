@@ -176,6 +176,10 @@ function vocabulary(group, value, path, ns) {
   return text;
 }
 
+// The lists of CBV 2.0 section 9, under every spelling of their namespace, and
+// lists of the GS1 Web Vocabulary. Nobody but GS1 can give these another name.
+const GS1_LIST = /^(?:urn:epcglobal:cbv:mda[:#/]?(?:farm|vesselCatchInformation|certification)List|https?:\/\/(?:ref\.|www\.)?gs1\.org\/voc\/.*List)$/;
+
 // Rules 18 to 20: {namespace}local, then =value or the sorted child elements.
 // An array repeats the element. JSON-LD keywords keep their name.
 function extension(key, value, path, ns, nested = false) {
@@ -185,6 +189,8 @@ function extension(key, value, path, ns, nested = false) {
   let name = key;
   if (!nested || !['id', 'type', '@id', '@type', '@value', '@language'].includes(key)) {
     const prefix = key.split(':', 1)[0], local = key.slice(prefix.length + 1);
+    settle(!GS1_LIST.test(ns.has(prefix) ? ns.get(prefix) + local : key), at, 'GS1 gives this name to a list, and how such a list is hashed is not agreed. ' +
+      'Keep the name, and give this event an eventID of its own (a UUID such as urn:uuid:…) instead of a hash ID');
     settle(local && ns.has(prefix), at, /^(?:urn|https?):/i.test(key) ? 'a name that is a full address, and the standard does not say where its namespace ends. Write it with a declared prefix, such as cbvmda:lotNumber'
       : 'not a field of the standard, and ' + (local ? 'its prefix is not declared. Declare the prefix in @context' : 'it has no prefix. Write it with a prefix that @context declares, such as ext:note'));
     settle(!local.endsWith('List'), at, 'how an extension whose name ends in List is hashed is not agreed. Give it another name');

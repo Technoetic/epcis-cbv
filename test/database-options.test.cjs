@@ -70,7 +70,7 @@ test('a psql file in the current folder is not run by a database command', t => 
 
 // ---------------------------------------------------------------- statements
 
-function recorder(answers) {
+function recorder(answers, user = DB) {
   const scripts = [];
   const transport = async script => {
     scripts.push(script);
@@ -78,7 +78,7 @@ function recorder(answers) {
     if (answer instanceof Error) throw answer;
     return JSON.stringify(answer);
   };
-  return { scripts, db: database({ db: DB, plant: '10', transport }) };
+  return { scripts, db: database({ db: user, plant: '10', transport }) };
 }
 const decoded = script => [...script.matchAll(/decode\('([^']*)'/g)].map(m => Buffer.from(m[1], 'base64').toString('utf8'));
 
@@ -96,6 +96,108 @@ test('a window reaches the database as data and never as SQL text', async () => 
   assert.deepEqual(decoded(scripts[0]), [JSON.stringify(time)]);
   assert.match(scripts[0], /event_at >= /);
   assert.match(scripts[1], /event_at < /);
+});
+
+test('a prefix that another document of the plant declares is asked for, and only when it is missing', async () => {
+  const EXT = { ext: 'https://example.com/id/' }, at = '2026-12-01T00:00:00Z';
+  const scan = more => ({ type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-000000000001', eventTime: at, eventTimeZoneOffset: '+09:00', action: 'OBSERVE', ...more });
+  const page = (event, prefixes) => ({ until: at, rows: [[at, false, event]], prefixes });
+  const answer = (event, prefixes) => queryDocument(prefixes ? [PINNED, prefixes] : [PINNED], [event]);
+  for (const [event, declared, name] of [
+    [scan({ epcList: ['ext:pump1'] }), null, 'ext'], [scan({ epcList: ['ext:pump1'] }), { my: 'https://example.com/my/' }, 'ext'], [scan({ readPoint: { id: 'ext:dock' } }), null, 'ext'],
+    [scan({ epcList: ['ext:pump1'] }), EXT], [scan({ epcList: ['urn:epc:id:sgtin:9521234.056789.1', 'https://example.com/id/pump1'] }), null],
+    [scan({ epcList: [], 'cbvmda:lotNumber': 'L1' }), null],
+  ]) for (const [first, ask, contextOf] of [
+    [page, db => db.links(), read => read.prefixes || {}], [answer, db => db.query({}), read => read['@context'][1] || {}],
+    [(e, prefixes) => ({ events: [e], prefixes }), db => db.events([event.eventID]), read => read['@context'][1] || {}],
+  ]) {
+    const { scripts, db } = recorder([first(event, declared), EXT]), read = await ask(db);
+    assert.equal(scripts.length, name ? 2 : 1, JSON.stringify([event, declared]));
+    assert.deepEqual(contextOf(read), { ...(name ? EXT : {}), ...declared });
+    if (!name) continue;
+    assert.deepEqual(decoded(scripts[1]), [JSON.stringify([name])]);
+    assert.match(scripts[1], /^BEGIN READ ONLY;[^]*plant_id = 10/);
+  }
+  // Nobody declares it: the answer stays as it is.
+  assert.deepEqual((await recorder([answer(scan({ epcList: ['ext:pump1'] })), {}]).db.query({}))['@context'], [PINNED]);
+});
+
+test('a search for an address asks for the short spelling as well, and other conditions stay as they are', async () => {
+  const sent = async filter => { const { scripts, db } = recorder([queryDocument([PINNED], [])]); await db.query(filter); return scripts[0]; };
+  const id = "https://example.com/id/pump'1";
+  for (const name of ['MATCH_epc', 'MATCH_anyEPCClass', 'EQ_readPoint', 'EQ_bizLocation', 'EQ_eventID', 'EQ_transformationID']) {
+    const sql = await sent({ [name]: [id], EQ_action: ['OBSERVE'] });
+    assert.match(sql, /starts_with\(f\.id, p\.base\)/, name);
+    // The condition can have a prefix of its own.
+    assert.match(sql, /starts_with\(v\.value, p\.key \|\| ':'\)/, name);
+    assert.deepEqual(decoded(sql), [JSON.stringify({ [name]: [id], EQ_action: ['OBSERVE'] })]);
+    assert.doesNotMatch(sql, /pump/);
+  }
+  for (const filter of [{}, { EQ_action: ['ADD'], GE_eventTime: '2026-12-01T00:00:00Z' }, { EQ_bizStep: ['shipping'] }]) assert.doesNotMatch(await sent(filter), /starts_with/);
+});
+
+test('a prefix that only the condition has is asked for, and the events are compared by address', async () => {
+  const event = { type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-000000000001', eventTime: '2026-12-01T00:00:00Z', eventTimeZoneOffset: '+09:00',
+    action: 'OBSERVE', sourceList: [{ type: 'location', source: 'https://example.com/id/dock' }] };
+  for (const [wanted, base, found] of [['two:dock', 'https://example.com/id/', 1], ['two:dock', 'https://example.com/other/', 0]]) {
+    const { scripts, db } = recorder([queryDocument([PINNED], [event]), { two: base }]);
+    const { eventList } = (await db.query({ EQ_source_location: [wanted] })).epcisBody.queryResults.resultsBody;
+    assert.equal(eventList.length, found, base);
+    assert.deepEqual(decoded(scripts[1]), [JSON.stringify(['two'])]);
+  }
+  // A wrong check digit behind the prefix is refused, as from files. No answer
+  // would look like a search that found nothing.
+  for (const [number, wrong] of [['095212340123456784', true], ['095212340123456780', false]]) {
+    const { db } = recorder([queryDocument([PINNED], []), { dl: 'https://id.gs1.org/' }]), asked = db.query({ MATCH_epc: ['dl:00/' + number] });
+    if (wrong) await assert.rejects(asked, e => e.code === 'InvalidInput' && /check digit/.test(e.message));
+    else assert.deepEqual((await asked).epcisBody.queryResults.resultsBody.eventList, []);
+  }
+  // A full address needs no prefix, and no second statement.
+  const { scripts, db } = recorder([queryDocument([PINNED], [event])]);
+  assert.equal((await db.query({ EQ_source_location: ['https://example.com/id/dock'] })).epcisBody.queryResults.resultsBody.eventList.length, 1);
+  assert.equal(scripts.length, 1);
+});
+
+test('an event that is stored without its prefix is no repetition of the one that has it', async () => {
+  const writer = answers => recorder(answers, DB.replace('qa_recall_ro', 'mes_app_rw'));
+  const EXT = { ext: 'https://example.com/id/' }, done = { inserted: 0, replayed: 1, declared: 0, rejected: 0, errors: [] };
+  const scan = (n, id, more) => ({ type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-00000000000' + n, eventTime: '2026-12-01T00:00:00Z', eventTimeZoneOffset: '+09:00',
+    action: 'OBSERVE', epcList: [id], ...more });
+  const doc = (prefixes, ...eventList) => ({ '@context': prefixes ? [PINNED, prefixes] : [PINNED], type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-01T00:00:00Z', epcisBody: { eventList } });
+  // What the database has for it decides, and it is asked before anything is stored.
+  const late = writer([[[1, ['ext']]]]);
+  await assert.rejects(late.db.capture(doc(EXT, scan(1, 'ext:pump1'), scan(2, 'ext:pump2'))),
+    e => e.code === 'Conflict' && e.path === 'eventList[1]' && /without the prefix ext /.test(e.reason) && /errorDeclaration/.test(e.reason));
+  assert.equal(late.scripts.length, 1);
+  assert.match(late.scripts[0], /^BEGIN READ ONLY;[^]*plant_id = 10 AND effective/);
+  assert.deepEqual(JSON.parse(decoded(late.scripts[0])[0]), [1, 2].map(n => ({ i: n - 1, id: scan(n).eventID, used: ['ext'] })));
+  const same = writer([[], done]);
+  assert.deepEqual(await same.db.capture(doc(EXT, scan(1, 'ext:pump1'))), done);
+  assert.equal(same.scripts.length, 2);
+  // Nothing to ask: no prefix, one that no event uses, a full address, and a
+  // declaration that withdraws the stored event.
+  const gone = scan(1, 'ext:pump1', { errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z' } });
+  for (const d of [doc(null, scan(1, 'ext:pump1')), doc({ my: 'https://example.com/my/' }, scan(1, 'ext:pump1')), doc(EXT, scan(1, EXT.ext + 'pump1')),
+    doc({ 'ext:day': { '@type': 'xsd:date' }, ...EXT }, scan(1, 'urn:epc:id:sgtin:9521234.056789.1')), doc(EXT, scan(1, 'ext:pump1'), gone)]) {
+    const { scripts, db } = writer([done]);
+    await db.capture(d);
+    assert.equal(scripts.length, 1, JSON.stringify(d));
+    assert.match(scripts[0], /trace\.capture_epcis/);
+  }
+  // With proceed the others are stored, and every number is the one of the document.
+  const mixed = writer([[[0, ['ext']]], { inserted: 1, replayed: 0, declared: 0, rejected: 1, errors: [{ index: 1, sqlstate: '23505', message: 'x' }] }]);
+  const stats = await mixed.db.capture(doc(EXT, scan(1, 'ext:pump1'), scan(2, 'ext:pump2'), scan(3, 'ext:pump3')), 'proceed');
+  assert.deepEqual([stats.inserted, stats.rejected, stats.errors.map(e => [e.index, e.sqlstate, /ext/.test(e.reason)])], [1, 2, [[0, '23505', true], [2, '23505', false]]]);
+  assert.deepEqual(JSON.parse(decoded(mixed.scripts[1])[0]).epcisBody.eventList.map(e => e.epcList[0]), ['ext:pump2', 'ext:pump3']);
+  const none = writer([[[0, ['ext']]]]);
+  assert.deepEqual([(await none.db.capture(doc(EXT, scan(1, 'ext:pump1')), 'proceed')).rejected, none.scripts.length], [1, 1]);
+});
+
+test('the prefixes that each event declared itself are read by event ID, without error declarations', async () => {
+  const { scripts, db } = recorder([[[{}, ['urn:x:1']]]]);
+  assert.deepEqual(await db.declared(["urn:x:'1"]), [[{}, ['urn:x:1']]]);
+  assert.match(scripts[0], /plant_id = 10 AND NOT is_declaration[^]*GROUP BY prefixes/);
+  assert.doesNotMatch(scripts[0], /urn:x/);
 });
 
 test('a read over the limit says how many events there are and which options narrow it', async () => {

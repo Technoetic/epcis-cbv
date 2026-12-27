@@ -60,6 +60,40 @@ test('an address that nobody reads is refused before anything is sent, with the 
   assert.ok(!e.message.includes('https://example.com/context.jsonld'));
 });
 
+test('a field beside eventList is refused before anything is sent, because nobody could report it later', async () => {
+  const sent = [], store = { capture: async d => { sent.push(d); return { inserted: 1, replayed: 0, declared: 0, errors: [] }; } };
+  const having = (more, context = taken.plain['@context']) => ({ ...taken.plain, '@context': context, epcisBody: { ...taken.plain.epcisBody, ...more } });
+  const others = list(taken['one lot on two lines']);
+  for (const [doc, place, words] of [
+    [having({ moreEvents: others }), 'epcisBody.moreEvents', /^a field beside eventList\. .*Move the events into eventList, or remove the field$/],
+    [having({ 'ext:moreEvents': others }, taken['own fields: in ilmd']['@context']), 'epcisBody.ext:moreEvents', /^a field beside/],
+    [having({ note: null, moreEvents: others }), 'epcisBody.note', /^one of 2 fields beside/],
+    [having({ 'two words': 1 }), 'epcisBody', /^a field beside/],
+  ]) for (const [policy, cbv] of [['rollback'], ['proceed'], ['rollback', 'compatible']]) {
+    const e = await capture(store, doc, policy, cbv).then(() => assert.fail('taken'), x => x);
+    assert.deepEqual([e.code, e.path], ['Unsupported', place]);
+    assert.match(e.reason, words);
+  }
+  assert.equal(sent.length, 0);
+  // The head of a document says nothing about goods, and is left out as before.
+  await capture(store, taken['the head of a document']);
+  assert.equal(sent.length, 1);
+});
+
+test('a field that repeats its address in full is stored with its type alone, which the SQL takes', async () => {
+  const EXT = { ext: 'https://example.com/vocab/' }, own = taken['context: the type of a field'];
+  for (const [entry, stored] of [
+    [{ '@id': EXT.ext + 'when', '@type': 'xsd:date' }, { 'ext:when': { '@type': 'xsd:date' } }],
+    [{ '@id': 'ext:when', '@type': 'xsd:date' }, { 'ext:when': { '@id': 'ext:when', '@type': 'xsd:date' } }],
+    [EXT.ext + 'when', {}],
+  ]) {
+    let sent;
+    await capture({ capture: async d => { sent = d; return { inserted: 1, replayed: 0, declared: 0, errors: [] }; } },
+      { ...own, '@context': [PINNED, { ...EXT, 'ext:when': entry }] });
+    assert.deepEqual(sent['@context'], [PINNED, { ...EXT, ...stored }]);
+  }
+});
+
 test('every fixed refusal of the SQL has its advice here, word for word', () => {
   const raised = [...sql.matchAll(/RAISE EXCEPTION '([^']+)'[^;]*?HINT = '((?:[^']|'')+)'/g)].filter(([, message]) => !message.includes('%'));
   assert.deepEqual(Object.fromEntries(raised.map(([, message, hint]) => [message, hint.replaceAll("''", "'")])), REFUSALS);
