@@ -117,7 +117,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 "alerts": []
 ```
 
-제품 두 개를 만들었고 1001만 나갔습니다. 팔레트만 스캔했지만 포장과 해체 기록으로 알아냈습니다. 근거가 된 사건 번호는 `shipments`에 있습니다. 이름이 `Lots`로 끝나는 것은 일련번호 없이 수량으로만 적은 로트의 수입니다. 실제 결과의 `notices`에는 1002가 나갔다는 기록이 없다는 참고 사항도 있습니다.
+제품 두 개를 만들었고 1001만 나갔습니다. 팔레트만 스캔했지만 포장과 해체 기록으로 알아냈습니다. 근거가 된 사건 번호는 `shipments`에 있고, 출하 사건에 목적지나 주문 번호가 적혀 있으면 그것(`destinationList`, `bizTransactionList`)도 함께 나옵니다. 이름이 `Lots`로 끝나는 것은 일련번호 없이 수량으로만 적은 로트의 수입니다. 실제 결과의 `notices`에는 1002가 나갔다는 기록이 없다는 참고 사항도 있습니다.
 
 <a name="own-file"></a>
 
@@ -166,9 +166,9 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 | 종료 코드 0 | 명령이 끝났습니다. 검토할 것이 남아 있을 수 있습니다. |
 | 종료 코드 1 | 파일이나 명령이 잘못됐거나, 이 도구가 읽지 못하는 형식입니다. |
 | 종료 코드 2 | 검사 결과가 "아니오"입니다. 낱말이 표준에 맞지 않거나, 해시·서명이 맞지 않거나, 측정값이 정해 준 범위를 벗어난 경우입니다. |
-| 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서도 3입니다. |
+| 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서를 `validate`, `cbv validate`, `hash`로 검사할 때도 3입니다. |
 
-자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
+자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`, `sensorTraceAnomaly`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
 
 > [!TIP]
 > Windows PowerShell 5.1에서 결과를 파일로 저장할 때 `>`를 쓰면 다음 명령이 그 파일을 읽지 못합니다. [저장하는 법](docs/results.md#save)

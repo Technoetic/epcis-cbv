@@ -11,13 +11,13 @@ Below, `epcis` stands for `node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs"`: put 
 
 ## Read every result in this order
 
-1. **Exit code.** 0: the command finished, and there may still be something to review. 1: wrong input or command line, or a format this tool does not read. 2: a negative verdict (mismatch, failed check, a sensor value outside the stated limits). 3: nothing or too little could be checked, for example a file without events.
-2. **`reviewRequired`.** `true` means the answer may be wrong or incomplete. `alerts` holds the reasons, `notices` holds normal facts. Add `--fail-on-review` to `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius` or `judgmentProfile` to get exit 2 in automation; other commands refuse it.
+1. **Exit code.** 0: the command finished, and there may still be something to review. 1: wrong input or command line, or a format this tool does not read. 2: a negative verdict (mismatch, failed check, a sensor value outside the stated limits). 3: nothing or too little could be checked, for example a file without events in `validate`, `cbv validate` or `hash`. Commands that only report, such as `trace` and `query`, end with 0 for such a file and say so in `alerts` or on standard error.
+2. **`reviewRequired`.** `true` means the answer may be wrong or incomplete. `alerts` holds the reasons, `notices` holds normal facts. Add `--fail-on-review` to `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile` or `sensorTraceAnomaly` to get exit 2 in automation; other commands refuse it.
 3. **`observed`.** `false` means the requested identifier is not in the documents: check spelling and missing files.
 
 What each reason means is in [the results guide](../../docs/results.md). Look a reason up there instead of guessing from its name.
 
-In a trace, read three notices before you name what left and what is still here: `LEFT_BY_OTHER_STEP` lists goods that were sold in a shop, dispensed or collected, so report them as gone although `shipped` does not count them. `CAME_BACK` lists goods that `shipped` counts but that returned and are at the place of that event now. `ROOT_ITSELF_MOVED` means that the lot you asked about is in the counts named in `countedIn`; do not report it as a finished lot. `notLeft` is what has no record of leaving; `lots[].notLeft` is the amount of each lot, or `null` when the documents do not say.
+In a trace, read three notices before you name what left and what is still here: `LEFT_BY_OTHER_STEP` lists goods that were sold in a shop, dispensed or collected. They are gone too, but one with `alsoShipped: true` was sent there first and is in `shipped` already: count it once. For a lot by amount read `lots[].notLeft`, which has taken off both. `CAME_BACK` lists goods that `shipped` counts but that returned and are at the place of that event now. `ROOT_ITSELF_MOVED` means that the lot you asked about is in the counts named in `countedIn`; do not report it as a finished lot. `notLeft` is what has no record of leaving; `lots[].notLeft` is the amount of each lot, or `null` when the documents do not say.
 
 Asked about a pallet, crate or case, a trace follows the container. With `CONTENTS_NOT_FOLLOWED` in `alerts`, list what was inside with `blastRadius` and trace each of those.
 
@@ -54,6 +54,7 @@ It does not read EPCIS XML (1.x or 2.0), fetch remote contexts, DID documents or
 | EPCIS 1.2 partner | `epcis validate --file "<input.json>" --target 1.2` lists losses, writes no XML |
 
 - **Trace** with all relevant events, including packing changes before the shipment. Copy the root exactly as written in the file. `--at` cuts by event time and needs a time zone; `--as-of-record-time` cuts by what the repository knew. `UNKNOWN_RECORD_TIME` needs review for its stated `impact`. Use `--single-parent` when an item may have only one direct container. Never infer that an unscanned parent was shipped.
+- **Who has it**: `shipments[].destinationList` and `shipments[].bizTransactionList` give the customer and the order as the shipping event states them, `receipts[].readPoint` the place of arrival. When a shipment has neither, say that the file does not name the customer.
 - **Query** results sit in `epcisBody.queryResults.resultsBody.eventList`. `MATCH_anyEPCClass` includes transformation inputs, `MATCH_epcClass` does not. Report filter, time window and truncation.
 - **Digital Link to URN** needs the company prefix length. Never guess it.
 - **Hash**: `respelled` lists text that the standard hashes as a number. `0100` and `100` then have the same hash, so `match` does not tell them apart.

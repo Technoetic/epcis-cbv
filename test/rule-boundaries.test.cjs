@@ -190,6 +190,7 @@ test('a repeated event may write zero with or without a sign and nothing else ma
   const at = value => document(measured({ type: 'Temperature', value, uom: 'CEL' }));
   assert.equal(history([at(-0), at(0)]).replayed, 1);
   assert.equal(history([at(4), at(4)]).replayed, 1);
+  assert.equal(sameContent(at(-0), at(0)), true);
   for (const other of [4, '0', false]) {
     const changed = at(0);
     changed.epcisBody.eventList[0].sensorElementList[0].sensorReport[0].value = other;

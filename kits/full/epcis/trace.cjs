@@ -506,6 +506,8 @@ function trace(h, root, at, options = {}) {
     const support = explain(reading, view.affected, new Set(s.items), s.time, !s.leaving);
     return { support, scan: { eventID: ev.eventID, eventTime: ev.eventTime, bizStep: s.kind,
       ...(plain(ev) ? {} : { eventType: ev.type, action: ev.action }), readPoint: ev.readPoint?.id ?? null,
+      // Who got it, in the words of the event: the first question of a recall.
+      ...Object.fromEntries(['destinationList', 'bizTransactionList'].filter(k => ev[k]?.length).map(k => [k, ev[k]])),
       scanned: s.items, direct: view.direct, inferred: view.inferred, affected: view.affected, lots: view.lots,
       ...(s.voidedBy.length ? { voidedBy: s.voidedBy } : {}),
       ...(options.disclosure === true || options.packingEvidence === true || support.cyclic || support.conflicts.length
@@ -1577,13 +1579,17 @@ function trace(h, root, at, options = {}) {
   }
   function open(found, reason, list) {
     if (!found.length) return;
-    list.push({ reason, count: found.length, examples: found.slice(0, EXAMPLES).map(({ id, eventID, bizStep, sign: why, lot }) => ({ id, eventID,
-      ...(bizStep ? { bizStep } : {}), ...(why ? { sign: why } : {}), ...(lot && lot.quantity !== null ? { quantity: lot.quantity, uom: lot.uom } : {}) })) });
+    list.push({ reason, count: found.length, examples: found.slice(0, EXAMPLES).map(({ id, eventID, bizStep, sign: why, lot, alsoShipped }) => ({ id, eventID,
+      ...(bizStep ? { bizStep } : {}), ...(why ? { sign: why } : {}), ...(lot && lot.quantity !== null ? { quantity: lot.quantity, uom: lot.uom } : {}),
+      ...(alsoShipped === undefined ? {} : { alsoShipped }) })) });
   }
   open(unanswered(prepared, 'loading'), 'PREPARED_NOT_SHIPPED', alerts);
   open(unanswered(stepless, 'no step'), 'OBSERVED_WITHOUT_STEP', alerts);
   open(unanswered(hints, 'transport'), 'POSSIBLE_SHIPMENT', alerts);
-  open([...otherwise.values()], 'LEFT_BY_OTHER_STEP', notices);
+  // What went to a shop and was sold there is counted in `shipped` already.
+  const sold = [...otherwise.values()].map(x => ({ ...x, alsoShipped: left(x.id) }));
+  open(sold, 'LEFT_BY_OTHER_STEP', notices);
+  if (sold.length) notices.at(-1).alsoShipped = sold.filter(x => x.alsoShipped).length;
   notices.push(...cameBack.map(x => ({ ...x, reason: 'CAME_BACK' })));
 
   // Asked about a pallet, a crate or a case, or one came out of a process: the

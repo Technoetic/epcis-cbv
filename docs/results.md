@@ -152,7 +152,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `reason` | 무슨 일인가 |
 |---|---|
-| `LEFT_BY_OTHER_STEP` | 출하가 아닌 방법으로 나갔습니다. 매장에서 팔았거나(`retail_selling`), 소비자에게 내어 줬거나(`dispensing`), 매장 출입구를 지났거나(`entering_exiting`), 수거해 갔습니다(`collecting`). `shipped`에는 세지 않으므로 **이미 나간 것으로 따로 챙기세요.** |
+| `LEFT_BY_OTHER_STEP` | 출하가 아닌 방법으로 나갔습니다. 매장에서 팔았거나(`retail_selling`), 소비자에게 내어 줬거나(`dispensing`), 매장 출입구를 지났거나(`entering_exiting`), 수거해 갔습니다(`collecting`). **이것도 이미 나간 물건입니다.** 매장으로 보낸 뒤 그곳에서 팔았으면 `shipped`에도 들어 있으므로 두 번 세지 마세요. 그런 항목은 `alsoShipped`가 `true`이고, 그 수가 옆의 `alsoShipped`에 있습니다. 수량으로 적은 로트는 `lots`의 `notLeft`를 보세요. 두 가지를 모두 뺀 수량입니다. |
 | `NOT_SEEN_LEAVING` | 만들었지만 나간 기록이 없습니다. `notLeft`와 같은 대상입니다. 로트의 일부만 나갔으면 그 로트도 들어가며, 남은 수량은 `lots`의 `notLeft`에 있습니다. |
 | `CAME_BACK` | 나갔던 물건이 돌아왔고 다시 나간 기록이 없습니다. `shipped`에는 그대로 셉니다. **지금은 돌아온 곳에 있으므로 고객에게 찾기 전에 창고부터 보세요.** 일련번호가 있는 물건만 나옵니다. 수량으로 적은 로트가 돌아왔는지는 `lots`의 `received`를 보세요. |
 | `EARLIER_THAN_REWORK` | 대상 원료가 수리나 재작업에서 들어간 제품입니다. 그 전에 나갔거나 쓰인 것(`eventID`)은 그때 대상 원료가 없었으므로 세지 않았습니다. 재작업 시각이 틀렸다면 이 기록도 대상입니다. |
@@ -600,11 +600,13 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 0 | 명령이 끝났습니다. **검토할 것이 남아 있을 수 있습니다.** | `trace`가 `reviewRequired: true`를 내도 0입니다. |
 | 1 | 입력이나 명령줄이 잘못됐거나, 이 도구가 읽지 못하는 형식이거나, 데이터베이스를 읽지 못했습니다. | 없는 파일, 잘못된 JSON, 모르는 옵션, `validate`가 찾은 오류 |
 | 2 | 검사 결과가 "아니오"입니다. | 해시 불일치, 서명 불일치, CBV 오류, 보류된 연결, 바꿀 수 없는 단위, 한계를 벗어난 센서 값, `fold`에서 짝이 없는 정정 |
-| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 센서 한계와 비교하지 못한 값, 믿을 근거가 없는 로그 |
+| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | `validate`, `cbv validate`, `hash`에 준 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 센서 한계와 비교하지 못한 값, 믿을 근거가 없는 로그 |
+
+`trace`나 `query`처럼 검사가 아닌 명령은 사건이 없는 문서에도 0으로 끝나고, 그 사실을 `alerts`나 표준 오류에 적습니다.
 
 종료 코드 3과 아래의 `--fail-on-review`는 v0.15.0에서 생겼습니다. 그 전 버전은 0, 1, 2만 썼습니다.
 
-자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`이 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
+자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`, `sensorTraceAnomaly`가 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
 
 ```sh
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R8 --fail-on-review  # 종료 코드 2
