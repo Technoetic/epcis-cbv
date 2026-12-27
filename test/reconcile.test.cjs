@@ -474,6 +474,27 @@ test('readings that changed places are found, although the order of the list say
   }
 });
 
+test('a conflict says which value is on which side', () => {
+  const sensor = report => event(1, { sensorElementList: [{ sensorReport: [{ type: 'Temperature', uom: 'CEL', ...report }] }] });
+  const [one, two] = [1001, 1002].map(n => 'https://id.gs1.org/01/09520123456788/21/' + n), report = 'sensorElementList[0].sensorReport[0].';
+  const cases = [
+    [event(1), event(1, { bizStep: 'receiving' }), 'bizStep', 'is "shipping" on the left and "receiving" on the right'],
+    [event(1), event(1, { disposition: undefined }), 'disposition', 'is "in_transit" on the left and missing on the right'],
+    [event(1), event(1, { epcList: [one, two] }), 'epcList', `has nothing only on the left and "${two}" only on the right`],
+    [quantity(1, 5, 'KGM'), quantity(1, 4, 'KGM'), 'quantityList[0]', 'is 5 KGM on the left and 4 KGM on the right'],
+    [sensor({ value: 4 }), sensor({ value: 4, maxValue: 8 }), report + 'maxValue', 'is missing on the left and 8 CEL on the right'],
+  ];
+  for (const [left, right, field, says] of cases) {
+    const [found] = partner(doc(left), doc(right)).unexplainedConflicts;
+    assert.deepEqual(found.differences.map(x => [x.field, x.detail]), [[field, field + ' ' + says]]);
+  }
+  // Amounts alone are something to compare, and so are readings.
+  for (const [ev, ...expected] of [[quantity(1, 5, 'KGM'), 'passed', 1], [sensor({ value: 4 }), 'passed', 1], [event(1), 'skipped', 0]]) {
+    const { status, count } = partner(doc(ev), doc(ev)).checked.find(x => x.check === 'unit_conversion_equivalence');
+    assert.deepEqual([status, count], expected);
+  }
+});
+
 test('all differences of one event are named, and the worst one gives the code', () => {
   const other = event(1, { eventTime: '2026-03-01T12:00:00Z', disposition: 'damaged' });
   const [found] = partner(doc(event(1)), doc(other)).unexplainedConflicts;
