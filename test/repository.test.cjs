@@ -272,13 +272,19 @@ test('every command of a document is either read or named with a reason', () => 
 
 test('a command that does not end is stopped, also when a process it started goes on', async () => {
   const { run } = require('../scripts/verify-docs.cjs');
-  // The second process keeps the output open for 25 s. The first one ends at once, or waits for it.
-  const child = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { stdio: 'inherit' })";
-  await Promise.all([child + '.unref()', child].map(async code => {
-    const start = performance.now();
-    const { status } = await run(ROOT, { args: ['-e', code], out: null, env: {} }, 3000);
-    assert.equal(status, 'no end after 3 s');
-    assert.ok(performance.now() - start < 20000, 'did not wait for the second process');
+  // The second process keeps the output open. The first one ends at once, or waits for it.
+  // It is detached, because Windows ends the others together with the process that started them.
+  const first = (limit, end) => `const second = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${limit + 22000})'], { stdio: 'inherit', detached: true, windowsHide: true }); console.error('started'); ${end}`;
+  await Promise.all(['second.unref()', ''].map(async end => {
+    let started = false;
+    // A busy computer may need more than 3 s for the first one alone, and then the first try shows nothing.
+    for (const limit of [3000, 15000]) {
+      const start = performance.now(), { status, stderr } = await run(ROOT, { args: ['-e', first(limit, end)], out: null, env: {} }, limit);
+      assert.equal(status, `no end after ${limit / 1000} s`);
+      assert.ok(performance.now() - start < limit + 17000, 'did not wait for the second process');
+      if ((started = stderr.includes('started'))) break;
+    }
+    assert.ok(started, 'the second process was started');
   }));
 });
 
