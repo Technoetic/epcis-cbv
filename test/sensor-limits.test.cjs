@@ -177,6 +177,50 @@ test('limits hold for every component of a vector, a target for one', () => {
   assert.throws(() => run(shock(1), { component: 'x' }), /limits or a target/);
 });
 
+test('limits without a unit are told apart from temperatures that are not in Celsius', () => {
+  const other = (uom, more) => document(Array.from({ length: 8 }, (_, i) => [temp(good(i), { uom, ...more })]));
+  const FAHRENHEIT = 'LIMIT_UNIT_NOT_STATED 8';
+  for (const uom of ['FAH', 'KEL']) {
+    const r = run(other(uom));
+    assert.deepEqual([verdict(r), told(r.alerts), r.reviewRequired], [['within', 8, 0], [FAHRENHEIT], true], uom);
+    assert.match(r.alerts[0].detail, new RegExp('temperatures in ' + uom + '.*--uom'));
+    assert.deepEqual([r.alerts[0].examples, r.limitCheck.appliedTo], [['Temperature ' + uom], ['Temperature ' + uom]]);
+    // Whoever names the unit knows it. Another unit is still not compared.
+    const same = run(other(uom), { ...LIMITS, uom });
+    assert.deepEqual([verdict(same), same.alerts, same.reviewRequired], [['within', 8, 0], [], false], uom);
+    const wrong = run(other(uom), { ...LIMITS, uom: 'CEL' });
+    assert.deepEqual([verdict(wrong), told(wrong.alerts)], [['not-checked', 0, 8], ['NOT_COMPARED 8', 'REFERENCE_NOT_APPLIED 2']], uom);
+  }
+  assert.deepEqual(told(run(other('FAH', { type: 'https://ref.gs1.org/voc/Temperature' })).alerts), [FAHRENHEIT]);
+  // A summary is compared like a reading, and only what was compared is counted.
+  const summary = eight(i => [i === 4 ? { ...T, uom: 'FAH', stringValue: 'x' } : { ...T, uom: 'FAH', minValue: 3, maxValue: 5 }]);
+  assert.deepEqual(told(run(summary).alerts), ['LIMIT_UNIT_NOT_STATED 7', 'NOT_COMPARED 1']);
+  // The answer stays what it is: beyond the number is beyond it in any unit.
+  const beyond = run(document([[temp(41, { uom: 'FAH' })], [temp(5, { uom: 'FAH' })]]));
+  assert.deepEqual([verdict(beyond), told(beyond.alerts)], [['exceeded', 2, 0], ['ANOMALIES_FOUND 1', 'LIMIT_UNIT_NOT_STATED 2']]);
+  // A temperature under a type of the sender is one too.
+  for (const uom of ['FAH', 'KEL']) assert.deepEqual(told(run(other(uom, { type: 'ext:CoreTemperature' })).alerts), [FAHRENHEIT], uom);
+  // Silent: Celsius, no unit at all, and another measurement.
+  const quiet = [eight(), other('CEL'), JSON.parse(JSON.stringify(other(undefined))), other('P1', { type: 'RelativeHumidity' }), other('BAR', { type: 'Pressure' }),
+    other('CEL', { type: 'ext:CoreTemperature' }), other('MTR', { type: 'ext:Depth' })];
+  for (const doc of quiet) assert.deepEqual([verdict(run(doc)), run(doc).alerts], [['within', 8, 0], []]);
+  // A target of 4 is a number in some unit as well.
+  const target = { ...FOCUS, target: 4 };
+  for (const more of [{}, { type: 'ext:CoreTemperature' }]) {
+    const r = run(other('FAH', more), target);
+    assert.deepEqual([told(r.alerts), r.reviewRequired], [[FAHRENHEIT], true]);
+    assert.deepEqual([run(other('FAH', more), { ...target, uom: 'FAH' }).alerts, told(run(other('FAH', more), { ...target, ...LIMITS }).alerts)], [[], [FAHRENHEIT]]);
+  }
+  for (const doc of quiet) assert.deepEqual(run(doc, target).alerts, []);
+  // The temperature beside the measurement that the target is for was not compared.
+  const beside = eight(i => [{ type: 'RelativeHumidity', value: good(i), uom: 'P1' }, temp(39, { uom: 'FAH' })]);
+  for (const options of [target, LIMITS]) assert.deepEqual(run(beside, { ...options, measurement: 'RelativeHumidity' }).alerts, []);
+  // A reference run brings its unit along, and without a reference there is nothing to state.
+  for (const options of [{}, FOCUS, { ...FOCUS, baselineFrom: [document(Array.from({ length: 14 }, (_, i) => [temp(good(i), { uom: 'FAH' })]))] }]) {
+    assert.deepEqual(run(other('FAH'), options).alerts, []);
+  }
+});
+
 test('a pause among the first samples is reported', () => {
   const series = (n, after, pause = 610) => { let t = 0; return document(Array.from({ length: n }, (_, i) => [temp(good(i))]), Array.from({ length: n }, (_, i) => (i ? t += i === after ? pause : 10 : t))); };
   const reference = series(14), modes = [FOCUS, { ...FOCUS, ...LIMITS }, { ...FOCUS, target: 4.1 }, { ...FOCUS, baselineFrom: [reference] }, { ...FOCUS, warmup: 3 }, { ...FOCUS, warmup: 9 }, LIMITS];

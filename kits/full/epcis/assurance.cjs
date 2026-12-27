@@ -234,6 +234,10 @@ const CASES = [
     expect: { code: 'UnitNotChecked', pointer: REPORT + '/uom' },
     mutate: sense({ type: 'Temperature', value: 4, uom: 'XYZ' }),
     severity: 'warning' },
+  { id: 'deprecated-amount-unit', rule: 'A unit of an amount that Recommendation 20 gave up is reported for review',
+    expect: { code: 'DeprecatedUnit', pointer: EVENT + 'quantityList/0/uom' },
+    mutate: doc => { ev(doc).quantityList = [{ epcClass: LOT, quantity: 5, uom: 'KG' }]; },
+    severity: 'warning' },
   { id: 'organism-and-substance', rule: 'One report describes a microorganism or a substance',
     expect: { code: 'ExclusiveSensorSubjects', pointer: REPORT },
     mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL',
@@ -368,6 +372,7 @@ const CASE_TIERS = {
   'percentile-without-rank': 'standard-clause',
   'unit-without-quantity': 'standard-clause',
   'unreviewed-unit': 'external-reference',
+  'deprecated-amount-unit': 'external-reference',
   'organism-and-substance': 'standard-clause',
   'unregistered-substance': 'external-reference',
   'unregistered-organism': 'external-reference',
@@ -491,11 +496,14 @@ function fileDigest(rel) {
 const RULE_CODE = Object.freeze(Object.fromEntries(RULE_FILES.map(rel => [rel, fileDigest(rel)])));
 const TERMS_DIGEST = fileDigest('cbv/terms.json');
 const UNIT_TABLE_DIGEST = fileDigest('cbv/unit-table.json');
+const UNIT_CONVERSIONS_DIGEST = fileDigest('cbv/unit-conversions.json');
 
 function rulesetComponents(overrides = {}) {
   return {
     terms: overrides.terms || TERMS_DIGEST,
     unitTable: overrides.unitTable || UNIT_TABLE_DIGEST,
+    // Since v0.17.0: the list of codes that Recommendation 20 gave up.
+    unitConversions: overrides.unitConversions || UNIT_CONVERSIONS_DIGEST,
     validator: overrides.validator || VALIDATOR_VERSION,
     conformanceCases: overrides.conformanceCases ||
       CASES.map(c => c.id + ':' + c.expect.code + ':' + c.expect.pointer),
@@ -675,7 +683,8 @@ function verifyReceipt(input, overrides = {}, options = {}) {
   // v0.10.0 receipts hold no hash of the documents, the verdict or the code.
   // They fail unless the caller accepts that, or a current receipt could be
   // relabelled as an old one to skip every new check.
-  const { code, ...oldComponents } = current.components;
+  const { code, unitConversions, ...oldComponents } = current.components;
+  void unitConversions;
   const expected = !legacy ? current : { schema: 'epcis/ruleset-commitment/1.0', algorithm: 'sha256',
     digest: digestOf(oldComponents), components: oldComponents };
   if (legacy && options.allowLegacy !== true) mismatches.push('legacyFormat');
@@ -775,6 +784,6 @@ function verifyReceipt(input, overrides = {}, options = {}) {
 module.exports = {
   conformanceCases, runConformance, EVIDENCE_TIERS, tierCounts,
   rulesetCommitment, validationReceipt, verifyReceipt, openReceipt, digestOf, RECEIPT_LIMITS, RULE_FILES,
-  TERMS_DIGEST, UNIT_TABLE_DIGEST,
+  TERMS_DIGEST, UNIT_TABLE_DIGEST, UNIT_CONVERSIONS_DIGEST,
   blastRadius, identifierKind,
 };

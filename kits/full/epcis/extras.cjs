@@ -20,7 +20,7 @@ const { runConformance, verifyReceipt, openReceipt, blastRadius } = require('./a
 const { withdrawalImpact } = require('./withdrawal.cjs');
 const { evidenceCoverage, tableReport } = require('./evidence.cjs');
 const { weightedBlastRadius, judge, checkJudgment } = require('./lineage.cjs');
-const { readKeyFile, signDataIntegrity, verifyArtifact, trustExitCode } = require('./signing.cjs');
+const { readKeyFile, signDataIntegrity, assessTrust, verifyArtifact, trustExitCode } = require('./signing.cjs');
 const {
   LOG_REFUSALS, createTransparencyLog, transparencyReceipt, verifyTransparencyReceipt,
   transparencyConsistencyProof, verifyTransparencyConsistency,
@@ -272,6 +272,10 @@ function runDte(args) {
     });
     outputFile(credential, 'envelope');
     reviewEmpty(files);
+    // dte verify refuses an envelope that has run out or was signed in the
+    // future. One that starts later was meant that way.
+    const alerts = assessTrust(credential).errors.filter(e => e.code !== 'NOT_YET_VALID').map(e => ({ reason: e.code }));
+    reviewLine({ alerts, reviewRequired: alerts.length > 0 });
     return;
   }
   if (sub === 'verify') {

@@ -67,6 +67,7 @@ node scripts/epcis.cjs cbv validate --file kits/full/examples/cbv/base.json --fi
 | 장소나 당사자를 다른 종류의 EPC URN(GIAI, SSCC 등)으로 적음 | 경고 | 경고 |
 | 장소나 당사자를 다른 종류의 GS1 Digital Link로 적음 | 오류 | 오류 |
 | 번호에 한글처럼 주소에 쓸 수 없는 글자가 있음 | 경고 | 경고 |
+| 수량의 단위로 폐지되었거나 삭제 예정인 코드를 적음(`KG` 등) | 경고 | 경고 |
 
 발신 모드는 CBV 5.1절과 7.1.2절의 표현 차이를 고려해 매 사건에 `bizStep`을 요구합니다. `eventID`는 EPCIS에서 선택값입니다. 없으면 나중에 그 사건을 정정할 수 없으므로 발신 모드가 경고합니다. 보고서에서는 내용으로 만든 ID(`urn:epcis-cbv:…`)로 구분하고, 문서에는 써넣지 않습니다. [일반 프로파일 제한](epcis.md#scope)도 적용됩니다.
 
@@ -98,7 +99,7 @@ node scripts/epcis.cjs contracts verifyReceipt --receipt receipt.json --file kit
 |---|---|---|
 | `documents` | 문서마다 내용의 SHA-256. 키 순서와 공백은 무시하고 문서 순서는 구별 | `documents` (`--file` 필요) |
 | `verdict` | 판정 건수, 보고된 규칙 코드별 건수, 전체 보고서의 해시 | `verdict` (`--file` 필요), `report` |
-| `ruleset.components` | 어휘, 단위표, 적합성 케이스, `review.cjs`와 그것이 불러오는 코드, 모두 12개 파일 | `terms`, `unitTable`, `conformanceCases`, `code`. 바뀐 파일은 `changedCode`에 표시 |
+| `ruleset.components` | 어휘, 단위표, 단위 환산표, 적합성 케이스, `review.cjs`와 그것이 불러오는 코드 | `terms`, `unitTable`, `unitConversions`, `conformanceCases`, `code`. 바뀐 파일은 `changedCode`에 표시 |
 | `masked` | `--mask`로 가린 사건 | `masked` (`--file` 필요) |
 | `digest` | 검증 기록의 나머지 필드 전체 | `seal` |
 
@@ -147,7 +148,7 @@ node scripts/epcis.cjs contracts withdrawalImpact --receipt 내-검증기록-1.j
 
 | 필드 | 쓰는 법 |
 |---|---|
-| `subject` | 규칙 하나는 `rule:<코드>`, 표는 `data:terms`나 `data:unitTable`, 코드 파일은 `code:cbv/units.cjs`처럼 적습니다. 표와 파일을 철회하면 거기에 기댄 규칙까지 함께 따라갑니다. |
+| `subject` | 규칙 하나는 `rule:<코드>`, 표는 `data:terms`, `data:unitTable`, `data:unitConversions`, 코드 파일은 `code:cbv/units.cjs`처럼 적습니다. 표와 파일을 철회하면 거기에 기댄 규칙까지 함께 따라갑니다. |
 | `effect` | 정상을 문제로 보고했으면 `over-reported`, 문제를 놓쳤으면 `under-reported`, 둘 다면 `both`입니다. |
 | `rulesets` | 틀린 규칙셋의 해시입니다. 검증 기록 맨 끝의 `digest`가 아니라 `ruleset.digest`를 적습니다. 생략하면 모든 규칙셋을 뜻합니다. |
 | `correctedRulesets` | 규칙을 고친 뒤의 규칙셋 해시입니다. 여기에 적은 규칙셋의 검증 기록만 제외합니다. 어느 목록에도 없으면 지금 설치된 규칙셋이라도 후보로 남기므로, 고친 버전을 낼 때마다 추가하세요. |
@@ -213,8 +214,8 @@ node scripts/epcis.cjs contracts tableReport
 |---|---|---:|
 | `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 36개 |
 | `synthetic-fixture` | 이 프로젝트의 프로파일·정책 선택을 합성 케이스로 고정합니다. | 적합성 스위트 23개, 센서 벤치마크 18개 |
-| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 585개 |
-| `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 5개, 표준 스냅샷 대조 2건 |
+| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 590개 |
+| `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 6개, 표준 스냅샷 대조 2건 |
 
 적합성 스위트 출력의 케이스마다 `evidenceTier`가 붙고, 층위별 합계가 `evidenceTiers`에 나옵니다. 심은 오류와 센서 벤치마크 수치는 레지스트리 기록이며, 시험이 실제 스크립트로 다시 세어 대조하므로 낡은 기록은 빌드에서 실패합니다. **층위는 근거의 출처이지 강도 등급이 아닙니다.** 합성 fixture가 지역 정책을 정확히 고정할 수도 있고, 표준 조항을 잘못 읽었을 수도 있습니다. 외부 참조 항목은 고정한 스냅샷을 가리킬 뿐 이 명령이 다시 받아 대조하지 않으므로, 원본이 그 뒤로 움직인 것은 드러나지 않습니다.
 
@@ -291,6 +292,17 @@ node scripts/epcis.cjs hash --file kits/full/examples/cbv/xyz.json --index 0
 
 보고서의 `unitChecks`는 대조한 조합이 있을 때 버전과 `checked`, `matched`, `conflicts`, `unverified` 합계를 제공합니다. `checked`에는 단위가 있는 CBV 측정 유형만 포함됩니다. 필수 필드나 어휘 검사를 먼저 통과해야 합니다. 거래처 확장 측정 유형과 입력하지 않은 단위는 별도 규칙을 확인하세요.
 
+<a id="amount-units"></a>
+**수량의 단위**(`quantityList`, `childQuantityList`, `inputQuantityList`, `outputQuantityList`의 `uom`)는 `contracts auditUnit`과 같은 표로 봅니다. 두 기준 모두 결과는 같으며, `valid`와 종료 코드는 바뀌지 않습니다.
+
+| 단위 코드 | 보고서에 나오는 것 | 할 일 |
+|---|---|---|
+| 표에 있는 코드(`KGM`, `C62`) | 아무것도 나오지 않습니다. | |
+| 폐지되었거나 삭제 예정인 코드(`KG`) | 필드와 코드를 적은 `DeprecatedUnit` 경고가 나옵니다. | `KG`는 `KGM`으로 적습니다. 다른 코드는 원래 적으려던 단위를 확인해 바꾸세요. |
+| 표에 없는 코드(`EA`, `PCS`, `XYZ`) | `unreviewedUnits`에 코드와 건수가 나옵니다. | UN/CEFACT 권고 20(Recommendation 20)에서 코드를 찾아보세요. |
+
+이 표에 있는 코드는 **125개**이고, 폐지되었거나 삭제 예정인 코드 380개의 목록이 따로 있습니다. 권고 20의 나머지 코드는 이 도구가 모르므로, 표에 없다고 해서 틀렸다고 하지 않습니다. `EA`처럼 흔히 쓰지만 표에 없는 코드도, `XYZ`처럼 잘못 적은 코드도 똑같이 `unreviewedUnits`에 나옵니다. 맞는 코드인지는 권고 20의 목록에서 직접 확인해야 합니다. 코드는 많이 나온 순서로 20개까지 적고, 나머지 코드의 수는 `omittedCodes`에 적습니다. 어느 사건의 어느 수량인지는 `contracts auditUnit --file`에 나옵니다.
+
 [CBV 2.0 56~61쪽](https://ref.gs1.org/standards/cbv/2.0.0/#page=56)을 기준으로 사람이 조합을 검토했습니다. 58쪽의 `Exposure`는 빛에 대한 노광량으로 `B64`(럭스초)·`B63`(럭스시)을 받습니다. 에너지와 토크는 물리적 차원이 같아도 서로 바꿔 쓰지 않습니다. `B38`처럼 거래처가 용도를 확인해야 할 코드는 검토표 밖에 둡니다.
 
 ```text
@@ -354,14 +366,14 @@ node scripts/verify-planted.cjs --kind rename --file cbv/review.cjs
 
 | 심는 오류 | 예 | 심은 수 | v0.10.0 시험이 놓친 수 | 현재 놓친 수 |
 |---|---|---:|---:|---:|
-| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 57 | 3 | 0 |
-| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 106 | 17 | 0 |
-| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 22 | 5 | 0 |
-| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 162 | 9 | 0 |
+| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 58 | 3 | 0 |
+| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 107 | 17 | 0 |
+| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 23 | 5 | 0 |
+| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 164 | 9 | 0 |
 | `logic` 그리고와 또는 뒤집기 | `&&` → `\|\|` | 168 | 18 | 0 |
 | `bound` 경계값 포함 여부 변경 | `<` → `<=` | 28 | 9 | 0 |
 | `negate` 조건의 부정 제거 | `if (!x)` → `if (x)` | 42 | 2 | 0 |
-| 합계 | | 585 | 63 | 0 |
+| 합계 | | 590 | 63 | 0 |
 
 적합성 스위트는 스캐폴드한 프로젝트에서도 실행되므로 규칙 코드의 이름, 보고 여부, 심각도가 바뀌면 스위트만으로 알아채야 합니다. 이 조건은 `npm test`에서 매번 확인합니다. 나머지는 [경계 시험](../test/rule-boundaries.test.cjs)과 기존 시험이 맡습니다.
 

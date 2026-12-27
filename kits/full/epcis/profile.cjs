@@ -188,12 +188,13 @@ const TERM_KEYS = ['@id', '@type', '@prefix', '@container', '@language', '@direc
  * context(value)[CONTEXT] also has
  *   remote  addresses of contexts that are not read, because nothing is fetched
  *   types   entries like { "ext:when": { "@type": "xsd:date" } }
+ *   single  entries like { "grade": { "@id": "ext:grade" } }, one name each
  *   open    prefixes whose namespace has no "/", "#" or ":" at its end
  *   draft   the only GS1 context is the draft on gs1.github.io
  */
 function context(value) {
   const unsupported = (ok, path, reason) => check(ok, path, reason, 'Unsupported');
-  const ext = {}, remote = [], types = {}, open = [], named = [];
+  const ext = {}, remote = [], types = {}, single = {}, open = [], named = [];
   const parts = Array.isArray(value) ? value : [value];
   const where = i => Array.isArray(value) ? '@context[' + i + ']' : '@context';
   check(value !== undefined && parts.length > 0, '@context', 'missing. Add ' + CANONICAL);
@@ -228,9 +229,9 @@ function context(value) {
       unsupported(!NAMES.includes(key), at, key + ' is a field of the standard and cannot get another meaning. Rename the entry');
       unsupported(!/^(?:urn|https?|ni|geo|did|_)$/i.test(key), at, 'a prefix cannot have the name of a URI scheme. Rename it');
       check(key && !/[\s/?#]/.test(key), at, 'not a usable prefix name');
-      // Without @prefix this only names one property, which has no colon and
-      // so cannot occur in EPCIS.
-      if (expandedTerm && entry['@prefix'] !== true) continue;
+      // Without @prefix this only names one property. It has no colon, so it
+      // can only occur inside a field of one's own.
+      if (expandedTerm && entry['@prefix'] !== true) { single[key] = entry; continue; }
       check(typeof base === 'string', at, 'a prefix needs an address');
       unsupported(/^(?:https?:\/\/[^/?#]|urn:[a-z0-9-]+:)/i.test(base), at, 'only http, https and urn addresses are supported for a prefix');
       uri(base, at);
@@ -256,7 +257,7 @@ function context(value) {
   check(parts.length > remote.length + parts.filter(p => typeof p !== 'string').length, '@context',
     'no GS1 EPCIS 2.0 context among the addresses. This tool reads EPCIS 2.0 in JSON only. Use ' + CANONICAL, 'Unsupported');
   const draft = parts.every(p => typeof p !== 'string' || remote.includes(p) || p.includes('//gs1.github.io/'));
-  return Object.defineProperty(ext, CONTEXT, { value: { remote, types, open, draft } });
+  return Object.defineProperty(ext, CONTEXT, { value: { remote, types, single, open, draft } });
 }
 
 module.exports = { PINNED, CANONICAL, GS1_CONTEXT, PREDECLARED, NAMES, CONTEXT, CBV, OFFSET, TYPES, TERMS, ProfileError, check, sameContent, object,
