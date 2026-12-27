@@ -87,6 +87,11 @@ test('the command line refuses the same conversions with exit 2 and a reason', (
   assert.equal(cold.status, 2);
   assert.equal(cold.body.code, 'BELOW_ABSOLUTE_ZERO');
   assert.equal(run('--value', '5', '--from', 'C62', '--to', 'P1').status, 2);
+  for (const some of [['--from', 'GLL', '--to', 'LTR'], ['--value', '1', '--to', 'LTR'], ['--value', '1', '--from', 'GLL']]) {
+    const r = cli('contracts', 'convertUnit', ...some);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /supply --value, --from and --to/);
+  }
   assert.equal(run('--value', '0.05', '--from', 'C62', '--to', 'P1', '--measurement', 'Dimensionless').body.value, 5);
 });
 

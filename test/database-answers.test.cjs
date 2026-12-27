@@ -34,8 +34,10 @@ const adapter = {
   },
   events: async ids => queryDocument([PINNED], stored.filter(e => ids.includes(e.eventID))),
 };
+const real = kit('postgres.cjs').database;
 kit('postgres.cjs').database = () => adapter; // before the command line takes it
 const { run } = kit('cli.cjs');
+kit('postgres.cjs').database = real; // another test file in this process needs it
 const DB = ['--db', 'postgresql://qa_recall_ro@127.0.0.1:5432/lab', '--plant', '10'];
 
 async function cli(t, ...args) {

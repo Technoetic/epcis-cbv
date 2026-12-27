@@ -21,8 +21,7 @@ const count = n => n.toLocaleString('en-US');
 
 // What one event (or the document head) is checked against: ext are the
 // prefixes of the document, left counts down the values inside extensions.
-const scope = (ext, note, eventID) => ({ ext, eventID, left: LIMITS.values,
-  tell: (kind, reason, detail, path) => note(kind, reason, detail, eventID === undefined ? { path } : { eventID, path }) });
+const scope = (ext, note) => ({ ext, left: LIMITS.values, tell: (kind, reason, detail, path) => note(kind, reason, detail, { path }) });
 
 // Field names are shown to the user, but only when they look like names.
 const shown = name => /^[\w.@-]{1,40}(?::[\w.-]{1,60})?$/.test(name) ? '"' + name + '"' : 'a field';
@@ -277,7 +276,7 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   check(TYPES.includes(ev.type) || typeof ev.type !== 'string' || !ev.type.includes(':'), name('type'),
     'an event type of its own. The standard allows it, this tool reads the five types of EPCIS 2.0. Leave these events out', 'Unsupported');
   check(TYPES.includes(ev.type), name('type'), 'expected one of the five EPCIS event types');
-  const at = scope(ext, note, typeof ev.eventID === 'string' ? ev.eventID : undefined);
+  const at = scope(ext, note);
   fields(ev, COMMON + ' ' + EXTRA[ev.type], path, at);
   if ('eventID' in ev) identifier(ev.eventID, name('eventID'), at);
   const when = instant(ev.eventTime, name('eventTime'));

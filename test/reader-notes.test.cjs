@@ -70,7 +70,11 @@ test('a complete document leaves nothing to say about its reading', () => {
   const busy = { ...doc([...chain(), scan(5, 'inspecting', [UNIT], { 'ext:note': { inner: 1 } }), pack(6, OTHER_PALLET, [BOUGHT + '/21/1', BOUGHT + '/21/1'])]),
     epcisHeader: { epcisMasterData: { vocabularyList: [{ type: 'urn:epcglobal:epcis:vtype:Location', vocabularyElementList: [{ id: PLANT }] }] } } };
   assert.deepEqual(from(history([busy]).alerts), ['NAME_WITHOUT_PREFIX 1']);
+  // The reader names the event by its ID, and by the place in the document.
+  assert.deepEqual(history([busy]).alerts[0].examples, [{ path: 'eventList[4]', eventID: busy.epcisBody.eventList[4].eventID }]);
   assert.deepEqual(told(reports([busy])), {});
+  const seven = history([doc(Array.from({ length: 7 }, (_, i) => scan(5, 'inspecting', [item(0) + '/21/' + i], { 'ext:note': { inner: 1 } })))]).alerts[0];
+  assert.deepEqual([seven.count, seven.examples.length], [7, 5]);
 });
 
 test('an event without an ID is named where it is part of the answer', () => {

@@ -590,6 +590,13 @@ test('lotCooccurrence adjust is opt-in and preserves pairs and anomalies exactly
   assert.equal(none.adjust.candidates, 0);
 });
 
+test('proposals with the same score come in the order of the first identifier, then the second', () => {
+  const doc = lotCoDoc([['B', 'Q'], ['Q', 'Y'], ['A', 'P'], ['P', 'Z']].map((pair, i) =>
+    transformation('t-00' + i, '2026-12-16T09:' + i + '0:00+09:00', pair.map(LOT))));
+  const { viaProposals } = contracts.lotCooccurrence([doc], { resources: ['material'], adjust: true });
+  assert.deepEqual(viaProposals.map(p => [p.a.id, p.b.id, p.adjusted]), [[LOT('A'), LOT('Z'), viaProposals[0].adjusted], [LOT('B'), LOT('Y'), viaProposals[0].adjusted]]);
+});
+
 test('lotCooccurrence adjust guards rank/score drops and is deterministic', () => {
   const doc = lotCoDoc([
     transformation('t-001', '2026-12-16T09:00:00+09:00', [LOT('A'), LOT('B'), LOT('C')]),

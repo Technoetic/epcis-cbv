@@ -94,6 +94,17 @@ test('mixed input units make the share unknown, not converted', () => {
   assert.equal(result.custody.provenanceCoverage, 0);
 });
 
+test('a part that was left out on request may have carried the lot, so the share is not known', () => {
+  seq = 0;
+  // Half of D is A itself. The other half is M, which was made of A and is left out.
+  const d = doc([observedLot(lot('A'), 40), transform([[lot('A'), 20]], [[lot('M'), 20]]),
+    transform([[lot('A'), 20], [lot('M'), 20]], [[lot('D'), 40]])]);
+  const of = options => weightedBlastRadius([d], { root: lot('A'), ...options }).affected.find(x => x.id === lot('D'));
+  assert.deepEqual([of().fraction, of().tier], [1, 'estimated']);
+  const left = of({ exclude: [lot('M')] });
+  assert.deepEqual([left.fraction, left.fractionLowerBound, left.tier], [null, 0.5, 'unknown']);
+});
+
 test('an uncaptured input tier collapses containment to the population', () => {
   seq = 0;
   // B is never observed or produced: the documents do not cover that tier.

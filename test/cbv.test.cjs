@@ -407,6 +407,10 @@ test('party link requires the right role, version, identifier key and half-open 
   assert.equal(link().matched, true);
   assert.equal(link().entity, entity['@id']);
   assert.equal(link().version, map.version);
+  // The name is optional. What is there has to be a name.
+  const { legalName, ...unnamed } = entity;
+  assert.equal(matchParty(route, map, unnamed).matched, true);
+  assert.equal(matchParty(route, map, { ...entity, legalName: 42 }).matched, false);
   row.party = 'https://id.gs1.org/417/0614141000012';
   first(route).eventTime = '2026-11-30T15:00:00Z';
   assert.equal(link().matched, true);

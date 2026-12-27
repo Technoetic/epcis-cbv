@@ -423,7 +423,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `LegacyPartySGLN` | 당사자를 옛 방식대로 장소 번호로 적었습니다. 장소로 소유자를 짐작하지 마세요. | 경고 |
 | `NoEventID` | `eventID`가 없습니다. 나중에 이 사건을 정정할 수 없습니다. | 경고 / 없음 |
 | `EventIDShape` | `eventID`가 UUID URN도 CBV 해시 ID도 아닙니다. | 오류 / 경고 |
-| `EventHashNotRecomputed` | sha-256이 아닌 해시 ID라 다시 계산하지 않았습니다. | 경고 |
+| `EventHashNotRecomputed` | sha-256이 아닌 해시 ID라 이 도구로는 맞는지 확인할 수 없습니다. sha-256 ID도 이 명령은 모양만 봅니다. 내용과 맞는지는 `epcis hash`로 확인하세요. | 경고 |
 
 **업무와 상태**
 

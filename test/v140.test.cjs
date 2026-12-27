@@ -158,7 +158,7 @@ test('eddsa-jcs-2022 signs and verifies JSON & JSON-LD artifacts and detects any
   assert.equal(decodeMultibaseBase58btc(signed.proof.proofValue).length, 64);
 
   // Verifies with PEM, JWK, KeyObject, and key-order-shuffled copy
-  for (const pub of [kp1.publicKeyPem, kp1.publicKeyJwk, kp1.publicKey]) {
+  for (const pub of [kp1.publicKeyPem, kp1.publicKeyJwk, kp1.publicKey, JSON.stringify(kp1.publicKeyJwk)]) {
     const res = verifyDataIntegrity(signed, { publicKey: pub });
     assert.equal(res.verified, true);
     assert.deepEqual(res.errors, []);

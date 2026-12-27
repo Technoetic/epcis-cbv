@@ -105,6 +105,11 @@ test('an older log stays readable and says that its times are not protected', ()
   assert.deepEqual([grown.schema, grown.entries[2].leafHash], ['epcis/transparency-log/1.0', named(leaf('{"n":3}'))]);
   const proof = transparencyConsistencyProof(grown, 2);
   assert.equal(verifyTransparencyConsistency(2, old.rootHash, 3, grown.rootHash, proof).consistent, true);
+  // One wrong size or one wrong root in the proof is enough to refuse it.
+  for (const [change, code] of [[{ oldSize: 1 }, 'SIZE_MISMATCH'], [{ newSize: 4 }, 'SIZE_MISMATCH'], [{ oldRoot: grown.rootHash }, 'ROOT_MISMATCH'], [{ newRoot: old.rootHash }, 'ROOT_MISMATCH']]) {
+    const wrong = verifyTransparencyConsistency(2, old.rootHash, 3, grown.rootHash, { ...proof, ...change });
+    assert.deepEqual([wrong.valid, codes(wrong)], [false, [code]], JSON.stringify(change));
+  }
 });
 
 test('an entry of an old log cannot be passed off as one with a protected time', () => {

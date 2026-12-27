@@ -84,6 +84,9 @@ test('a serial, lot or extension that is spelled like a short name stays what it
     if (!short.includes('acme')) assert.equal(idOf(SHOP + short), idOf(HOME + key), short);
   }
   assert.equal(keyOf(SHOP + '/party/acme'), SHOP + '/party/acme');
+  // /254/0 says that there is no extension.
+  const whole = SHOP + '/gln/' + GLN + '/254/0';
+  assert.deepEqual([keyOf(whole), translate(whole, { to: 'dl' }).digitalLink], [HOME + '/414/' + GLN, HOME + '/414/' + GLN]);
 });
 
 test('goods packed under an address that nobody can read are asked about, company addresses are not', () => {

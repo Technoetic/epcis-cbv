@@ -57,5 +57,13 @@
     "repository": "It tests the repository, not the tool.",
     "identity": "It compares manifests and starts many processes."
   },
-  "equivalent": []
+  "equivalent": [
+    {
+      "file": "lib/capacity.cjs",
+      "kind": "compare",
+      "from": "<",
+      "text": "if (used < diskBytes) low = day;",
+      "reason": "A search that halves the interval 60 times. Whether the exact point belongs to the lower or the upper half changes the day by less than a second."
+    }
+  ]
 }

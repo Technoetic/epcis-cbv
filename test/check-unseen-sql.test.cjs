@@ -75,6 +75,8 @@ test('EXECUTE of a variable is read when the value stands in the same body', () 
     ['T16', 'fail', 'behind a comment and a line break', later(block('q text;', `q := '/* x */ ' || chr(10) || '${OFF}'; EXECUTE q;`))],
     ['T16', 'fail', 'loop over tables', later(block('r record; q text;', "FOR r IN SELECT schemaname, tablename FROM pg_tables WHERE schemaname = 'mes' LOOP q := format('ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY', r.schemaname, r.tablename); EXECUTE q; END LOOP;"))],
     ['T16', 'fail', 'loop over commands', later(block('r record;', "FOR r IN SELECT format('ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY', schemaname, tablename) AS cmd FROM pg_tables WHERE schemaname = 'mes' LOOP EXECUTE r.cmd; END LOOP;"))],
+    ['T16', 'fail', 'a schema named in a variable', later(block("r record; home text := 'mes';", "FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = home LOOP EXECUTE format('ALTER TABLE mes.%I DISABLE ROW LEVEL SECURITY', r.tablename); END LOOP;"))],
+    ['', 'quiet', 'a schema named in a variable, without the ledger', later(block("r record; home text := 'mes';", "FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = home LOOP EXECUTE format('ALTER TABLE mes.%I DISABLE TRIGGER ALL', r.tablename); END LOOP;"))],
     ['T16', 'fail', 'array of commands', later(block('s text;', `FOREACH s IN ARRAY ARRAY['${OFF}', 'ANALYZE'] LOOP EXECUTE s; END LOOP;`))],
     ['T16', 'fail', 'string_agg', later(block('q text;', "SELECT string_agg(format('ALTER TABLE %s DISABLE ROW LEVEL SECURITY', c.oid::regclass), ';') INTO q FROM pg_class c WHERE c.relnamespace = 'mes'::regnamespace; EXECUTE q;"))],
     ['T16', 'fail', 'an open policy', later(block('q text;', `q := 'CREATE POLICY h ON ${UNITS} USING (true)'; EXECUTE q;`))],

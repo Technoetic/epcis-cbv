@@ -249,13 +249,13 @@ function testsFor(module) {
   return { near, far: far.flat() };
 }
 
-// Several test files in one process, because starting Node.js takes longer than most of them. The first
-// failure ends the run. Returns the name of the failed test, or null when all pass.
-const LOAD = "for (const file of process.argv.slice(1)) require(require('node:path').resolve(file));";
+// One test file in a process of its own. A file that replaces something for its whole process, as
+// database-answers.test.cjs does, would let the next one fail without any error, and that would count as
+// noticed. The first failure ends the run. Returns the name of the failed test, or null when all pass.
 const NO_END = 'no end';
-function firstFailure(cwd, files, limit) {
+function firstFailure(cwd, file, limit) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--test-reporter=tap', '-e', LOAD, ...files], { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(process.execPath, ['--test-reporter=tap', file], { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
     let failed = null, rest = '';
     const timer = setTimeout(() => { failed ??= NO_END; timeouts++; child.kill('SIGKILL'); }, limit);
     child.stdout.setEncoding('utf8').on('data', data => {
@@ -296,7 +296,7 @@ async function verifyModules({ files = LIST.modules, sample = LIST.sample, allTe
     let broken = null;
     await Promise.all(copies.map(async dir => {
       while (waiting.length && !broken) {
-        const file = waiting.shift(), begin = Date.now(), failed = await start(dir, [file], 10 * TIMEOUT);
+        const file = waiting.shift(), begin = Date.now(), failed = await start(dir, file, 10 * TIMEOUT);
         time[file] = Date.now() - begin;
         if (failed) broken ??= failed === NO_END ? tooSlow(file, 10 * TIMEOUT) : `The tests fail before any error is planted: ${file}: ${failed}`;
       }
@@ -309,8 +309,9 @@ async function verifyModules({ files = LIST.modules, sample = LIST.sample, allTe
         const target = path.join(dir, error.file);
         const original = fs.readFileSync(target);
         fs.writeFileSync(target, error.source);
-        for (const step of steps) {
-          if (!error.caughtBy && tests[step].length) error.caughtBy = await start(dir, tests[step], tests[step].reduce((sum, file) => sum + 4 * time[file], 10000));
+        for (const file of steps.flatMap(step => tests[step])) {
+          error.caughtBy = await start(dir, file, Math.max(TIMEOUT, 4 * time[file]));
+          if (error.caughtBy) break;
         }
         fs.writeFileSync(target, original);
         progress?.(++done, jobs.length);

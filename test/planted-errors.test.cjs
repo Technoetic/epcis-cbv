@@ -146,17 +146,17 @@ test('the module run counts caught and missed errors and fails below the share',
   await assert.rejects(clean('no end'), /^Error: Time limit: test\/check-sql\.test\.cjs did not finish within 600 s, .*No check failed\./);
   await assert.rejects(clean('a test'), /^Error: The tests fail before any error is planted: test\/check-sql\.test\.cjs: a test$/);
   // The other test files are only used when all are asked for, and only for what the closest ones miss.
-  const file = 'kits/full/epcis/joins.cjs', original = fs.readFileSync(path.join(root, file), 'utf8');
+  // Every file gets a process of its own, or one that replaces a module would break the next one.
+  const file = 'kits/full/epcis/joins.cjs', original = fs.readFileSync(path.join(root, file), 'utf8'), { near, far } = testsFor(file);
   for (const allTests of [false, true]) {
-    const used = [];
-    const start = async (dir, names) => {
+    const used = [], twice = [...near, ...(allTests ? far : [])];
+    const start = async (dir, name) => {
       if (fs.readFileSync(path.join(dir, file), 'utf8') === original) return null;
-      used.push(names.includes('test/joins.test.cjs') ? 'closest' : 'others');
+      used.push(name);
       return used.length === 1 ? 'a test' : null;
     };
     const { tests, caught, planted } = await verifyModules({ files: [file], sample: 3, workers: 2, allTests, start });
-    assert.deepEqual([tests, caught, planted, used.sort()], allTests ? ['all', 1, 3, ['closest', 'closest', 'closest', 'others', 'others']] :
-      ['closest', 1, 3, ['closest', 'closest', 'closest']]);
+    assert.deepEqual([tests, caught, planted, used.sort()], [allTests ? 'all' : 'closest', 1, 3, [near[0], ...twice, ...twice].sort()]);
   }
   const usage = args => spawnSync(process.execPath, [path.join(root, 'scripts/verify-planted.cjs'), ...args], { encoding: 'utf8' }).status;
   assert.deepEqual([usage(['--modules', '--kind', 'logic']), usage(['--sample', '2']), usage(['--modules', '--file', 'README.md'])], [1, 1, 1]);

@@ -44,6 +44,8 @@ test('a program is found only in absolute PATH folders that are not the current 
   assert.equal(find(path.join(here, '..', 'here'), tools), wanted);
   assert.throws(() => find(here, '', '.', empty, path.join(empty, 'missing')),
     e => e instanceof ProfileError && /--pg-bin/.test(e.message) && /never searched/.test(e.message));
+  // On Windows "\tools" looks absolute and depends on the current drive.
+  assert.throws(() => find(process.platform === 'win32' ? tools.slice(2) : path.relative(process.cwd(), tools)), /was not found/);
   fs.mkdirSync(path.join(empty, PSQL));
   assert.throws(() => find(empty), /was not found/);
   if (process.platform === 'win32') assert.equal(find('"' + tools + '"'), wanted);

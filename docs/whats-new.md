@@ -33,7 +33,7 @@
 
 - **서명과 투명성 로그**: 봉투, 검증 기록, 판정, 임의의 JSON 파일에 Ed25519 서명을 붙이고 확인합니다. 기록이 나중에 바뀌지 않았음을 보이는 로그도 만듭니다. [사용법](signing.md)
 - **단위 환산과 폐기 단위 점검**: `contracts convertUnit`은 같은 측정 유형 안에서만 환산합니다. `contracts auditUnit`은 폐기됐거나 삭제가 예정된 단위 코드를 찾습니다. [검토한 단위](cbv.md#unit-table)
-- **온라인 센서 탐지**: `contracts sensorTraceAnomaly --method focus-online`은 새 측정값이 들어와도 이미 낸 경보를 바꾸지 않습니다. `--interval-weighted`는 측정 간격이 고르지 않을 때의 평균을 냅니다. [시험 결과와 한계](sensor-benchmark.md)
+- **온라인 센서 탐지**: `contracts sensorTraceAnomaly --method focus-online`은 측정값이 시간 순서로 들어오면 이미 낸 경보를 바꾸지 않습니다. 늦게 온 값은 예외입니다. `--interval-weighted`는 측정 간격이 고르지 않을 때의 평균을 냅니다. [시험 결과와 한계](sensor-benchmark.md)
 - **상태의 근거**: `contracts statusBasis`는 출하·수령 상태가 직접 스캔에서 왔는지 포장 기록에서 추론한 것인지 나눠 보여 줍니다.
 
 ## [v0.13.0](releases/v0.13.0.md)
