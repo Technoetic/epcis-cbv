@@ -98,6 +98,49 @@ test('a window reaches the database as data and never as SQL text', async () => 
   assert.match(scripts[1], /event_at < /);
 });
 
+test('a prefix that another document of the plant declares is asked for, and only when it is missing', async () => {
+  const EXT = { ext: 'https://example.com/id/' }, at = '2026-12-01T00:00:00Z';
+  const scan = more => ({ type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-000000000001', eventTime: at, eventTimeZoneOffset: '+09:00', action: 'OBSERVE', ...more });
+  const page = (event, prefixes) => ({ until: at, rows: [[at, false, event]], prefixes });
+  const answer = (event, prefixes) => queryDocument(prefixes ? [PINNED, prefixes] : [PINNED], [event]);
+  for (const [event, declared, name] of [
+    [scan({ epcList: ['ext:pump1'] }), null, 'ext'], [scan({ epcList: ['ext:pump1'] }), { my: 'https://example.com/my/' }, 'ext'], [scan({ readPoint: { id: 'ext:dock' } }), null, 'ext'],
+    [scan({ epcList: ['ext:pump1'] }), EXT], [scan({ epcList: ['urn:epc:id:sgtin:9521234.056789.1', 'https://example.com/id/pump1'] }), null],
+    [scan({ epcList: [], 'cbvmda:lotNumber': 'L1' }), null],
+  ]) for (const [first, ask, contextOf] of [
+    [page, db => db.links(), read => read.prefixes || {}], [answer, db => db.query({}), read => read['@context'][1] || {}],
+    [(e, prefixes) => ({ events: [e], prefixes }), db => db.events([event.eventID]), read => read['@context'][1] || {}],
+  ]) {
+    const { scripts, db } = recorder([first(event, declared), EXT]), read = await ask(db);
+    assert.equal(scripts.length, name ? 2 : 1, JSON.stringify([event, declared]));
+    assert.deepEqual(contextOf(read), { ...(name ? EXT : {}), ...declared });
+    if (!name) continue;
+    assert.deepEqual(decoded(scripts[1]), [JSON.stringify([name])]);
+    assert.match(scripts[1], /^BEGIN READ ONLY;[^]*plant_id = 10/);
+  }
+  // Nobody declares it: the answer stays as it is.
+  assert.deepEqual((await recorder([answer(scan({ epcList: ['ext:pump1'] })), {}]).db.query({}))['@context'], [PINNED]);
+});
+
+test('a search for an address asks for the short spelling as well, and other conditions stay as they are', async () => {
+  const sent = async filter => { const { scripts, db } = recorder([queryDocument([PINNED], [])]); await db.query(filter); return scripts[0]; };
+  const id = "https://example.com/id/pump'1";
+  for (const name of ['MATCH_epc', 'MATCH_anyEPCClass', 'EQ_readPoint', 'EQ_bizLocation', 'EQ_eventID', 'EQ_transformationID']) {
+    const sql = await sent({ [name]: [id], EQ_action: ['OBSERVE'] });
+    assert.match(sql, /starts_with\(v\.value, p\.base\)/, name);
+    assert.deepEqual(decoded(sql), [JSON.stringify({ [name]: [id], EQ_action: ['OBSERVE'] })]);
+    assert.doesNotMatch(sql, /pump/);
+  }
+  for (const filter of [{}, { EQ_action: ['ADD'], GE_eventTime: '2026-12-01T00:00:00Z' }, { EQ_bizStep: ['shipping'] }]) assert.doesNotMatch(await sent(filter), /starts_with/);
+});
+
+test('the prefixes that each event declared itself are read by event ID, without error declarations', async () => {
+  const { scripts, db } = recorder([[[{}, ['urn:x:1']]]]);
+  assert.deepEqual(await db.declared(["urn:x:'1"]), [[{}, ['urn:x:1']]]);
+  assert.match(scripts[0], /plant_id = 10 AND NOT is_declaration[^]*GROUP BY prefixes/);
+  assert.doesNotMatch(scripts[0], /urn:x/);
+});
+
 test('a read over the limit says how many events there are and which options narrow it', async () => {
   const over = () => new Error('ERROR:  54000');
   const first = recorder([over(), 12256]);

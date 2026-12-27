@@ -167,6 +167,37 @@ async function replacements(db, documents) {
   return out;
 }
 
+// The database gives the prefixes of an answer together, and next to each event
+// it keeps what its own document declared. An event that needs a prefix from
+// another document gets a document of its own here, so that the reader says of
+// it what it says of the same files.
+async function byAuthor(db, documents) {
+  const out = [];
+  for (const doc of documents) {
+    const all = prefixesOf(doc), events = eventsOf(doc), using = Object.keys(all).length ? events.filter(ev => inFull(ev, all) !== ev) : [];
+    const own = new Map(), ids = [...new Set(using.map(ev => ev.eventID))];
+    for (let i = 0, size = 5000; i < ids.length; i += size) {
+      const part = await smaller(size, n => db.declared(ids.slice(i, i + n)));
+      size = part.n;
+      for (const [prefixes, those] of part.answer) for (const id of those) own.set(id, prefixes);
+    }
+    const apart = new Map(), taken = new Set();
+    for (const ev of using) {
+      const mine = own.get(ev.eventID), part = has => Object.fromEntries(Object.entries(all).filter(([k]) => Object.hasOwn(mine, k) === has));
+      if (!mine || inFull(ev, part(false)) === ev) continue;
+      const alone = queryDocument(contextOf(part(true)), [ev]), key = Object.keys(part(true)).join(' ');
+      // Events of older versions can have a field with such a prefix. Without
+      // the prefix they could not be read at all.
+      if (documentErrors(alone, true).length) continue;
+      if (!apart.has(key)) apart.set(key, alone);
+      else eventsOf(apart.get(key)).push(ev);
+      taken.add(ev);
+    }
+    out.push(...(taken.size ? [queryDocument(doc['@context'], events.filter(ev => !taken.has(ev))), ...apart.values()] : [doc]));
+  }
+  return out;
+}
+
 /**
  * Read what a trace of root needs. db is the adapter of postgres.cjs.
  * documents   the events that the answer rests on
@@ -197,6 +228,8 @@ async function readForTrace(db, { root, around, window = {}, mostOthers = MAX_OT
     documents = await replacements(db, documents);
     if (others.length) others = await replacements(db, others);
   }
+  documents = await byAuthor(db, documents);
+  others = await byAuthor(db, others);
   const read = count(documents);
   const total = limited || links ? await db.count({}) : read;
   return { root, documents, others, notChecked: links?.notChecked ?? 0, refused: { near: [], elsewhere: [] }, limited, window, around, links, read, total: Math.max(total, read) };
@@ -206,12 +239,13 @@ async function readForTrace(db, { root, around, window = {}, mostOthers = MAX_OT
 // older one. A ledger cannot be changed, so such an event must not end every
 // trace for ever: it is left out, and the answer says so. It goes with its
 // declaration, because without the declaration it would count again.
-function leaveOutRefused(documents) {
+// shared has the prefixes of the whole answer, for an event with none of its own.
+function leaveOutRefused(documents, shared) {
   const refused = new Map();
   for (const doc of documents) {
     for (const { path, reason } of documentErrors(doc, true)) {
       const at = /^eventList\[(\d+)\]\.?(.*)$/.exec(path), event = at && eventsOf(doc)[at[1]];
-      if (at && !refused.has(event.eventID)) refused.set(event.eventID, { eventID: event.eventID, path: at[2], detail: reason, event, ext: prefixesOf(doc) });
+      if (at && !refused.has(event.eventID)) refused.set(event.eventID, { eventID: event.eventID, path: at[2], detail: reason, event, ext: { ...shared, ...prefixesOf(doc) } });
     }
   }
   return { refused: [...refused.values()],
@@ -223,6 +257,7 @@ const storedRefused = (refused, detail = ALERT) => ({ reason: 'STORED_EVENT_REFU
   examples: refused.slice(0, 5).map(({ event, ext, ...shown }) => shown), detail });
 // The documents of a database have one object of prefixes, or none.
 const prefixesOf = doc => doc['@context'][1] || {};
+const contextOf = prefixes => (Object.keys(prefixes).length ? [PINNED, prefixes] : [PINNED]);
 
 const goodsOf = ev => [ev.parentID, ...['epc', 'child', 'input', 'output'].flatMap(role => things(ev, role).map(x => x.id))].filter(x => x !== undefined);
 
@@ -255,12 +290,13 @@ function historyOf(read, load) {
   catch (e) {
     if (!(e instanceof ProfileError)) throw e;
     const before = read.documents.map(doc => queryDocument(doc['@context'], eventsOf(doc).map(withoutValues).filter(Boolean)));
-    const near = leaveOutRefused(before), far = leaveOutRefused(read.others);
+    const shared = Object.assign({}, ...[...before, ...read.others].map(prefixesOf));
+    const near = leaveOutRefused(before, shared), far = leaveOutRefused(read.others, shared);
     // The answer is about the root. What was read may be more: the whole plant,
     // or what hangs together with another identifier of --around.
     const net = read.links?.net || network();
     // The links know what is in the window, and a replacement can be outside it.
-    const events = [...before, ...read.others].flatMap(doc => eventsOf(doc).map(event => ({ event, ext: prefixesOf(doc) })));
+    const events = [...before, ...read.others].flatMap(doc => eventsOf(doc).map(event => ({ event, ext: { ...shared, ...prefixesOf(doc) } })));
     for (const { event, ext } of events.filter(x => !net.has(x.event.eventID))) net.add(event, ext);
     const { ids: connected, mayBelong } = net.reach([read.root]);
     const all = [...near.refused, ...far.refused], asks = x => connected.has(x.eventID) || !legible(x) || mayBelong(x.event, x.ext);
@@ -288,20 +324,34 @@ function historyOf(read, load) {
 async function answerAlerts(db, doc) {
   // An empty answer is an answer. A plant without any event is not.
   if (!eventsOf(doc).length && await db.count({})) return [];
-  try { return history([doc]).alerts; }
+  const read = await byAuthor(db, [doc]);
+  const alerts = from => inOneStore(history(from).alerts, (d, i) => 'eventList[' + eventsOf(doc).indexOf(eventsOf(from[d])[i]) + ']');
+  try { return alerts(read); }
   catch (e) {
     if (!(e instanceof ProfileError)) throw e;
-    const { refused, documents } = leaveOutRefused([doc]);
+    const { refused, documents } = leaveOutRefused(read, prefixesOf(doc));
     // Not one of the events, but something that concerns all of them.
     if (!refused.length) return [{ ...storedRefused([{ path: e.path, detail: e.reason }]), count: count([doc]) }];
-    return [storedRefused(refused), ...(count(documents) ? history(documents).alerts : [])];
+    return [storedRefused(refused), ...(count(documents) ? alerts(documents) : [])];
   }
+}
+
+// The number of a document means a file on the command line, and the number in
+// eventList an event in it. Here both would only count what was read. The event
+// ID says which event it is, and place says where the answer has it, if it does.
+function inOneStore(entries, place = () => '') {
+  for (const { examples } of entries) examples?.forEach(x => {
+    if (x.eventID && x.path) x.path = x.path.replace(/^eventList\[(\d+)\]/, (_, i) => place(x.document ?? 0, i)).replace(/^\./, '');
+    delete x.document;
+  });
+  return entries;
 }
 
 /** State in the result of a trace what was not read. */
 function limitedRead(result, { limited, window, around, links, read, total, refused }) {
   // Other spellings of goods that have nothing to do with these are no news.
   if (links) result.aliases = result.aliases.filter(x => links.keys.has(x.to));
+  inOneStore([...result.alerts, ...result.notices]);
   const outside = links ? total - links.rows : total - read;
   result.databaseRead = { eventsRead: read, eventsInPlant: total, ...(around !== undefined ? { around } : {}),
     ...(limited ? { geEventTime: window.ge ?? null, ltEventTime: window.lt ?? null, eventsOutsideWindow: Math.max(outside, 0) } : {}) };

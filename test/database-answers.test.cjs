@@ -16,8 +16,12 @@ const { readForTrace, historyOf, limitedRead } = kit('database-read.cjs');
 const { history } = kit('history.cjs');
 const { trace } = kit('trace.cjs');
 
-let stored = [];
-const key = e => e.eventTime + e.eventID + Number(!!e.errorDeclaration);
+// own has the prefixes that the document of an event declared, by event ID. The
+// database gives them for all events together, and for each one when asked.
+let stored = [], own = {}, asked = 0;
+const prefixes = () => { const all = Object.assign({}, ...stored.map(e => own[e.eventID])); return Object.keys(all).length ? all : null; };
+const answered = events => queryDocument(prefixes() ? [PINNED, prefixes()] : [PINNED], events);
+const key =e => e.eventTime + e.eventID + Number(!!e.errorDeclaration);
 const inWindow = ({ ge, lt } = {}) => stored.filter(e => (!ge || e.eventTime >= ge) && (!lt || e.eventTime < lt));
 const adapter = {
   limit: 10000,
@@ -25,14 +29,19 @@ const adapter = {
   count: async window => inWindow(window).length,
   query: async (filter, effective) => {
     const declared = new Set(stored.filter(e => e.errorDeclaration).map(e => e.eventID));
-    return queryDocument([PINNED], compile(filter)(effective ? stored.filter(e => !declared.has(e.eventID)) : stored));
+    return answered(compile(filter)(effective ? stored.filter(e => !declared.has(e.eventID)) : stored));
   },
   links: async (window, { after, size }) => {
     if (size > 3) throw new (kit('profile.cjs').ProfileError)('postgres', 'the answer is too large', 'TooLarge');
     const rest = inWindow(window).sort((a, b) => (key(a) < key(b) ? -1 : 1)).filter(e => !after || key(e) > after[0] + after[1] + Number(after[2]));
-    return { until: 'T0', prefixes: null, rows: rest.slice(0, size).map(({ sensorElementList, certificationInfo, ...e }) => [e.eventTime, !!e.errorDeclaration, e]) };
+    return { until: 'T0', prefixes: prefixes(), rows: rest.slice(0, size).map(({ sensorElementList, certificationInfo, ...e }) => [e.eventTime, !!e.errorDeclaration, e]) };
   },
-  events: async ids => queryDocument([PINNED], stored.filter(e => ids.includes(e.eventID))),
+  events: async ids => answered(stored.filter(e => ids.includes(e.eventID))),
+  declared: async ids => {
+    if (ids.length > 2) throw new (kit('profile.cjs').ProfileError)('postgres', 'the answer is too large', 'TooLarge');
+    asked++;
+    return ids.map(id => [own[id] || {}, [id]]);
+  },
 };
 const real = kit('postgres.cjs').database;
 kit('postgres.cjs').database = () => adapter; // before the command line takes it
@@ -48,10 +57,10 @@ async function cli(t, ...args) {
   process.exitCode = before;
   return { answer: JSON.parse(out.join('\n')), said: err, code };
 }
-function file(t, events) {
+function file(t, events, ext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-answers-')), name = path.join(dir, 'events.json');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.writeFileSync(name, JSON.stringify({ '@context': PINNED, type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-26T00:00:00Z', epcisBody: { eventList: events } }));
+  fs.writeFileSync(name, JSON.stringify({ '@context': ext ? [PINNED, ext] : PINNED, type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-26T00:00:00Z', epcisBody: { eventList: events } }));
   return name;
 }
 
@@ -145,6 +154,77 @@ test('a correction elsewhere whose replacement is outside the window does not st
   stored = [...events, wrong, { ...wrong, errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'incorrect_data', correctiveEventIDs: [right.eventID] } }, right];
   const { answer } = await cli(t, 'trace', ...DB, '--root', LOT, '--around', LOT, '--lt-event-time', right.eventTime);
   assert.deepEqual([answer.shipped, answer.alerts.map(a => [a.reason, a.count])], [[unit('A'), unit('B')], [['WINDOW_LIMITED', 1]]]);
+});
+
+// ------------------------------------------------- prefixes of other documents
+
+const EXT = { ext: 'https://example.com/id/' }, OTHER = 'IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT';
+// Each event stands in a document of its own, with the prefixes given for it.
+async function apart(t, documents, ...args) {
+  stored = documents.map(([e]) => e);
+  own = Object.fromEntries(documents.map(([e, ext]) => [e.eventID, ext || {}]));
+  asked = 0;
+  t.after(() => { own = {}; });
+  const files = documents.flatMap(([e, ext]) => ['--file', file(t, [e], ext)]);
+  const answers = [await cli(t, args[0], ...files, ...args.slice(1)), await cli(t, args[0], ...DB, ...args.slice(1))];
+  if (args[0] === 'trace') answers.push(await cli(t, args[0], ...DB, ...args.slice(1), '--around', args.at(-1)));
+  return answers;
+}
+const saysWhere = x => x.answer.alerts.filter(a => a.reason === OTHER).flatMap(a => a.examples.map(({ eventID, path: at }) => [eventID, at.replace('eventList[0].', '')]));
+
+test('an identifier whose prefix only another stored document declares is an alert, as from files', async t => {
+  n = 0;
+  const made = () => make(['ext:steel'], ['ext:pump']), out = () => scan('shipping', ['ext:pump']);
+  const full = () => scan('shipping', [EXT.ext + 'pump']), note = () => ({ ...scan('storing', [unit('A')]), 'ext:note': 'x' });
+  for (const [name, documents, wrong] of [
+    ['the shipment has no prefix', [[made(), EXT], [out()]], [1]],
+    ['two of them', [[made(), EXT], [out()], [out()]], [1, 2]],
+    ['the process has none', [[made()], [out(), EXT]], [0]],
+    ['another prefix is no help', [[made(), EXT], [{ ...out(), 'my:note': 'x' }, { my: 'https://example.com/my/' }]], [1]],
+    ['both declare it', [[made(), EXT], [out(), EXT]], []],
+    ['the other one writes the address in full', [[made(), EXT], [full()]], []],
+    ['the prefix names own fields only', [[make([EXT.ext + 'steel'], [EXT.ext + 'pump'])], [full()], [note(), EXT]], []],
+  ]) {
+    const [files, all, near] = await apart(t, documents, 'trace', '--root', EXT.ext + 'steel');
+    for (const x of [files, all, near]) {
+      assert.deepEqual(x.answer.shipped, [EXT.ext + 'pump'], name);
+      assert.deepEqual(x.answer.alerts.map(a => a.reason), wrong.length ? [OTHER] : [], name);
+      assert.deepEqual(x.answer.alerts.map(a => a.count), files.answer.alerts.map(a => a.count), name);
+      assert.deepEqual(saysWhere(x), saysWhere(files), name);
+      assert.deepEqual(x.said, files.said, name);
+      assert.deepEqual(x.answer.notices.map(a => a.reason), files.answer.notices.map(a => a.reason), name);
+    }
+    assert.deepEqual([...new Set(saysWhere(all).map(([id]) => id))], wrong.map(i => documents[i][0].eventID), name);
+    // The numbers of a document and of an event in it name a file. A database has none.
+    for (const x of [...all.answer.alerts, ...all.answer.notices].flatMap(a => a.examples || [])) assert.deepEqual(['document' in x, /eventList/.test(x.path)], [false, false], name);
+    // One more statement, and only where an identifier has a prefix.
+    if (/own fields only/.test(name)) assert.equal(asked, 0);
+  }
+});
+
+test('query says it too, and gives each event as it is stored', async t => {
+  n = 0;
+  const made = make(['ext:steel'], ['ext:pump']), out = scan('shipping', ['ext:pump']);
+  for (const [second, reasons] of [[undefined, [OTHER]], [EXT, []]]) {
+    const [files, all] = await apart(t, [[made, EXT], [out, second]], 'query', '--disclosure');
+    assert.deepEqual([all.said, files.said], Array(2).fill(reasons.map(r => 'epcis: review required — 1 reason(s): ' + r)));
+    assert.deepEqual(all.answer.epcisBody.queryResults.resultsBody.eventList, [made, out]);
+    assert.deepEqual(all.answer['@context'], [PINNED, EXT]);
+    // The place is the one in this answer, however the events were read.
+    assert.deepEqual(all.answer.disclosure.warnings.flatMap(w => w.examples), reasons.map(() => ({ eventID: out.eventID, path: 'eventList[1].epcList' })));
+  }
+});
+
+test('an event of an older version that needs the prefix for a field is read with the others', async t => {
+  n = 0;
+  // Without its prefix the field would make the event unreadable, and nothing
+  // about the goods would be known.
+  const made = make(['ext:steel'], ['ext:pump']), out = { ...scan('shipping', ['ext:pump']), 'ext:note': 'x' };
+  stored = [made, out];
+  own = { [made.eventID]: EXT };
+  t.after(() => { own = {}; });
+  const { answer } = await cli(t, 'trace', ...DB, '--root', EXT.ext + 'steel');
+  assert.deepEqual([answer.shipped, answer.alerts], [[EXT.ext + 'pump'], []]);
 });
 
 // ------------------------------------------- events that this version refuses

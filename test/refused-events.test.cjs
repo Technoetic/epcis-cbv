@@ -20,7 +20,8 @@ function plant(stored, prefixes = null) {
     query: async filter => queryDocument(context, compile(filter)(stored)),
     links: async (window, { after, size }) => ({ until: 'T0', prefixes, rows: inside(window).filter(e => !after || key(e) > after[0] + after[1] + Number(after[2]))
       .slice(0, size).map(({ sensorElementList, certificationInfo, ...e }) => [e.eventTime, !!e.errorDeclaration, e]) }),
-    events: async ids => queryDocument(context, stored.filter(e => ids.includes(e.eventID))) };
+    events: async ids => queryDocument(context, stored.filter(e => ids.includes(e.eventID))),
+    declared: async ids => [[prefixes, ids]] };
 }
 async function ask(stored, { root = LOT, prefixes, load = history, ...options } = {}) {
   const read = await readForTrace(plant(structuredClone(stored), prefixes), { root, ...options });

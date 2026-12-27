@@ -4,7 +4,7 @@
 // credentials or payload on argv. The plant is fixed for the entire adapter.
 const { execFile } = require('node:child_process');
 const path = require('node:path');
-const { PINNED, TERMS, check, instant, term, ProfileError } = require('./profile.cjs');
+const { PINNED, PREDECLARED, TERMS, check, instant, term, ProfileError } = require('./profile.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { parseJSON } = require('./input.cjs');
 const { findProgram } = require('./program-path.cjs');
@@ -31,6 +31,11 @@ const REFUSALS = {
 const OUTDATED = 'The capture functions of this database are older than this version and refuse documents that it reads. ' +
   'Run kits/full/migrations/from_0_3_0.sql as installation administrator, then capture the document again';
 const NARROW = 'Choose a shorter event time window (--ge-event-time and --lt-event-time, or GE_eventTime and LT_eventTime in a query)';
+
+// What stands before a colon and is never a prefix: URI schemes, times and offsets.
+const NO_PREFIX = /^(?:urn|https?|ni|geo|did|_|\d{4}-\d\d-\d\dT\d\d|[+-]\d\d)$/i;
+// The conditions of a query that name an identifier, for JavaScript and SQL.
+const IDENTIFIERS = /^MATCH_|ID$|^EQ_(readPoint|bizLocation)$/;
 
 function parseDatabase(value) {
   const m = typeof value === 'string' &&
@@ -133,6 +138,24 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
   const count = (window, effective = false) => execute('SELECT count(*) FROM ' + history +
     (effective ? ' AND effective' : '') + within(window));
 
+  // An identifier can have a prefix that no document in the answer declares and
+  // another document of the plant does. The answer needs its address too.
+  async function withPrefixes(found, events) {
+    const names = new Set([...JSON.stringify(events).matchAll(/"([^":/?#\s\\]+):(?!\/\/)/g)].map(m => m[1])
+      .filter(name => !NO_PREFIX.test(name) && !Object.hasOwn(PREDECLARED, name) && !Object.hasOwn(found || {}, name)));
+    if (!names.size) return found;
+    const more = await execute("SELECT coalesce(jsonb_object_agg(p.key, p.value), '{}') FROM (SELECT prefixes FROM " + history +
+      " AND prefixes <> '{}') h, jsonb_each(h.prefixes) p WHERE p.key IN (SELECT jsonb_array_elements_text(" + jsonValue([...names]) + '))');
+    return Object.keys(more).length ? { ...more, ...found } : found;
+  }
+  // An event with such a prefix does not say what the full address stands for,
+  // so the search names both spellings.
+  const spelled = core => (Object.keys(core).some(k => IDENTIFIERS.test(k))
+    ? "(SELECT jsonb_object_agg(c.key, CASE WHEN c.key ~ '" + IDENTIFIERS.source + "' THEN c.value || coalesce((SELECT jsonb_agg(DISTINCT p.key || ':' || substr(v.value, length(p.base) + 1)) " +
+      'FROM jsonb_array_elements_text(c.value) v, (SELECT DISTINCT x.key, x.value AS base FROM (SELECT prefixes FROM ' + history + " AND prefixes <> '{}') h, " +
+      "jsonb_each_text(h.prefixes) x) p WHERE starts_with(v.value, p.base) AND length(v.value) > length(p.base)), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
+    : jsonValue(core));
+
   return {
     limit: EVENT_LIMIT,
     count,
@@ -140,7 +163,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
     // pages leave out what was recorded after the first one, so that all pages
     // show the same moment.
     async links(window, { after = null, until = null, size = 5000 } = {}) {
-      return execute('WITH c AS (SELECT ' + jsonValue({ after, until }) + ' AS v), page AS (' +
+      const page = await execute('WITH c AS (SELECT ' + jsonValue({ after, until }) + ' AS v), page AS (' +
         "SELECT event_at, event_id, is_declaration, prefixes, event - ARRAY['sensorElementList','certificationInfo'] AS slim FROM c, " +
         history + within(window) + " AND recorded_at <= coalesce((c.v->>'until')::timestamptz, statement_timestamp())" +
         " AND (c.v->'after' = 'null' OR (event_at, event_id, is_declaration) > " +
@@ -150,6 +173,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
         "'rows', (SELECT coalesce(json_agg(json_build_array(trace.epcis_utc(event_at), is_declaration, slim) " +
         "ORDER BY event_at, event_id, is_declaration), '[]') FROM page), " +
         "'prefixes', (SELECT jsonb_object_agg(p.key, p.value) FROM page, jsonb_each(page.prefixes) p))");
+      return { ...page, prefixes: await withPrefixes(page.prefixes, page.rows) };
     },
     // Everything recorded under these event IDs: the assertions and their declarations.
     async events(ids) {
@@ -157,7 +181,13 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
         'SELECT jsonb_array_elements_text(' + jsonValue(ids) + "))), '[]'), 'prefixes', (SELECT jsonb_object_agg(p.key, p.value) FROM " +
         'trace.epcis_history h, jsonb_each(h.prefixes) p WHERE h.plant_id = ' + plantID + ' AND h.event_id IN (' +
         'SELECT jsonb_array_elements_text(' + jsonValue(ids) + '))))');
-      return queryDocument(found.prefixes ? [PINNED, found.prefixes] : [PINNED], found.events);
+      const prefixes = await withPrefixes(found.prefixes, found.events);
+      return queryDocument(prefixes ? [PINNED, prefixes] : [PINNED], found.events);
+    },
+    // What the document of each event declared itself: [[prefixes, event IDs], ...].
+    async declared(ids) {
+      return execute("SELECT coalesce(json_agg(json_build_array(prefixes, ids)), '[]') FROM (SELECT prefixes, json_agg(event_id) AS ids FROM " + history +
+        ' AND NOT is_declaration AND event_id IN (SELECT jsonb_array_elements_text(' + jsonValue(ids) + ')) GROUP BY prefixes) own');
     },
     async ready({ write = false } = {}) {
       const ok = await execute("SELECT (current_setting('server_version_num')::int / 10000 = 17 AND " +
@@ -186,7 +216,7 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
       for (const [k, kind] of Object.entries({ EQ_bizStep: 'BizStep', EQ_disposition: 'Disp', EQ_errorReason: 'ER' })) {
         if (Object.hasOwn(core, k)) core[k] = core[k].flatMap(v => { const t = term(kind, v); return TERMS[kind].includes(t) ? [t, 'cbv:' + kind + '-' + t] : [v]; });
       }
-      const doc = await execute('SELECT trace.query_epcis(' + plantID + ',' + jsonValue(core) + ',' + (effective ? 'true' : 'false') + ')')
+      const doc = await execute('SELECT trace.query_epcis(' + plantID + ',' + spelled(core) + ',' + (effective ? 'true' : 'false') + ')')
         .catch(async e => {
           if (e.code !== 'TooLarge' || !e.reason.includes('54000')) throw e;
           const window = { ge: core.GE_eventTime, lt: core.LT_eventTime };
@@ -197,6 +227,8 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
             ' events and one read returns at most ' + EVENT_LIMIT + '. ' + NARROW, 'TooLarge');
         });
       const body = doc.epcisBody.queryResults.resultsBody;
+      const prefixes = await withPrefixes(doc['@context'][1], body.eventList);
+      if (prefixes) doc['@context'][1] = prefixes;
       body.eventList = compile(Object.fromEntries(parts.filter(here)), doc['@context'][1])(body.eventList);
       return doc;
     },
