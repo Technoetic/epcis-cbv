@@ -49,7 +49,7 @@ const ignore = () => {};
 // that cannot be read, an unknown business step, input without these goods.
 // near is true for an event that names something of the answer, false for any
 // other event in use, and undefined for one that is hidden or was withdrawn.
-const named = near => near && 'notice', asked = near => near && 'alert';
+const named = near => near && 'notice', asked = near => near && 'alert', asSaid = (near, path, { kind }) => near && kind;
 // A name that may have been read wrong can hide any event that uses it. Not in
 // a field that these reports do not go by: the number of an order counts only
 // where the event is about the order.
@@ -60,11 +60,11 @@ const GOODS = {
   // Names that such a context may define are refused or have an alert of their
   // own where they occur, so the address alone is a normal fact.
   CONTEXT_NOT_READ: () => 'notice',
-  IDENTIFIER_PREFIX_NOT_READ: shortForm, IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: shortForm,
-  LOT_IN_LIST_OF_UNITS: asked, CONTAINER_WITHOUT_SERIAL: asked, UNIT_IN_LIST_OF_AMOUNTS: (near, path, { kind }) => near && kind,
+  IDENTIFIER_PREFIX_NOT_READ: shortForm, IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: shortForm, IDENTIFIER_LOOKS_THE_SAME: shortForm,
+  LOT_IN_LIST_OF_UNITS: asked, CONTAINER_WITHOUT_SERIAL: asked, UNIT_IN_LIST_OF_AMOUNTS: asSaid,
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
   // An amount that is counted once and may have been there twice, or the other way round.
-  EQUAL_EVENTS_WITHOUT_ID: asked, POSSIBLE_COPY_OF_EVENT: asked,
+  EQUAL_EVENTS_WITHOUT_ID: asked, POSSIBLE_COPY_OF_EVENT: asSaid,
 };
 // Such events reach the same things, whether they are one or two. For a report
 // that adds no amounts up that is a normal fact.

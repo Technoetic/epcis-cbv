@@ -73,7 +73,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `UNIT_IN_LIST_OF_AMOUNTS` | 수량 목록(`quantityList` 등)에 팔레트 번호나 일련번호가 1이 아닌 수량과 함께 있습니다. 그런 번호는 물건 하나를 가리키므로 하나로 셌습니다. 수량이 1이거나 없으면 `notices`에 나옵니다. | 번호와 수량 중 틀린 것. 한 물건은 낱개 목록에 적기 |
 | `CONTAINER_WITHOUT_SERIAL` | 용기(`parentID`)를 로트나 종류의 번호로 적었습니다. 같은 번호의 상자가 여럿일 수 있어 어느 상자에 담았는지 알 수 없습니다. 추적은 그 번호의 상자가 움직이면 담은 물건도 모두 함께 움직인 것으로 보므로 수량이 틀릴 수 있습니다. | 상자마다 일련번호나 SSCC 붙이기 |
 | `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. 시각은 1000분의 1초까지 비교하므로 그보다 짧은 차이는 같은 시각입니다. 내용이 같고 `eventID`가 서로 다른 사건이 여럿일 때 `eventID` 없는 사건이 또 있어도 나오며, 이때는 따로 셉니다. 수량을 더하지 않는 `blastRadius`와 `lineageLeadTime`에서는 `notices`에 나옵니다. | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣고, 같은 기록이면 하나를 빼기 |
-| `POSSIBLE_COPY_OF_EVENT` | `eventID` 없는 사건이 다른 사건과 시각, 업무 단계, 물건, 수량이 모두 같고 다른 필드 하나 이상이 다릅니다. 같은 기록의 사본일 수 있지만 두 건으로 셌으므로 수량이 두 배일 수 있습니다. `otherEventID`는 비슷한 사건이고 `field`는 처음으로 다른 필드입니다. `blastRadius`와 `lineageLeadTime`에서는 `notices`에 나옵니다. | 사본이면 하나를 빼거나 두 기록에 같은 `eventID` 넣기. 다른 일이면 사건마다 `eventID` 넣기 |
+| `POSSIBLE_COPY_OF_EVENT` | `eventID` 없는 사건이 다른 사건과 시각, 업무 단계, 물건, 수량이 모두 같고 다른 필드 하나 이상이 다릅니다. 같은 기록의 사본일 수 있지만 두 건으로 셌으므로 수량이 두 배일 수 있습니다. `otherEventID`는 비슷한 사건이고 `field`는 처음으로 다른 필드입니다. 센서 기록, 검사, 재고 확인처럼 물건을 보기만 한 사건은 어느 보고서도 수량을 더하지 않으므로 `notices`에 나옵니다. `blastRadius`와 `lineageLeadTime`에서는 언제나 `notices`입니다. | 사본이면 하나를 빼거나 두 기록에 같은 `eventID` 넣기. 다른 일이면 사건마다 `eventID` 넣기 |
 | `CONTAINER_IN_ITSELF` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 용기나 내용물의 번호 |
 | `UNKNOWN_CBV_ATTRIBUTE` | `cbvmda:`를 붙인 이름이 CBV에 없습니다. 거래처의 프로그램은 이 값을 찾지 못합니다. | 이름의 철자와 대소문자. 회사의 필드라면 회사의 접두사 |
 | `LOCATION_ATTRIBUTE_IN_ILMD` | 장소나 당사자의 속성(`cbvmda:city` 등)이 `ilmd`에 있습니다. CBV 2.0 9.3절이 금지합니다. | 문서 머리의 기준 정보로 옮기기 |
@@ -82,11 +82,12 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `CONTEXT_NOT_READ` | 이 도구가 갖고 있지 않은 `@context` 주소입니다. 내려받지 않으므로 거기서 정한 이름의 뜻을 모릅니다. | 필요한 접두사를 문서에 직접 적기 |
 | `IDENTIFIER_PREFIX_NOT_READ` | 물건이나 장소의 번호를 줄인 이름으로 적었는데 그 접두사의 주소를 모릅니다. 적힌 글자 그대로 비교합니다. 읽지 않은 `@context` 주소가 있을 때와, 같은 글자로 끝나는 전체 주소나 URN(`other`)이 함께 있을 때 나옵니다. 둘이 같은 물건이면 추적이 거기서 끊깁니다. 회사가 정한 `acme:drum:7` 같은 이름만 있으면 나오지 않습니다. | 접두사를 `@context`에 선언하거나 전체 주소로 적기 |
 | `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT` | 이 문서가 선언하지 않은 접두사로 적은 번호를, 함께 준 다른 문서가 선언한 주소로 읽었습니다. 두 회사가 같은 접두사를 다르게 쓴다면 엉뚱한 물건이 됩니다. 그래서 찾는 대상과 관계없어 보이는 사건에 있어도 나옵니다. | 문서마다 접두사 선언하기 |
+| `IDENTIFIER_LOOKS_THE_SAME` | 화면에는 똑같이 보이는 두 이름의 글자 구성이 다릅니다. macOS의 파일 이름처럼 `가`를 `ㄱ`과 `ㅏ`로 나누어 저장한 경우입니다. 적힌 글자 그대로 비교하므로 서로 다른 이름입니다. 둘이 같은 물건이면 추적이 거기서 끊깁니다. `other`는 먼저 나온 이름입니다. | 두 이름을 같은 구성(유니코드 NFC)으로 적기 |
 | `UNKNOWN_SENSOR_TERM` | 센서 항목의 이름이나 값이 표준에 없습니다. | 측정 종류와 필드 이름의 철자 |
 | `SENSOR_TIME_AFTER_EVENT` | 센서 시각이 사건 시각보다 늦습니다. | 두 장치의 시계와 시간대 |
 | `SENSOR_FIELD_CONFLICT` | 한 센서 기록의 `sensorMetadata`와 `sensorReport`에 같은 필드가 다른 값으로 있습니다. 어느 값이 맞는지 알 수 없습니다. | 둘 중 틀린 것 지우기 |
 
-줄인 이름의 두 이유(`IDENTIFIER_PREFIX_NOT_READ`, `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT`)가 주문 번호(`bizTransactionList`)나 보낸 곳과 받는 곳(`sourceList`, `destinationList`)에 있으면 물건을 따라가는 명령은 경고하지 않습니다. 그 값으로 물건을 찾지 않기 때문입니다. 주문에 물건을 붙이거나 떼는 기록(`TransactionEvent`)의 주문 번호는 경고합니다. `validate`와 공급사를 세는 `lotCooccurrence`는 모두 경고합니다.
+이름을 잘못 읽었을 수 있는 세 이유(`IDENTIFIER_PREFIX_NOT_READ`, `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT`, `IDENTIFIER_LOOKS_THE_SAME`)가 주문 번호(`bizTransactionList`)나 보낸 곳과 받는 곳(`sourceList`, `destinationList`)에 있으면 물건을 따라가는 명령은 경고하지 않습니다. 그 값으로 물건을 찾지 않기 때문입니다. 주문에 물건을 붙이거나 떼는 기록(`TransactionEvent`)의 주문 번호는 경고합니다. `validate`와 공급사를 세는 `lotCooccurrence`는 모두 경고합니다.
 
 `validate`는 함께 있어야 하는 센서 값의 짝을 검사하지 않습니다. 표준편차(`sDev`)는 평균(`meanValue`)과, 백분위 순위(`percRank`)는 백분위 값(`percValue`)과 함께 있어야 합니다. 이 검사는 [`cbv validate`](cbv.md)가 `MeanRequired`와 `PercentilePair`로 합니다.
 

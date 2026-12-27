@@ -5,7 +5,7 @@ const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
-const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, read, reaches, carrier, met, present, wasInside,
+const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, met, present, wasInside,
   quantityAt, addUp } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
@@ -124,10 +124,11 @@ function holders(reading, kind, scope) {
 // Business transactions link by explicit ADD and DELETE only.
 function ledger() {
   const map = new Map();
-  function apply(id, action, children, time) {
+  function apply(written, action, children, time) {
     const missing = [];
     if (action === 'OBSERVE') return missing;
-    if (!map.has(id)) map.set(id, { now: new Map(), ever: new Set() });
+    const id = orderID(written); // the first spelling is shown
+    if (!map.has(id)) map.set(id, { written, now: new Map(), ever: new Set() });
     const { now, ever } = map.get(id);
     // Clears what was there before that instant, as for a container.
     if (action === 'DELETE' && !children.length) for (const [child, since] of now) if (since < time) now.delete(child);
@@ -139,7 +140,7 @@ function ledger() {
     return missing;
   }
   const entries = scope => [...map].filter(([, { ever }]) => scope.some(id => ever.has(id)))
-    .sort(([a], [b]) => compareText(a, b)).map(([parent, { now }]) => ({ parent, members: [...now.keys()].sort() }));
+    .map(([, { written, now }]) => ({ parent: written, members: [...now.keys()].sort() })).sort((a, b) => compareText(a.parent, b.parent));
   return { apply, entries };
 }
 

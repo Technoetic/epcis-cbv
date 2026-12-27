@@ -65,7 +65,9 @@ not by their spelling, as in `trace`. `urn:epc:class:lgtin:…`, a GS1 Digital L
 on any domain and an identifier with a prefix of the document are the same lot.
 `cbv:BizStep-shipping` is `shipping`. An event without `eventID` is recognized by
 its content, so the same event in two files counts once. v0.16.0 compared plain
-text and reported such events as missing. Run old audits again.
+text and reported such events as missing. Run old audits again. Two names that
+look the same on a screen and are put together from other signs (Unicode NFC and
+NFD) stay two, and the scope is then `incomplete` with `identifier_not_read`.
 
 The accepted JSON shape is closed, with unique identifiers/indexes, bounded
 sources (64), documents (16), scopes (256), and total records (50,000). Scopes

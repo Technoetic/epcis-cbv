@@ -15,6 +15,7 @@
 // covers the text that the author wrote, so it never uses such a key.
 //
 // Lengths, characters and check digits are those of digitallink.cjs.
+const { domainToUnicode } = require('node:url');
 const { ORIGIN, toDigitalLink, readLink, dlEncode, validCheckDigit } = require('./digitallink.cjs');
 
 // Primary keys, and their qualifiers from the finest level to the coarsest.
@@ -43,7 +44,9 @@ const URN_ONLY = { gid: 'maybe', usdod: 'maybe', adi: 'maybe', bic: 'always', im
 // Two spellings of one address are one name: RFC 3986 section 6.2.2 for the
 // letter case of the scheme, the host and the percent digits and for encoded
 // letters that need no encoding, RFC 3987 section 3.2 for letters outside
-// ASCII, RFC 9562 for a UUID. The readable spelling is the key. An encoded slash
+// ASCII, RFC 9562 for a UUID. The port that the scheme has anyway
+// says nothing (section 6.2.3 there), and a host in other letters is the host
+// with that name in ASCII (xn--…). The readable spelling is the key. An encoded slash
 // or question mark is another character than the plain one and stays, and so
 // does a percent sign that was encoded itself. What cannot be seen on a screen
 // is always written encoded.
@@ -61,9 +64,17 @@ function decodeRun(run) {
   }
   return out;
 }
+const PORT = { 'http://': /:(?:80)?$/, 'https://': /:(?:443)?$/ };
+function plainHost(scheme, written) {
+  const host = written.toLowerCase().replace(PORT[scheme], '');
+  if (!/xn--|[^\0-\x7f]|%[89a-f]/.test(host)) return host;
+  const [, name, port] = /^(.*?)(:\d*)?$/s.exec(host);
+  try { return (domainToUnicode(decodeURIComponent(name)) || name) + (port || ''); }
+  catch { return host; }
+}
 function plain(value) {
   if (/^urn:/i.test(value)) value = /^urn:uuid:/i.test(value) ? value.toLowerCase() : value.replace(/^urn:[^:]*/i, x => x.toLowerCase());
-  else value = value.replace(/^(https?:\/\/)([^/?#@]*@)?([^/?#]*)/i, (all, scheme, user = '', host) => scheme.toLowerCase() + user + host.toLowerCase());
+  else value = value.replace(/^(https?:\/\/)([^/?#@]*@)?([^/?#]*)/i, (all, scheme, user = '', host) => scheme.toLowerCase() + user + plainHost(scheme.toLowerCase(), host));
   const decoded = value.replace(/[^/?#]+/g, part => {
     const text = part.replace(/(?:%[0-9a-f]{2})+/gi, decodeRun);
     // A part of nothing but one or two full stops means another folder.
@@ -180,4 +191,4 @@ function flaw(value) {
   return near ? { reason: near.reason, sure: false, own: near.own } : null;
 }
 
-module.exports = { describe, keyOf, namesMany, namesOne, flaw, PRIMARY };
+module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, PRIMARY };

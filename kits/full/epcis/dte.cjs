@@ -555,7 +555,7 @@ function verifyConnectivity(maskedInput, candidates, options = {}) {
   const list = single ? candidates : collectIdentifiers(candidates, { legacy: holder?.schema === LEGACY_MASK_SCHEMA });
   const matches = [], unmatched = [];
   for (const candidate of [...new Set(list)]) {
-    const slot = found.get(masker.hash(candidate));
+    const slot = found.get(masker.hash(candidate)) || found.get(masker.before(candidate));
     if (slot) matches.push({ uri: candidate, eventIDs: [...slot.eventIDs].sort(), fields: [...slot.fields].sort() });
     else unmatched.push(candidate);
   }

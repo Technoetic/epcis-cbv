@@ -8,7 +8,7 @@
 // which serials belong to a lot. Each used to decide this alone, and they
 // disagreed. They read it here instead.
 const { instant, term } = require('./profile.cjs');
-const { describe, flaw, keyOf, namesMany, namesOne } = require('./identity.cjs');
+const { describe, flaw, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -75,6 +75,15 @@ function things(ev, role) {
 // process: an input recorded in the first event contributes to an output
 // recorded in the last. Without an ID each event is its own process.
 const processID = ev => (ev.transformationID ? 'process:' + keyOf(ev.transformationID) : 'event:' + ev.eventID);
+
+// An order in all its spellings. Only a document number (GDTI) is a URN and a
+// Digital Link. In another address the query string may be the number.
+const orderID = id => (describe(id).scheme === 'gdti' ? keyOf(id) : plain(id));
+
+// Whether a report adds up the amount that an event states. Somebody who only
+// sees the goods, such as a sensor or an inspector, adds nothing.
+const ADDED_UP = new Set([...LEAVES, ...ARRIVES, ...BEFORE_LEAVING, ...SOLD, ...GATES, 'void_shipping']);
+const addsUp = ev => ev.action !== 'OBSERVE' || ADDED_UP.has(step(ev)) || (!ev.bizStep && !!(ev.sourceList || ev.destinationList || ev.bizTransactionList));
 
 // Lot numbers written as master data on the event that created the serials:
 // with a prefix of GS1 or of one's own, or under the full address. JSON-LD
@@ -592,4 +601,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };

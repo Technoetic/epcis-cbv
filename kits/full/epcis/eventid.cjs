@@ -17,8 +17,8 @@ const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant,
 const { validateDocument, SCHEMES } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
 const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { describe, keyOf, namesMany, namesOne } = require('./identity.cjs');
-const { lotNumbers, things } = require('./joins.cjs');
+const { describe, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
+const { lotNumbers, things, addsUp, name } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
 const DERIVED = 'urn:epcis-cbv:';
@@ -117,8 +117,9 @@ function sameOrConflict(map, entries, reason) {
   }
 }
 
-// RFC 9562 and RFC 6920: a UUID and the digits of a hash are the same in capitals.
-const sameCase = id => (/^(?:urn:uuid:|ni:\/\/\/sha-256;[0-9a-f]{64}(?:\?|$))/i.test(id) ? id.toLowerCase() : id);
+// An eventID in all its spellings, as any other address (see identity.cjs). RFC
+// 6920: the digits of a hash are the same in capitals.
+const oneSpelling = id => (/^ni:\/\/\/sha-256;[0-9a-f]{64}(?:\?|$)/i.test(id) ? id.toLowerCase() : plain(id));
 
 // A quantity list, or a lot among single units: two such events may be two
 // parts of one amount, while a single unit does one thing at a time.
@@ -131,12 +132,30 @@ const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList
 const COMPARED = new Map(Object.entries({
   thing: 'parentID epcList childEPCs inputEPCList outputEPCList epcClass', place: 'id source destination', event: 'eventID correctiveEventIDs',
 }).flatMap(([kind, names]) => names.split(' ').map(name => [name, kind])));
-function identifiers(value, path, found = [], key = '') {
-  if (Array.isArray(value)) value.forEach((x, i) => identifiers(x, path + '[' + i + ']', found, key));
+function identifiers(value, path, found = [], key = '', kind = COMPARED.get(key) || key) {
+  if (Array.isArray(value)) value.forEach((x, i) => identifiers(x, path + '[' + i + ']', found, key, kind));
   else if (value !== null && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) if (!k.includes(':')) identifiers(v, path + '.' + k, found, k);
-  } else if (typeof value === 'string' && KIND.get(key) === 'address') found.push({ id: value, path, kind: COMPARED.get(key) || key });
+    for (const [k, v] of Object.entries(value)) if (!k.includes(':')) identifiers(v, path + '.' + k, found, k, isParty(k, value) ? 'party' : undefined);
+  } else if (typeof value === 'string' && KIND.get(key) === 'address') found.push({ id: value, path, kind });
   return found;
+}
+// Who owns or holds the goods is somebody and no place.
+const isParty = (key, { type }) => ['source', 'destination'].includes(key) && typeof type === 'string' && /^(?:owning|possessing)_party$/.test(name('SDT', type));
+
+// Two names with the same letters, once as one sign and once as a letter with
+// its marks (a file name of macOS), are one name to everybody who reads them.
+// RFC 3987 section 5.3.2.2 compares them as they are, so they stay two.
+function lookAlikes(named) {
+  const seen = new Map();
+  for (const [x, ids] of named) for (const { id, path, kind } of ids) {
+    if (!/[^\0-\x7f]|%[89a-f]/i.test(id)) continue;
+    const key = plain(id), at = kind + ' ' + key.normalize('NFC'), first = seen.get(at);
+    if (!first) seen.set(at, { key, id });
+    else if (first.key !== key) {
+      x.tell('alert', 'IDENTIFIER_LOOKS_THE_SAME', 'two names look the same and are not: a letter is one sign in one of them and is put together from several in the other, as macOS writes it. ' +
+        'They are compared as they are written, so both may name one thing. Write both in Unicode form NFC', { path, other: first.id });
+    }
+  }
 }
 
 // A name such as pump:7 is one of a company's own, or the short form of an
@@ -144,7 +163,7 @@ function identifiers(value, path, found = [], key = '') {
 // an address or a URN that ends in the same text. validate.cjs has said it
 // already where a context was not read. Of a GS1 number the whole number has to
 // be in it: tote:7 is no short form of the unit with the serial number 7.
-function shortForms(rows) {
+function shortForms(named) {
   const whole = (text, end) => {
     const { gs1, key } = describe(text);
     if (!gs1) return true;
@@ -152,7 +171,10 @@ function shortForms(rows) {
     return /^urn:/i.test(text) ? /^(?:[^:]*:){1,4}$/.test(text.slice(0, -end.length)) : keyOf('https://example.com/' + end) === key;
   };
   const open = [], wanted = new Map(), full = [];
-  for (const x of rows) for (const y of identifiers(x.event, x.path)) {
+  for (const [x, ids] of named) for (const found of ids) {
+    // Two systems number their events from one, so only events of one moment are compared. A replacement has another moment.
+    const y = /\.eventID$/.test(found.path) ? { ...found, kind: 'event ' + moment(x) } : found;
+    if (y !== found) full.push(found);
     const colon = y.id.indexOf(':'), prefix = y.id.slice(0, colon);
     if (/^(?:https?|urn)$/i.test(prefix)) full.push(y);
     else if (!SCHEMES.test(prefix) && !y.id.startsWith('//', colon + 1) && !x.ext[CONTEXT]?.remote.length) open.push({ ...y, x, ends: [y.id.slice(colon + 1), keyOf(y.id).slice(colon + 1)] });
@@ -227,10 +249,12 @@ function assertions(documents, note, apart) {
     }
     x.event = full;
   }
-  shortForms(rows);
+  const named = rows.map(x => [x, identifiers(x.event, x.path)]);
+  shortForms(named);
+  lookAlikes(named);
 
   // One spelling for each ID, the first one.
-  const first = new Map(), one = id => { const key = sameCase(id); if (!first.has(key)) first.set(key, id); return first.get(key); };
+  const first = new Map(), one = id => { const key = oneSpelling(id); if (!first.has(key)) first.set(key, id); return first.get(key); };
   for (const { event } of rows) if (Object.hasOwn(event, 'eventID')) one(event.eventID);
   for (const x of rows) {
     const { eventID, errorDeclaration } = x.event, refs = errorDeclaration?.correctiveEventIDs;
@@ -303,11 +327,12 @@ function nearlyEqual(rows) {
   return found;
 }
 
-/** Say it where an amount is counted twice if the two are one event. */
+/** Say it where a report adds an amount up twice if the two are one event. For an event whose amount none adds up it is a normal fact. */
 function possibleCopies(rows, events) {
   for (const { x, other, field } of nearlyEqual(events.map(ev => rows.get(ev.eventID).seen.original[0]).filter(x => hasAmount(x.event)))) {
-    x.tell('alert', 'POSSIBLE_COPY_OF_EVENT', 'an event without eventID has the same time, business step, action, goods and amounts as another event and differs in some other field, ' +
-      'so both are counted. If it is a copy of that event, leave it out or give both the same eventID', { eventID: x.event.eventID, path: x.path, otherEventID: other.event.eventID, field });
+    const same = 'an event without eventID has the same time, business step, action, goods and amounts as another event and differs in some other field';
+    x.tell(...(addsUp(x.event) ? ['alert', 'POSSIBLE_COPY_OF_EVENT', same + ', so both are counted. If it is a copy of that event, leave it out or give both the same eventID']
+      : ['notice', 'POSSIBLE_COPY_OF_EVENT', same + '. No report adds up the amount of an observation like this one, so nothing is counted twice']), { eventID: x.event.eventID, path: x.path, otherEventID: other.event.eventID, field });
   }
 }
 
@@ -424,4 +449,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, assertions, possibleCopies, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived };
+module.exports = { records, assertions, possibleCopies, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };

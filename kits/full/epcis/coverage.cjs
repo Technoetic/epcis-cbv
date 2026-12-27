@@ -78,6 +78,7 @@ const keysOf = event => new Set([event.parentID, ...LISTS.flatMap(f => event[f] 
 // What the reader may say about an event that makes its place in a count unsure.
 const DOUBTS = {
   IDENTIFIER_PREFIX_NOT_READ: 'unread', // may be any thing
+  IDENTIFIER_LOOKS_THE_SAME: 'unread',
   UNREADABLE_IDENTIFIER: 'broken', // may be any thing with a GS1 number
   IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: 'guessed',
   EQUAL_EVENTS_WITHOUT_ID: 'equal',

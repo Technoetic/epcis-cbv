@@ -14,8 +14,8 @@
 // events of the plant go to the trace as well, as they were read for the links.
 const { PINNED, PREDECLARED, NAMES, TYPES, check, uri, expand, ProfileError } = require('./profile.cjs');
 const { describe, keyOf, flaw } = require('./identity.cjs');
-const { inFull } = require('./eventid.cjs');
-const { things, processID, lotNumbers } = require('./joins.cjs');
+const { inFull, oneSpelling } = require('./eventid.cjs');
+const { things, processID, orderID, lotNumbers } = require('./joins.cjs');
 const { queryDocument } = require('./query.cjs');
 const { documentErrors } = require('./validate.cjs');
 const { history } = require('./history.cjs');
@@ -45,9 +45,9 @@ function keysOf(ev) {
     }
   }
   if (ev.transformationID) names.add(processID(ev));
-  if (ev.type === 'TransactionEvent') for (const t of ev.bizTransactionList || []) names.add('transaction:' + t.bizTransaction);
-  names.add('event:' + ev.eventID);
-  for (const id of ev.errorDeclaration?.correctiveEventIDs || []) names.add('event:' + id);
+  if (ev.type === 'TransactionEvent') for (const t of ev.bizTransactionList || []) names.add('transaction:' + orderID(t.bizTransaction));
+  names.add('event:' + oneSpelling(ev.eventID));
+  for (const id of ev.errorDeclaration?.correctiveEventIDs || []) names.add('event:' + oneSpelling(id));
   return { names, items };
 }
 

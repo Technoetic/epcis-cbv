@@ -11,7 +11,7 @@ const path = require('node:path');
 const kit = name => require(path.join(__dirname, '..', 'kits', 'full', 'epcis', name));
 const { history } = kit('history.cjs'), { foldState } = kit('fold.cjs'), { trace, lineageLeadTime } = kit('trace.cjs'), { statusBasis } = kit('basis.cjs');
 const { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge } = kit('lineage.cjs'), { keyOf } = kit('identity.cjs'), { eventHash } = kit('hash.cjs');
-const { lotCooccurrence } = kit('contracts.cjs'), { expectedEventCoverage } = kit('coverage.cjs');
+const { lotCooccurrence } = kit('contracts.cjs'), { expectedEventCoverage } = kit('coverage.cjs'), { TERMS } = kit('profile.cjs');
 
 const CONTEXT = 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', UNREAD = 'https://partner.example.com/context.jsonld';
 const GTIN = 'https://id.gs1.org/01/', RAW = GTIN + '09521000000001/10/L1', ITEM = GTIN + '09521234543213', LOT = ITEM + '/10/F1', CASE = GTIN + '19521234543210', K1 = CASE + '/10/K1', K2 = CASE + '/10/K2';
@@ -121,6 +121,10 @@ test('two spellings of one address are one thing in every report', () => {
     ['letters that need no encoding', PART + '%41%2D%31%5F%2E%7E', PART + 'A-1_.~', PART + 'A-1_.~'],
     ['signs that RFC 3986 does not know', PART + 'a|b', PART + 'a%7Cb', PART + 'a|b'],
     ['scheme and host', 'HTTPS://Example.COM/part/1', PART + '1', PART + '1'],
+    ['the port of the scheme', 'https://example.com:443/part/1', PART + '1', PART + '1'],
+    ['a port without a number', 'https://example.com:/part/1', 'HTTP://Example.com:80/part/1'.replace(/^HTTP(.*):80/, 'https$1'), PART + '1'],
+    ['a host in Korean', 'https://\uBD80\uD488.example.com/1', 'https://xn--or3b643b.example.com/1', 'https://\uBD80\uD488.example.com/1'],
+    ['that host in percent signs', 'https://%EB%B6%80%ed%92%88.example.com:8443/1', 'https://xn--or3b643b.example.com:8443/1', 'https://\uBD80\uD488.example.com:8443/1'],
     ['a UUID', 'urn:uuid:4F1C0000-0000-4000-8000-00000000000A', 'URN:UUID:4f1c0000-0000-4000-8000-00000000000a', 'urn:uuid:4f1c0000-0000-4000-8000-00000000000a'],
     ['the name space of a URN', 'URN:Example:Part:1', 'urn:example:Part:1', 'urn:example:Part:1'],
     ['a sign that nobody sees', PART + 'a\u200Bb', PART + 'a%e2%80%8bb', PART + 'a%E2%80%8Bb'],
@@ -145,6 +149,9 @@ test('what is another address stays another thing', () => {
   // A full stop alone would lead to another folder.
   for (const same of ['%EB%B6', '%80', '%C1%81', '%ED%A0%80', '%2541', '%2F', '%20', 'a+b', '%2E', '%2E%2E/x', '.%2E?y', 'a/%2E/b']) assert.equal(keyOf(PART + same), PART + same);
   assert.equal(keyOf('https://User@Example.COM:8443/A?B=C#D'), 'https://User@example.com:8443/A?B=C#D');
+  assert.equal(keyOf('http://example.com:80/a'), 'http://example.com/a');
+  for (const port of ['http://example.com:443/a', 'https://example.com:80/a', 'https://example.com:8443/a']) assert.equal(keyOf(port), port);
+  assert.equal(keyOf('https://xn--zzzz-.example.com/a'), 'https://xn--zzzz-.example.com/a'); // no such name
   assert.equal(keyOf('acme:Drum:7'), 'acme:Drum:7');
   assert.equal(keyOf('urn:epc:id:gid:95100.12.7'), 'urn:epc:id:gid:95100.12.7');
 });
@@ -158,6 +165,40 @@ test('an event keeps the text of its author, and its hash is made from that text
     const h = history([doc([f(plain)]), doc([f({ ...encoded, eventID: plain.eventID })])]);
     assert.deepEqual([h.effective.length, h.alerts], [1, []]);
   }
+});
+
+test('one event with its ID in two spellings is one, also where a correction names it', () => {
+  const start = make([some(RAW, 9)], [some(LOT, 9)]), ship = scan('shipping', [some(LOT, 4)]);
+  const EVENTS = 'https://example.com/events/', both = (a, b) => left([doc([start, { ...ship, eventID: a }]), doc([{ ...ship, eventID: b }])]);
+  for (const [a, b] of [['\uAC00', '%ea%b0%80'], ['A%2f1', 'A%2F1'], ['%41', 'A']]) assert.deepEqual(both(EVENTS + a, EVENTS + b), [[], [[LOT, 4]], []], a);
+  assert.deepEqual(both('https://EXAMPLE.com:443/e/1', 'https://example.com/e/1'), [[], [[LOT, 4]], []]);
+  for (const [a, b] of [['1', '2'], ['A', 'a'], ['A%2F1', 'A/1'], ['e?id=1', 'e?id=2']]) assert.deepEqual(both(EVENTS + a, EVENTS + b), [[], [[LOT, 8]], []], a);
+  // The correction, and the event that takes the place of the wrong one.
+  const wrong = { ...ship, eventID: EVENTS + '\uAC00' }, right = { ...scan('shipping', [some(LOT, 5)]), eventID: EVENTS + 'A' };
+  const declared = { ...wrong, eventID: EVENTS + '%EA%B0%80', errorDeclaration: { declarationTime: '2026-12-03T00:00:00Z', reason: 'incorrect_data', correctiveEventIDs: [EVENTS + '%41'] } };
+  assert.deepEqual(left([doc([start, wrong, declared, right])]), [[], [[LOT, 5]], []]);
+});
+
+test('an order is one in all its spellings, and its query string may be the number', () => {
+  const start = make([some(RAW, 1)], [A]), order = (action, bizTransaction) => event('TransactionEvent', { action, epcList: [A], bizTransactionList: [{ type: 'po', bizTransaction }] });
+  const after = (a, b) => { const r = trace(history([doc([start, scan('shipping', [A]), order('ADD', a), order('DELETE', b)])]), RAW); return [r.transactions, reasons(r.alerts)]; };
+  const PO = 'https://example.com/po/', GDTI = 'https://id.gs1.org/253/9521234000013';
+  for (const [a, b] of [[PO + '\uAC00', PO + '%ea%b0%80'], ['https://EXAMPLE.com/po/1', PO + '1'], [GDTI + 'A1', 'urn:epc:id:gdti:9521234.00001.A1']]) assert.deepEqual(after(a, b), [[{ parent: a, members: [] }], []], a);
+  for (const [a, b] of [[PO + '1', PO + '2'], ['https://example.com/414/9521234000013?po=1', 'https://example.com/414/9521234000013?po=2']]) {
+    assert.deepEqual(after(a, b), [[{ parent: a, members: [A] }, { parent: b, members: [] }], ['UNMATCHED_DELETE']], a);
+  }
+});
+
+const ALIKE = 'IDENTIFIER_LOOKS_THE_SAME';
+test('two names that nobody can tell apart on a screen are two, and somebody is asked', () => {
+  const [one, parts] = ['NFC', 'NFD'].map(form => (PART + '\uBD80\uD488').normalize(form));
+  assert.notEqual(keyOf(one), keyOf(parts));
+  for (const [a, b] of [[one, parts], [parts, one], [one, encodeURI(parts)], ['acme:caf\u00E9', 'acme:cafe\u0301']]) assert.deepEqual(said(ALIKE, two(a, b)), everywhere('alerts'), a);
+  const { alerts } = history(two(one, parts));
+  assert.deepEqual(alerts.map(x => [x.reason, x.count, x.examples[0].document, x.examples[0].path, x.examples[0].other]), [[ALIKE, 1, 1, 'eventList[0].inputEPCList[0]', one]]);
+  // One form everywhere, other letters, and a name of something else.
+  for (const [a, b] of [[one, one], [parts, encodeURI(parts)], [one, PART + '\uBD80\uD480'], [PART + 'cafe', PART + 'caf\u00E9']]) assert.deepEqual(history(two(a, b)).alerts, [], a);
+  assert.deepEqual(history([doc([make([some(RAW, 1)], [one]), scan('shipping', [one], { readPoint: { id: parts } })])]).alerts, []);
 });
 
 const SHORT = 'IDENTIFIER_PREFIX_NOT_READ', GUESS = 'IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT';
@@ -190,6 +231,11 @@ test('names of a scheme of one\'s own are no question', () => {
   // An order, a place and an event are not other names of a serial number.
   const beside = scan('shipping', [ITEM + '/21/4711'], { bizTransactionList: [{ type: 'po', bizTransaction: 'po:4711' }], readPoint: { id: 'dock:4711' }, eventID: 'evt:4711' });
   assert.deepEqual(history([doc([beside])]).alerts, []);
+  // Nor is a customer a dock, while a place is one. Two systems number their events from one.
+  const place = (type, destination) => reasons(history([doc([scan('shipping', [A], { readPoint: { id: 'dock:1' }, destinationList: [{ type, destination }] })])]).alerts);
+  assert.deepEqual(['owning_party', 'possessing_party', 'cbv:SDT-owning_party', 'location'].map(type => place(type, 'https://example.com/1')), [[], [], [], [SHORT]]);
+  const numbered = more => reasons(history([doc([{ ...scan('storing', [A]), eventID: 'evt:1', eventTime: '2026-12-01T09:00:00Z' }, { ...scan('storing', [A]), eventID: 'https://example.com/events/1', ...more }])]).alerts);
+  assert.deepEqual([numbered({}), numbered({ eventTime: '2026-12-01T09:00:00Z' })], [[], [SHORT]]);
   const order = bizTransaction => scan('shipping', [A], { bizTransactionList: [{ type: 'po', bizTransaction }] });
   assert.deepEqual(reasons(history([doc([order('po:4711'), order('https://example.com/orders/4711')])]).alerts), [SHORT]);
 });
@@ -230,6 +276,26 @@ test('an amount in two events that are nearly equal is counted twice, and somebo
   assert.deepEqual([said(COPY, nine(offset)), said(COPY, nine(offset), ITEM + '/10/OTHER')].map(x => x.trace), ['alerts', null]);
   const run = make([some(RAW, 9)], [some(LOT, 9)]);
   assert.deepEqual(said(COPY, [doc([run]), doc([{ ...without(run), ...offset }])]), everywhere('alerts', 'notices'));
+});
+
+test('whoever only sees the goods adds nothing up, so a second event is no question', () => {
+  const at = { eventTime: '2026-12-01T09:00:00Z' }, reader = i => ({ ...at, sensorElementList: [{ sensorMetadata: { deviceID: 'https://example.com/sensor/' + i }, sensorReport: [{ type: 'Temperature', value: 4 + i, uom: 'CEL' }] }] });
+  const twice = (body, a = reader(1), b = reader(2)) => [doc([make([some(RAW, 9)], [some(LOT, 9)]), without({ ...body, ...a }), without({ ...body, ...b })])];
+  assert.deepEqual(said(COPY, twice(scan('storing', [some(LOT, 9)]))), { ...everywhere('notices'), leadTime: null });
+  assert.deepEqual(said(COPY, twice(scan('shipping', [some(LOT, 4)]))), { ...everywhere('alerts', 'notices'), leadTime: null });
+  assert.match(history(twice(scan('storing', [some(LOT, 9)]))).notices.find(x => x.reason === COPY).detail, /nothing is counted twice/);
+  // Every step of the CBV: the ones whose amounts a report adds up, and all others.
+  const counted = ['accepting', 'arriving', 'collecting', 'consigning', 'departing', 'dispensing', 'entering_exiting', 'loading', 'receiving', 'retail_selling', 'shipping', 'staging_outbound', 'void_shipping'];
+  const asks = body => reasons(history(twice(body)).alerts).includes(COPY);
+  assert.deepEqual(TERMS.BizStep.filter(step => asks(scan(step, [some(LOT, 4)]))).sort(), counted);
+  assert.deepEqual([asks(scan('https://ref.gs1.org/cbv/BizStep-shipping', [some(LOT, 4)])), asks(scan('https://example.com/step/look', [some(LOT, 4)]))], [true, false]);
+  // Packing, unpacking and a first or last scan always state an amount.
+  for (const action of ['ADD', 'DELETE']) assert.deepEqual([asks(scan('storing', [some(LOT, 4)], { action })), asks(pack(PALLET, [some(LOT, 4)], { action, bizStep: 'storing' }))], [true, true], action);
+  assert.equal(asks(pack(PALLET, [some(LOT, 4)], { action: 'OBSERVE', bizStep: 'storing' })), false);
+  // Without a step it may have been the departure when somebody gets the goods.
+  const { bizStep, ...plain } = scan('storing', [some(LOT, 4)]);
+  assert.equal(bizStep, 'storing');
+  assert.deepEqual([asks(plain), asks({ ...plain, destinationList: [{ type: 'owning_party', destination: 'https://example.com/customer/1' }] }), asks({ ...plain, bizTransactionList: [{ type: 'desadv', bizTransaction: 'https://example.com/d/1' }] })], [false, true, true]);
 });
 
 test('two events that say that they are two are no question', () => {
@@ -291,4 +357,6 @@ test('the coverage command does not count a copy as one more event', () => {
   // A name that nobody can read for sure leaves the count open.
   const short = scan('shipping', [some('gs:01/09521234543213/10/F1', 4)]);
   assert.deepEqual(cover([[base], [short]], 2), ['incomplete', 1, ['identifier_not_read']]);
+  const [one, parts] = ['NFC', 'NFD'].map(form => scan('shipping', ['acme:\uBD80\uD488'.normalize(form)]));
+  assert.deepEqual([cover([[one], [parts]], 1, { lot: one.epcList[0] }), cover([[one], [one]], 1, { lot: one.epcList[0] })], [['incomplete', 1, ['identifier_not_read']], ['pass', 1, []]]);
 });
