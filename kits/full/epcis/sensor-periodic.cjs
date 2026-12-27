@@ -471,15 +471,6 @@ function pdrsLinearDetect(points, options = {}) {
   check(Number.isFinite(threshold) && threshold > 0, 'threshold', 'expected a positive number', 'InvalidInput');
   check(Number.isFinite(scaleFloor) && scaleFloor > 0, 'scaleFloor', 'expected a positive number', 'InvalidInput');
 
-  if (points.length < minPoints) {
-    return { scored: false, baseline: null, intervals: [], timeGaps: [], complexity: 'O(N)' };
-  }
-
-  const values = points.map(p => p.value);
-  const mu = median(values);
-  const mad = median(values.map(v => Math.abs(v - mu)));
-  const sigma = Math.max(scaleFloor, 1.4826 * mad);
-
   // Detect TIME_GAP boundaries in O(N)
   const rawGaps = [];
   for (let i = 1; i < points.length; i++) {
@@ -506,6 +497,14 @@ function pdrsLinearDetect(points, options = {}) {
       }
     }
   }
+
+  // A pause is told, also where there are too few values to score.
+  if (points.length < minPoints) return { scored: false, baseline: null, intervals: [], timeGaps, complexity: 'O(N)' };
+
+  const values = points.map(p => p.value);
+  const mu = median(values);
+  const mad = median(values.map(v => Math.abs(v - mu)));
+  const sigma = Math.max(scaleFloor, 1.4826 * mad);
 
   // Single-pass O(N) PDRS (Prefix-Difference / linear burst segmentation)
   // Baseline slack offset = 2.0 sigma so normal +/-1.5 sigma noise resets to 0.

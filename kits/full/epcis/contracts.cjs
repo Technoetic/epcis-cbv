@@ -1138,6 +1138,8 @@ function sensorTraceAnomaly(documents, options = {}) {
     check(!scoreAxes, 'scoreAxes', 'scoreAxes is only supported with method knn', 'InvalidInput');
     check(options.warmup === undefined && options.minShift === undefined,
       'method', 'warmup and minShift require method focus-online', 'InvalidInput');
+    const unused = ['windowSize', 'step', 'k', 'distance', 'normalize', 'excludeOverlappingNeighbors', 'scoreBands', 'calibration'].find(x => options[x] !== undefined);
+    check(!unused, unused, 'only method knn uses this', 'InvalidInput');
     check(Number.isFinite(scaleFloor) && scaleFloor > 0, 'scaleFloor', 'expected a positive number', 'InvalidInput');
   } else {
     check(options.warmup === undefined && options.minShift === undefined && options.scaleFloor === undefined,
@@ -1456,7 +1458,7 @@ function sensorTraceAnomaly(documents, options = {}) {
 
   const seriesOut = [];
   let lateChanged = false, pauseMayPass = false;
-  const orderedSeriesForCross = [];
+  const orderedSeriesForCross = [], corrected = new Map(); // key of a series that a cycle was taken out of -> its samples as recorded
   const distance = distanceName === 'dtw' ? dtw : euclidean;
   // Keep the stride aligned to the original series, even when a gap falls
   // between two stride positions. Normalize and compare inside a segment.
@@ -1568,9 +1570,14 @@ function sensorTraceAnomaly(documents, options = {}) {
     if (periodicDefrost && ordered && gapAllowed) {
       const { defrost, points: rest } = withoutCycle(points);
       activePoints = rest;
+      const { level, highest, lowest } = defrost;
       if (defrost.detected) {
+        corrected.set(key, points);
         tell(notices, 'PERIODIC_CYCLE_REMOVED', 'a cycle that repeats was taken out before looking for changes. Whether it is a defrost or something that goes wrong again and again, ' +
-          'the numbers do not say. State limits to have the readings compared as they were recorded', { key, periodMinutes: defrost.periodMinutes, amplitude: defrost.templateAmplitude });
+          'the numbers do not say. highest and lowest are the readings inside the cycle as they were recorded. State limits to have all readings compared as they were recorded',
+        { key, periodMinutes: defrost.periodMinutes, amplitude: defrost.templateAmplitude, cycles: defrost.cyclesImproved, level, highest, lowest });
+      } else if (['INSUFFICIENT_POINTS_FOR_PERIODICITY', 'INSUFFICIENT_SPAN', 'EMPTY_FREQUENCY_BAND', 'SAMPLING_WINDOW_ALIAS'].includes(defrost.reason)) {
+        tell(notices, 'PERIODIC_CYCLE_NOT_JUDGED', 'too few samples, or samples at unlucky times, to tell whether a cycle repeats; nothing was taken out', { key, because: defrost.reason });
       }
       defrostMeta = {
         detected: defrost.detected,
@@ -1581,9 +1588,11 @@ function sensorTraceAnomaly(documents, options = {}) {
         baluevFap: defrost.baluevFap,
         windowAliasPower: defrost.windowAliasPower,
         cyclesImproved: defrost.cyclesImproved ?? 0,
+        cyclesSeen: defrost.cyclesSeen ?? 0,
         templateMode: defrost.templateMode ?? null,
         templateAmplitude: defrost.templateAmplitude ?? 0,
         harmonics: defrost.harmonics,
+        ...(defrost.detected ? { level, highest, lowest } : {}),
       };
     }
     if (method === 'focus-online') {
@@ -1674,7 +1683,7 @@ function sensorTraceAnomaly(documents, options = {}) {
           sensorElementIndex: p.sensorElementIndex, sensorReportIndex: p.sensorReportIndex,
         })),
         status, scored,
-        ...(focusResult.baseline ? { baseline: focusResult.baseline, arrival } : {}),
+        ...(focusResult.baseline ? { baseline: { ...focusResult.baseline, ...(corrected.has(key) ? { corrected: true } : {}) }, arrival } : {}),
         ...(defrostMeta ? { periodicDefrost: defrostMeta } : {}),
         ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
         ...(status === 'insufficient' ? { insufficient: true } : {}),
@@ -1725,7 +1734,7 @@ function sensorTraceAnomaly(documents, options = {}) {
         })),
         status, scored,
         complexity: 'O(N)',
-        ...(pdrsResult.baseline ? { baseline: pdrsResult.baseline } : {}),
+        ...(pdrsResult.baseline ? { baseline: { ...pdrsResult.baseline, ...(corrected.has(key) ? { corrected: true } : {}) } } : {}),
         ...(defrostMeta ? { periodicDefrost: defrostMeta } : {}),
         ...(intervalWeighted && ordered ? { intervalStats: intervalWeightedStatistics(points, { timeGapFactor }) } : {}),
         ...(status === 'insufficient' ? { insufficient: true } : {}),
@@ -1805,6 +1814,16 @@ function sensorTraceAnomaly(documents, options = {}) {
         m: null, calibrated: false, band: 'per-segment' };
     } else axesData.at(-1).target = output;
     seriesOut.push(output);
+  }
+
+  // What was found after a cycle was taken out has a score of corrected values. The
+  // readings behind it are given as they were recorded.
+  for (const a of anomalies) {
+    if (!corrected.has(a.key) || a.reason === 'TIME_GAP') continue;
+    const [from, to] = [a.interval.start, a.interval.end].map(x => instant(x, 'sensor time'));
+    const inside = corrected.get(a.key).filter(p => p.t >= from && p.t <= to).map(p => p.value);
+    a.corrected = true;
+    a.recorded = { lowest: inside.reduce((x, y) => Math.min(x, y)), highest: inside.reduce((x, y) => Math.max(x, y)) };
   }
 
   const tailKey = ids => (ids || []).map(id => eventKeyById.get(id) || '').sort().join('\u0000');
@@ -1940,15 +1959,17 @@ function sensorTraceAnomaly(documents, options = {}) {
 
   const anyScored = seriesOut.some(s => s.scored);
   // Nothing scored, nothing kept: true would read like a result.
-  const focusPrefixMonotonic = method !== 'focus-online' ? undefined : !anyScored ? null
-    : !periodicDefrost && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0 && !lateChanged && !pauseMayPass;
+  const prefixMonotonic = method === 'knn' ? undefined : !anyScored ? null
+    : method === 'focus-online' && !periodicDefrost && seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0 && !lateChanged && !pauseMayPass;
   if (!seriesOut.length && !limitCheck?.readings && !withheld.length) tell(alerts, 'NO_READINGS', 'the selected events hold no numeric sensor reading that can be used');
   for (const s of seriesOut) {
     if (s.status === 'unordered') tell(alerts, 'UNORDERED_SAMPLES', 'two samples of one series have the same time; the series was not scored', s.key);
     else if (s.status === 'insufficient') {
       tell(limitCheck && (applies(s.key) || !measured(s.key) || notAsked(s.key.type)) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
     } else if (method !== 'focus-online' && !limitCheck) {
-      tell(notices, 'COMPARED_WITH_ITSELF', 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
+      tell(notices, 'COMPARED_WITH_ITSELF', method === 'pdrs-linear'
+        ? 'a series is compared with its own median. A level that was wrong for half of the samples or more, or that changed slowly, is not seen, and then the good samples may stand out. State limits to check that'
+        : 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
     }
     if (s.points.length === 2 || s.points.length === 3) {
       tell(notices, 'TIME_GAPS_NOT_JUDGED', 'with fewer than four samples nobody can tell which pause between them is unusual', s.key);
@@ -2054,9 +2075,10 @@ function sensorTraceAnomaly(documents, options = {}) {
     caveat: SENSOR_CAVEAT,
     insufficient: !anyScored,
     parameters,
-    ...(method === 'focus-online' ? { prefixMonotonic: focusPrefixMonotonic,
-      prefixMonotonicReason: focusPrefixMonotonic === null ? 'no series was scored'
-        : focusPrefixMonotonic ? 'earlier alarms stay when more samples follow; samples must arrive in time order'
+    ...(method !== 'knn' ? { prefixMonotonic,
+      prefixMonotonicReason: prefixMonotonic === null ? 'no series was scored'
+        : prefixMonotonic ? 'earlier alarms stay when more samples follow; samples must arrive in time order'
+          : method === 'pdrs-linear' ? 'a series is measured from the median of all its samples; more samples may change what was found before'
           : periodicDefrost ? 'a repeating cycle is looked for in the whole series; more samples may show another one and change earlier alarms'
             : lateChanged ? 'samples that arrived late changed earlier alarms'
               : pauseMayPass ? 'a pause was found among fewer samples than the warm-up; more samples may show that it is usual'
