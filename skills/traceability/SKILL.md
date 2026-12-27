@@ -48,7 +48,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs" scaffold --project "<target-root>
 Recall queries:
 
 - Pick the supplier lot with q09 before q03 writes any hold. Separate historical exposure (q02) from membership at shipment (q08).
-- **Read the last result of q02 first, and in the Lite kit the second result of q01.** An `ALERT` row means that the list of customers may be incomplete. [What each reason means](../../docs/upgrade-0.2.md#recall-gaps)
+- **Read the last result of q02 first, and in the Lite kit the second result of q01.** An `ALERT` row means that the list of customers may be incomplete. q08 repeats the `ALERT` rows in its second result. [What each reason means](../../docs/upgrade-0.2.md#recall-gaps)
+- The kit never lowers `mes.material_lots.remaining_qty`: the plant has to do it when a lot is shipped. If it does not, serials of a lot that left as a whole stay `MAY_HAVE_LEFT_WITH_ITS_LOT` and q03 puts them on hold. Process loss that nobody booked shows as `LOT_USE_NOT_RECORDED`: ask before you call it a missing shipment.
 - q04 removes one part. When a position holds several, it lists them and changes nothing until `old_serial_no`, `old_lot_no` or `old_edge_id` names one. Ask the user which part was taken out.
 - Confirm that `parent_lot_id` means a physical split. Treat `IDEMPOTENCY_CONFLICT` and SQLite `measurement_conflicts` as discrepancies to reconcile, and preserve original IDs and timestamps.
 
