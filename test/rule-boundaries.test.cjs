@@ -19,6 +19,7 @@ const SSCC = 'https://id.gs1.org/00/095201234567891235';
 const ASSET = 'https://id.gs1.org/8004/9520123ASSET1';
 const PLACE = 'https://id.gs1.org/414/1234567890128';
 const PARTY = 'https://id.gs1.org/417/0614141000012';
+const RELATION = 'https://id.gs1.org/8018/952012300000000015';
 const ID = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab7000aa';
 const OTHER = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab7000bb';
 const WHEN = '2026-12-16T13:00:00+09:00';
@@ -55,10 +56,25 @@ test('an identifier outside its field role is named by the role it does have', (
     [{ bizLocation: { id: ASSET } }, ['IdentifierRole']],
     [{ readPoint: { id: 'urn:epc:class:lgtin:9520123.012345.L1' } }, ['IdentifierRole']],
     [{ readPoint: { id: 'urn:epc:tag:sgtin-96:3.9520123.012345.7' } }, ['IdentifierRole']],
-    [{ destinationList: [{ type: 'location', destination: 'urn:epc:id:giai:9520123.ASSET1' }] }, ['IdentifierRole']],
     [{ readPoint: { id: 'https://id.gs1.org/253/9520123000019DOC' } }, ['IdentifierSyntax']],
-    // A service relation number can stand for a person or a place.
-    [{ readPoint: { id: 'https://id.gs1.org/8018/952012300000000015' } }, []],
+    // Section 8.7.1 says the same of a source and a destination, and section
+    // 8.7.2 leaves only 414 and 417 for a GS1 Digital Link there.
+    ...['source', 'destination'].flatMap(k => [['location', 'PlaceInOtherScheme'], ['owning_party', 'PartyInOtherScheme'], ['possessing_party', 'PartyInOtherScheme']].flatMap(([type, code]) => [
+      [{ [k + 'List']: [{ type, [k]: 'urn:epc:id:giai:9520123.ASSET1' }] }, [code]],
+      [{ [k + 'List']: [{ type, [k]: 'urn:epc:id:gsrn:9520123.0000000001' }] }, [code]],
+      [{ [k + 'List']: [{ type, [k]: ASSET }] }, ['IdentifierRole']], [{ [k + 'List']: [{ type, [k]: RELATION }] }, ['IdentifierRole']],
+      [{ [k + 'List']: [{ type, [k]: 'https://example.com/sites/7' }] }, []]])),
+    [{ destinationList: [{ type: 'location', destination: 'urn:epc:id:pgln:0614141.00001' }] }, ['PlaceInOtherScheme']],
+    [{ destinationList: [{ type: 'location', destination: PARTY }] }, ['IdentifierRole']],
+    // A service relation number names an object, but no place (section 8.4.2).
+    [{ epcList: [RELATION] }, []], [{ epcList: ['urn:epc:id:gsrn:9520123.0000000001'] }, []],
+    [{ readPoint: { id: RELATION } }, ['IdentifierRole']], [{ bizLocation: { id: RELATION.replace('8018', '8017') } }, ['IdentifierRole']],
+    // What a tag holds is no identifier of anything, read or not.
+    [{ epcList: ['urn:epc:raw:96.x0123456789ABCDEF01234567'] }, ['IdentifierRole']], [{ readPoint: { id: 'urn:epc:raw:96.x0123456789ABCDEF01234567' } }, ['IdentifierRole']],
+    // The names of the CBV for a transaction and a transformation stay there.
+    ...['bt', 'xform'].map(kind => 'urn:epcglobal:cbv:' + kind + ':0614141000012:1').flatMap(id => [
+      [{ readPoint: { id } }, ['IdentifierRole']], [{ epcList: [id] }, ['IdentifierRole']], [{ sourceList: [{ type: 'owning_party', source: id }] }, ['IdentifierRole']]]),
+    [{ bizTransactionList: [{ type: 'po', bizTransaction: 'urn:epcglobal:cbv:bt:0614141000012:1' }] }, []],
     // A party with a location number is the legacy spelling, as an EPC URI and
     // as a web address on every domain. A place where an object belongs, or an
     // object or a coordinate where a party belongs, is an error.

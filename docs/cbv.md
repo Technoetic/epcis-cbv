@@ -64,8 +64,8 @@ node scripts/epcis.cjs cbv validate --file kits/full/examples/cbv/base.json --fi
 | `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름 | 오류 | 경고 |
 | 용기가 자기 내용물 목록에 다른 표기로 들어 있음 | 오류 | 오류 |
 | 소유자나 점유자를 장소 번호(SGLN)로 적음 | 경고 | 경고 |
-| 장소를 다른 종류의 EPC URN(GIAI, SSCC 등)으로 적음 | 경고 | 경고 |
-| 장소를 다른 종류의 GS1 Digital Link로 적음 | 오류 | 오류 |
+| 장소나 당사자를 다른 종류의 EPC URN(GIAI, SSCC 등)으로 적음 | 경고 | 경고 |
+| 장소나 당사자를 다른 종류의 GS1 Digital Link로 적음 | 오류 | 오류 |
 | 번호에 한글처럼 주소에 쓸 수 없는 글자가 있음 | 경고 | 경고 |
 
 발신 모드는 CBV 5.1절과 7.1.2절의 표현 차이를 고려해 매 사건에 `bizStep`을 요구합니다. `eventID`는 EPCIS에서 선택값입니다. 없으면 나중에 그 사건을 정정할 수 없으므로 발신 모드가 경고합니다. 보고서에서는 내용으로 만든 ID(`urn:epcis-cbv:…`)로 구분하고, 문서에는 써넣지 않습니다. [일반 프로파일 제한](epcis.md#scope)도 적용됩니다.
@@ -211,9 +211,9 @@ node scripts/epcis.cjs contracts tableReport
 
 | 층위 | 뜻 | 케이스 |
 |---|---|---:|
-| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 32개 |
+| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 33개 |
 | `synthetic-fixture` | 이 프로젝트의 프로파일·정책 선택을 합성 케이스로 고정합니다. | 적합성 스위트 23개, 센서 벤치마크 18개 |
-| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 560개 |
+| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 563개 |
 | `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 5개, 표준 스냅샷 대조 2건 |
 
 적합성 스위트 출력의 케이스마다 `evidenceTier`가 붙고, 층위별 합계가 `evidenceTiers`에 나옵니다. 심은 오류와 센서 벤치마크 수치는 레지스트리 기록이며, 시험이 실제 스크립트로 다시 세어 대조하므로 낡은 기록은 빌드에서 실패합니다. **층위는 근거의 출처이지 강도 등급이 아닙니다.** 합성 fixture가 지역 정책을 정확히 고정할 수도 있고, 표준 조항을 잘못 읽었을 수도 있습니다. 외부 참조 항목은 고정한 스냅샷을 가리킬 뿐 이 명령이 다시 받아 대조하지 않으므로, 원본이 그 뒤로 움직인 것은 드러나지 않습니다.
@@ -250,10 +250,13 @@ node scripts/epcis.cjs cbv normalize --file kits/full/examples/cbv/route.json --
 
 [CBV 2.0 44~45쪽](https://ref.gs1.org/standards/cbv/2.0.0/#page=44)은 포장 상태를 추정할 때 `AggregationEvent`도 설명합니다. [EPCIS 2.0.1 63쪽](https://ref.gs1.org/standards/epcis/2.0.1/#page=63)의 지속 상태 적용 표는 이 사건의 적용 대상을 지정하지 않습니다. 공식 JSON 스키마 검사를 통과하는 경우에도 이 제품은 `AggregationStateTarget`으로 보류합니다. 부모에 대한 관측만 있는 경우 `ObjectEvent OBSERVE`를 사용합니다. 실제 해체 시에는 `AggregationEvent DELETE`와 `unpacking`에서 일반 `disposition`에 확인 상태를 기록할 수 있습니다. 실물 확인 근거는 사용자가 보관해야 합니다.
 
-물건·장소·당사자 자리에 다른 종류의 번호가 있으면 `IdentifierRole` 오류입니다. 다음 두 가지는 표준이 권하지 않을 뿐 허용하므로 경고입니다.
+물건·장소·당사자 자리에 다른 종류의 번호가 있으면 `IdentifierRole` 오류입니다. 다음 세 가지는 표준이 권하지 않을 뿐 허용하므로 경고입니다.
 
 - 소유자(`owning_party`)나 점유자(`possessing_party`)를 장소 번호로 적으면 `LegacyPartySGLN`입니다. `urn:epc:id:sgln:…`, `https://id.gs1.org/414/…`, 회사 도메인의 `/414/…` 주소를 모두 같게 봅니다. CBV 2.0 8.7.1절은 당사자 번호(PGLN)로 옮겨 가는 동안에만 이렇게 적도록 합니다. 장소만 보고 소유자를 짐작하지 않습니다.
-- `readPoint`나 `bizLocation`을 GIAI, SSCC 같은 다른 종류의 EPC URN으로 적으면 `PlaceInOtherScheme`입니다(8.4.1절). 같은 번호를 GS1 Digital Link로 적으면 8.4.2절이 금지하므로 `IdentifierRole` 오류입니다. 장소를 `urn:epc:tag:`나 `urn:epc:class:`로 적어도 오류입니다.
+- 장소를 GIAI, SSCC 같은 다른 종류의 EPC URN으로 적으면 `PlaceInOtherScheme`입니다. `readPoint`와 `bizLocation`(8.4.1절), `type`이 `location`인 출발지와 도착지(8.7.1절)를 같게 봅니다.
+- 소유자나 점유자를 GIAI, GSRN 같은 다른 종류의 EPC URN으로 적으면 `PartyInOtherScheme`입니다(8.7.1절).
+
+같은 번호를 GS1 Digital Link로 적으면 `IdentifierRole` 오류입니다. 8.4.2절은 장소 번호(`/414/`)만, 8.7.2절은 장소 번호와 당사자 번호(`/417/`)만 허용하기 때문입니다. 장소나 당사자를 `urn:epc:tag:`, `urn:epc:raw:`, `urn:epc:class:`, `urn:epcglobal:cbv:bt:`, `urn:epcglobal:cbv:xform:`으로 적어도 오류입니다.
 
 [지원하는 16개 종류](epcis.md#dl)의 EPC URN과 GS1 Digital Link는 길이, 글자, 검증 숫자를 확인하고, 거래 번호 속 GLN의 검증 숫자도 봅니다. 틀리면 `IdentifierSyntax` 오류입니다. Digital Link 경로의 중복 AI와 빈 값도 거부합니다. 전체 TDS 문법, 업체 코드 배정, 발급 권한이나 모든 사설 도메인은 검사하지 않습니다.
 
@@ -349,14 +352,14 @@ node scripts/verify-planted.cjs --kind rename --file cbv/review.cjs
 
 | 심는 오류 | 예 | 심은 수 | v0.10.0 시험이 놓친 수 | 현재 놓친 수 |
 |---|---|---:|---:|---:|
-| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 53 | 3 | 0 |
-| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 101 | 17 | 0 |
-| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 19 | 5 | 0 |
-| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 158 | 9 | 0 |
-| `logic` 그리고와 또는 뒤집기 | `&&` → `\|\|` | 162 | 18 | 0 |
+| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 54 | 3 | 0 |
+| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 102 | 17 | 0 |
+| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 20 | 5 | 0 |
+| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 159 | 9 | 0 |
+| `logic` 그리고와 또는 뒤집기 | `&&` → `\|\|` | 161 | 18 | 0 |
 | `bound` 경계값 포함 여부 변경 | `<` → `<=` | 28 | 9 | 0 |
 | `negate` 조건의 부정 제거 | `if (!x)` → `if (x)` | 39 | 2 | 0 |
-| 합계 | | 560 | 63 | 0 |
+| 합계 | | 563 | 63 | 0 |
 
 적합성 스위트는 스캐폴드한 프로젝트에서도 실행되므로 규칙 코드의 이름, 보고 여부, 심각도가 바뀌면 스위트만으로 알아채야 합니다. 이 조건은 `npm test`에서 매번 확인합니다. 나머지는 [경계 시험](../test/rule-boundaries.test.cjs)과 기존 시험이 맡습니다.
 
