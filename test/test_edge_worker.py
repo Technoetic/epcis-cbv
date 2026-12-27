@@ -585,6 +585,7 @@ class CommandTests(unittest.TestCase):
             path = os.path.join(tmp, "q.db")
             worker.init_sqlite_buffer(path).close()
             relative = os.path.join(tmp, "x", "..", "q.db")
+            os.mkdir(os.path.join(tmp, "x"))  # only Windows opens a path through a folder that is missing
             for args in (("status",), ("rejected",), ("requeue", "--all")):
                 code, out, _ = self.command(relative, *args)
                 self.assertEqual((code, json.loads(out)["store"]), (0, path))

@@ -70,7 +70,7 @@ def verify_connection_strings():
     strings = [f"postgresql://edge{password}@{place}{tail}" for password in passwords for place in places for tail in tails]
     strings += ["postgresql://", "postgres:///mes", "postgresql://:1#x@db.example.com/mes", "postgresql://a?b=c@d&host=x",
                 "host = 'db.example.com'  sslmode=verify-full", "host='a\\'b' password='x y'", "host=", "mes", "host='a"]
-    both = 0
+    both, differences = 0, []
     for text in strings:
         try:
             theirs = conninfo_to_dict(text)
@@ -79,13 +79,16 @@ def verify_connection_strings():
         try:
             ours = edge._dsn_parameters(text)
         except edge.InsecureConnection:
-            # Only addresses that no server can answer to may be refused here.
-            check(":x" in text or "@" in theirs.get("host", "")[1:] or not str(theirs.get("port", "0")).replace(",", "").isdigit(),
-                  "libpq reads what the worker refuses: " + text)
+            # Only addresses that cannot be meant as libpq reads them may be refused here: a port that is
+            # not a number, or a second "@", because libpq ends the password at the first one.
+            if text.partition("://")[2].partition("/")[0].count("@") < 2 \
+                    and str(theirs.get("port", "0")).replace(",", "").isdigit():
+                differences.append(f"{text} is refused, although libpq reads it")
             continue
         both += 1
-        for key in ("host", "hostaddr", "sslmode", "service"):
-            check(ours.get(key) == theirs.get(key), f"{key} of {text}: {ours.get(key)!r} and {theirs.get(key)!r}")
+        differences += [f"{key} of {text}: {ours.get(key)!r} and {theirs.get(key)!r}"
+                        for key in ("host", "hostaddr", "sslmode", "service") if ours.get(key) != theirs.get(key)]
+    check(not differences, f"{len(differences)} connection strings are not read like libpq: " + "; ".join(differences[:20]))
     check(both > 500, "too few connection strings compared")
 
 
