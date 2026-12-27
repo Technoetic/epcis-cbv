@@ -1,137 +1,46 @@
 'use strict';
 
-// Opt-in W3C PROV-JSON serialization for EPCIS validation receipts, judgment profiles,
-// and reconciliation reports (v0.17.0, arXiv:2407.14290).
-// Pure stdlib, zero external dependencies; default JSON outputs are unchanged.
+// The result of a command as a provenance record in PROV-JSON, the JSON form of
+// W3C PROV (https://www.w3.org/submissions/prov-json/). That form was submitted
+// to W3C in 2013 and is no Recommendation. Its schema allows no other key at the
+// top level, so the result itself is the prov:value of the entity it made.
+//
+// A store of PROV records joins what has one name. What is the same in two
+// records has one name here, a document by its digest, and nothing else has.
 
-const crypto = require('node:crypto');
 const { check, instant } = require('./profile.cjs');
-const { canonicalJson } = require('./dte.cjs');
+const { digestOf } = require('./assurance.cjs');
 
-const PROV_NS = 'http://www.w3.org/ns/prov#';
-const XSD_NS = 'http://www.w3.org/2001/XMLSchema#';
-const EPCIS_NS = 'https://ref.gs1.org/epcis/';
-const TOOL_NS = 'https://github.com/Technoetic/EPCIS-CBV/ns/prov#';
+const PREFIX = {
+  prov: 'http://www.w3.org/ns/prov#',
+  xsd: 'http://www.w3.org/2001/XMLSchema#',
+  tool: 'https://github.com/Technoetic/EPCIS-CBV/ns/prov#',
+};
+const COMPARISONS = ['epcis/partner-reconcile/1.0', 'epcis/snapshot-revisit/1.0'];
 
-function digestOf(obj) {
-  return 'sha256:' + crypto.createHash('sha256').update(canonicalJson(obj)).digest('hex');
-}
+// The start of a digest, as the part of a name.
+const part = digest => (/^(?:hmac-)?sha256:([0-9a-f]{64})$/.exec(digest)?.[1] ?? digestOf(digest).slice(7)).slice(0, 16);
 
-function safeId(prefix, raw) {
-  const clean = String(raw || '').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
-  return `${prefix}:${clean || 'item'}`;
-}
+// PROV-JSON has no null.
+const stated = attributes => Object.fromEntries(Object.entries(attributes).filter(([, x]) => x !== undefined && x !== null));
 
-// PROV-JSON takes a plain string for a text. A name has to say that it is one,
-// or nobody finds the agent of type prov:SoftwareAgent.
-const named = name => ({ $: name, type: 'xsd:QName' });
-
-function cleanAttrs(obj) {
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined && v !== null) out[k] = v;
-  }
-  return out;
-}
-
-// Readers of PROV skip the artifact below, so the record itself has to say
-// why somebody has to look at the result.
+// A store that keeps only what PROV knows does not read the result, so the
+// record itself has to say why somebody has to look at it.
 const reasonsOf = alerts => {
   const reasons = [...new Set((Array.isArray(alerts) ? alerts : []).map(x => x?.reason).filter(Boolean))];
   return reasons.length ? { 'tool:alerts': reasons } : {};
 };
 
-function addDocumentInputs(rawList, { entity, used, wasDerivedFrom, actId, outEntityId }) {
-  if (!Array.isArray(rawList)) return;
-  rawList.forEach((doc, idx) => {
-    const docId = `tool:input_doc_${idx}`;
-    const attrs = { 'prov:type': named('epcis:EPCISDocument') };
-    if (typeof doc === 'string') {
-      attrs['tool:digest'] = doc;
-    } else if (doc && typeof doc === 'object') {
-      if (typeof doc.digest === 'string') attrs['tool:digest'] = doc.digest;
-      if (typeof doc.events === 'number') attrs['tool:events'] = doc.events;
-    }
-    entity[docId] = attrs;
-    used[`tool:used_doc_${idx}`] = { 'prov:activity': actId, 'prov:entity': docId };
-    wasDerivedFrom[`tool:deriv_doc_${idx}`] = { 'prov:generatedEntity': outEntityId, 'prov:usedEntity': docId };
-  });
-}
-
-/**
- * Serialize an EPCIS contract artifact (validationReceipt, judgmentProfile,
- * partnerReconcile, snapshotRevisit) as a W3C PROV-JSON document.
- *
- * Follows W3C PROV-JSON Submission structure:
- *   prefix, entity, activity, agent, wasGeneratedBy, used, wasDerivedFrom, wasAssociatedWith.
- * schema and artifact are not part of it. They hold the result as the command prints it.
- */
-function toProvJson(artifact, options = {}) {
-  check(artifact !== null && typeof artifact === 'object' && !Array.isArray(artifact),
-    'artifact', 'expected a JSON object artifact to export as PROV-JSON', 'InvalidInput');
-
-  const generatedAt = options.generatedAt || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  instant(generatedAt, 'generatedAt');
-  const kind = options.kind || artifact.schema || (artifact.receipt ? 'validationReceipt' : 'epcis-artifact');
-  const artifactDigest = digestOf(artifact);
-  const shortHash = artifactDigest.slice(7, 19);
-
-  const entity = {};
-  const activity = {};
-  const agent = {};
-  const wasGeneratedBy = {};
-  const used = {};
-  const wasDerivedFrom = {};
-  const wasAssociatedWith = {};
-
-  const toolAgentId = 'tool:epcis-cbv';
-  agent[toolAgentId] = {
-    'prov:type': named('prov:SoftwareAgent'),
-    'prov:label': 'EPCIS & CBV offline CLI',
-    'tool:offlineOnly': true,
-  };
-
-  const actId = `tool:activity_${shortHash}`;
-  activity[actId] = {
-    'prov:startTime': generatedAt,
-    'prov:endTime': generatedAt,
-    'prov:type': String(kind),
-  };
-
-  wasAssociatedWith[`tool:assoc_${shortHash}`] = {
-    'prov:activity': actId,
-    'prov:agent': toolAgentId,
-    'prov:role': 'evaluator',
-  };
-
-  const outEntityId = `tool:artifact_${shortHash}`;
-  const outAttrs = {
-    'prov:type': String(kind),
-    'tool:digest': artifactDigest,
-  };
-
-  const addSigner = proof => {
-    if (!proof?.verificationMethod) return;
-    const signerId = safeId('tool', 'signer_' + proof.verificationMethod);
-    agent[signerId] = cleanAttrs({
-      'prov:type': named('prov:Agent'),
-      'tool:verificationMethod': proof.verificationMethod,
-      'tool:cryptosuite': proof.cryptosuite,
-    });
-    wasAssociatedWith[`tool:sign_${shortHash}`] = {
-      'prov:activity': actId,
-      'prov:agent': signerId,
-      'prov:role': 'signer',
-    };
-  };
-
-  // Extract typed provenance links depending on artifact shape
-  const receipt = artifact.receipt || (artifact.schema?.startsWith('epcis/validation-receipt') ? artifact : null);
+// What the record says about the result, the digests of the documents behind it
+// as the result itself has them, and its signature.
+function summary(artifact) {
+  const schema = String(artifact.schema ?? '');
+  const receipt = artifact.receipt || (schema.startsWith('epcis/validation-receipt') ? artifact : null);
   if (receipt) {
     const verdict = artifact.receipt ? artifact : receipt.verdict || {};
     // "valid" about no event at all is not a result. The command says so on stderr.
     const alerts = [...(verdict.events === 0 ? [{ reason: 'NO_EVENTS' }] : []), ...(receipt.masked?.alerts || [])];
-    Object.assign(outAttrs, {
+    return { digests: receipt.documents, proof: receipt.proof, says: {
       'tool:profile': receipt.profile ?? artifact.profile,
       'tool:valid': Boolean(verdict.valid ?? receipt.verdict?.valid),
       'tool:events': verdict.events,
@@ -140,82 +49,81 @@ function toProvJson(artifact, options = {}) {
       ...(alerts.length ? { 'tool:reviewRequired': true } : {}),
       ...reasonsOf(alerts),
       'tool:rulesetDigest': receipt.ruleset?.digest,
-    });
-    addSigner(receipt.proof);
-    // validationReceipt stores receipt.documents as an array of SHA-256 digest strings
-    // (or document summary objects if supplied by a custom caller).
-    addDocumentInputs(receipt.documents, { entity, used, wasDerivedFrom, actId, outEntityId });
-  } else if (artifact.schema?.startsWith('epcis/judgment/') || artifact.schema?.startsWith('epcis/judgment-profile') || artifact.judgment) {
-    const j = artifact.judgment || artifact;
-    Object.assign(outAttrs, {
-      'tool:root': j.root,
-      'tool:profileName': j.profile?.name,
-      'tool:profile': j.verdict?.profile,
-      'tool:valid': j.verdict?.valid,
-      'tool:errors': j.verdict?.errors,
-      'tool:warnings': j.verdict?.warnings,
-      'tool:reviewRequired': Boolean(artifact.reviewRequired ?? j.reviewRequired),
-      ...reasonsOf(j.alerts),
-    });
-    addSigner(j.proof);
-    // judge() stores j.inputs as an array of document SHA-256 digest strings (or j.inputs.documents)
-    const inputs = Array.isArray(j.inputs) ? j.inputs : (Array.isArray(j.inputs?.documents) ? j.inputs.documents : []);
-    addDocumentInputs(inputs, { entity, used, wasDerivedFrom, actId, outEntityId });
-  } else if (artifact.schema === 'epcis/partner-reconcile/1.0' || artifact.schema === 'epcis/snapshot-revisit/1.0') {
-    const counts = artifact.counts || {};
-    Object.assign(outAttrs, {
+    } };
+  }
+  if (schema.startsWith('epcis/judgment/')) {
+    return { digests: artifact.inputs, proof: artifact.proof, says: {
+      'tool:root': artifact.root,
+      'tool:profileName': artifact.profile?.name,
+      'tool:profile': artifact.verdict?.profile,
+      'tool:valid': artifact.verdict?.valid,
+      'tool:errors': artifact.verdict?.errors,
+      'tool:warnings': artifact.verdict?.warnings,
+      'tool:reviewRequired': Boolean(artifact.reviewRequired),
+      ...reasonsOf(artifact.alerts),
+    } };
+  }
+  if (COMPARISONS.includes(schema)) {
+    return { says: {
       'tool:mode': artifact.mode,
       'tool:catalogRelationship': artifact.catalogRelationship,
-      ...Object.fromEntries(Object.entries(counts).map(([k, v]) => ['tool:' + k, v])),
+      ...Object.fromEntries(Object.entries(artifact.counts || {}).map(([k, v]) => ['tool:' + k, v])),
       'tool:needsConfirmation': Boolean(artifact.needsConfirmation),
       'tool:reviewRequired': Boolean(artifact.reviewRequired),
       ...reasonsOf(artifact.alerts),
-    });
-    const leftId = artifact.mode === 'revisit' ? 'tool:snapshot_before' : 'tool:partner_left';
-    const rightId = artifact.mode === 'revisit' ? 'tool:snapshot_after' : 'tool:partner_right';
-    entity[leftId] = cleanAttrs({
-      'prov:type': named('tool:EPCISDocumentSet'),
-      'tool:effectiveCount': counts.beforeEffective ?? counts.leftEffective,
-    });
-    entity[rightId] = cleanAttrs({
-      'prov:type': named('tool:EPCISDocumentSet'),
-      'tool:effectiveCount': counts.afterEffective ?? counts.rightEffective,
-    });
-    used['tool:used_left'] = { 'prov:activity': actId, 'prov:entity': leftId };
-    used['tool:used_right'] = { 'prov:activity': actId, 'prov:entity': rightId };
-    wasDerivedFrom['tool:deriv_left'] = { 'prov:generatedEntity': outEntityId, 'prov:usedEntity': leftId };
-    wasDerivedFrom['tool:deriv_right'] = { 'prov:generatedEntity': outEntityId, 'prov:usedEntity': rightId };
+    } };
   }
-
-  entity[outEntityId] = cleanAttrs(outAttrs);
-  wasGeneratedBy[`tool:gen_${shortHash}`] = {
-    'prov:entity': outEntityId,
-    'prov:activity': actId,
-    'prov:time': generatedAt,
-  };
-
-  return {
-    schema: 'epcis/prov-json/1.0',
-    prefix: {
-      prov: PROV_NS,
-      xsd: XSD_NS,
-      epcis: EPCIS_NS,
-      tool: TOOL_NS,
-    },
-    entity,
-    activity,
-    agent,
-    wasGeneratedBy,
-    used,
-    wasDerivedFrom,
-    wasAssociatedWith,
-    artifact,
-  };
+  return { says: {} };
 }
 
-module.exports = {
-  PROV_NS,
-  EPCIS_NS,
-  TOOL_NS,
-  toProvJson,
-};
+/**
+ * The record of a validationReceipt, judgmentProfile, partnerReconcile or
+ * snapshotRevisit. options.kind names the command and options.generatedAt the
+ * time. A comparison does not say what it compared, so options.documents holds
+ * its documents by their part in it: { left, right } or { before, after }.
+ */
+function toProvJson(artifact, options = {}) {
+  check(artifact !== null && typeof artifact === 'object' && !Array.isArray(artifact),
+    'artifact', 'expected a JSON object artifact to export as PROV-JSON', 'InvalidInput');
+  const generatedAt = options.generatedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  instant(generatedAt, 'generatedAt');
+  const kind = String(options.kind || artifact.schema || (artifact.receipt ? 'validationReceipt' : 'epcis-artifact'));
+  const { digests = [], proof, says } = summary(artifact);
+
+  // An entity is made once. The same result of another run is another entity
+  // with the same digest.
+  const digest = digestOf(artifact), run = part(digestOf([digest, generatedAt]));
+  const activity = 'tool:activity_' + run, result = 'tool:artifact_' + run;
+  const record = {
+    prefix: { ...PREFIX },
+    entity: {},
+    activity: { [activity]: { 'prov:startTime': generatedAt, 'prov:endTime': generatedAt, 'prov:type': kind } },
+    // A plain string is a text. A name has to say that it is one.
+    agent: { 'tool:epcis-cbv': { 'prov:type': { $: 'prov:SoftwareAgent', type: 'xsd:QName' }, 'prov:label': 'EPCIS & CBV offline CLI' } },
+    wasGeneratedBy: { '_:generated': { 'prov:entity': result, 'prov:activity': activity, 'prov:time': generatedAt } },
+    used: {},
+    wasDerivedFrom: {},
+    wasAssociatedWith: { '_:evaluated': { 'prov:activity': activity, 'prov:agent': 'tool:epcis-cbv', 'prov:role': 'evaluator' } },
+  };
+
+  const use = (list, role) => list.forEach((of, index) => {
+    check(typeof of === 'string', 'documents', 'expected the digest of each document', 'InvalidInput');
+    const name = 'tool:document_' + part(of);
+    record.entity[name] = { 'prov:label': 'EPCIS document', 'tool:digest': of };
+    record.used['_:used_' + (role ? role + '_' : '') + index] = { 'prov:activity': activity, 'prov:entity': name, ...(role ? { 'prov:role': role } : {}), 'tool:index': index };
+    record.wasDerivedFrom['_:from_' + part(of)] = { 'prov:generatedEntity': result, 'prov:usedEntity': name, 'prov:activity': activity };
+  });
+  use(digests);
+  for (const [role, documents] of Object.entries(options.documents || {})) use(documents.map(digestOf), role);
+
+  if (proof?.verificationMethod) {
+    const signer = 'tool:signer_' + part(digestOf(proof.verificationMethod));
+    record.agent[signer] = { 'tool:verificationMethod': proof.verificationMethod };
+    record.wasAssociatedWith['_:signed'] = stated({ 'prov:activity': activity, 'prov:agent': signer, 'prov:role': 'signer', 'tool:cryptosuite': proof.cryptosuite });
+  }
+
+  record.entity[result] = stated({ 'prov:type': kind, 'tool:schema': artifact.schema, 'tool:digest': digest, ...says, 'prov:value': JSON.stringify(artifact) });
+  return record;
+}
+
+module.exports = { toProvJson };

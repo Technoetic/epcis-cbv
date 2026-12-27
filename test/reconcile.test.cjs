@@ -9,9 +9,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomBytes } = require('node:crypto');
 
 const { partnerReconcile, snapshotRevisit } = require('../kits/full/epcis/reconcile.cjs');
 const { toProvJson } = require('../kits/full/epcis/prov.cjs');
+const { digestOf, validationReceipt } = require('../kits/full/epcis/assurance.cjs');
+const { createEd25519KeyPair } = require('../kits/full/epcis/signing.cjs');
 const { runExtra } = require('../kits/full/epcis/extras.cjs');
 const { ProfileError } = require('../kits/full/epcis/profile.cjs');
 
@@ -407,15 +410,18 @@ test('a tolerance has to be a number that can be one', () => {
   assert.throws(() => partnerReconcile([R7], [broken]), e => e instanceof ProfileError && e.path.startsWith('right: '));
 });
 
-// The parts of W3C PROV-JSON that this export uses, and what each relation points at.
+// The parts of PROV-JSON that this export uses, and what each relation points at.
+// The schema of https://www.w3.org/submissions/prov-json/ allows no other key at
+// the top, and readers stop at one. A relation without a name of its own has a
+// blank node identifier.
 const RELATIONS = { wasGeneratedBy: { entity: 'entity', activity: 'activity' }, used: { activity: 'activity', entity: 'entity' },
-  wasDerivedFrom: { generatedEntity: 'entity', usedEntity: 'entity' }, wasAssociatedWith: { activity: 'activity', agent: 'agent' } };
+  wasDerivedFrom: { generatedEntity: 'entity', usedEntity: 'entity', activity: 'activity' }, wasAssociatedWith: { activity: 'activity', agent: 'agent' } };
 function wellFormed(prov) {
   const qualified = name => { const [, prefix] = /^([A-Za-z][\w-]*):[\w.-]+$/.exec(name) || []; assert.ok(prefix && Object.hasOwn(prov.prefix, prefix), 'not a declared name: ' + name); };
-  assert.deepEqual(sorted(Object.keys(prov)), sorted(['schema', 'artifact', 'prefix', 'entity', 'activity', 'agent', ...Object.keys(RELATIONS)]));
+  assert.deepEqual(sorted(Object.keys(prov)), sorted(['prefix', 'entity', 'activity', 'agent', ...Object.keys(RELATIONS)]));
   for (const kind of ['entity', 'activity', 'agent', ...Object.keys(RELATIONS)]) {
     for (const [id, attributes] of Object.entries(prov[kind])) {
-      qualified(id);
+      if (RELATIONS[kind]) assert.match(id, /^_:[A-Za-z]\w*$/); else qualified(id);
       for (const [name, values] of Object.entries(attributes)) {
         qualified(name);
         for (const value of [].concat(values)) {
@@ -441,8 +447,10 @@ test('prov-json keeps the verdict, the counts and the alerts, and changes neithe
   const both = async (...args) => {
     const plain = await run(...args), prov = await run(...args, '--format', 'prov-json');
     assert.deepEqual([prov.code, prov.err], [plain.code, plain.err], args.join(' '));
-    const record = JSON.parse(prov.out), said = wellFormed(record);
-    assert.deepEqual(Object.keys(record.artifact), Object.keys(JSON.parse(plain.out)));
+    const record = JSON.parse(prov.out), said = wellFormed(record), result = JSON.parse(plain.out);
+    // Nothing of the plain answer is lost.
+    assert.deepEqual(JSON.parse(said['prov:value']), result);
+    assert.equal(said['tool:digest'], digestOf(result));
     return { ...prov, said };
   };
   const good = await both(...receipt, full);
@@ -468,6 +476,50 @@ test('prov-json keeps the verdict, the counts and the alerts, and changes neithe
   // Nobody knows a count that the artifact does not have.
   assert.equal('tool:nUnexplained' in wellFormed(toProvJson({ schema: 'epcis/partner-reconcile/1.0', mode: 'partner' })), false);
   assert.throws(() => toProvJson(partnerReconcile([R7], [R7]), { generatedAt: 'yesterday' }), ProfileError);
+});
+
+// A store of such records joins what has one name.
+test('prov-json gives one name to what is the same in two records, and to nothing else', () => {
+  const generatedAt = '2026-12-28T00:00:00Z', other = changed(R7, list => { list.pop(); });
+  const record = (artifact, more) => { const prov = toProvJson(artifact, { generatedAt, ...more }); wellFormed(prov); return prov; };
+  const compare = (left, right, more) => record(partnerReconcile(left, right), { documents: { left, right }, ...more });
+  const documents = prov => Object.keys(prov.entity).filter(x => x.startsWith('tool:document_'));
+  const used = prov => Object.values(prov.used).map(x => [x['prov:role'], x['tool:index'], prov.entity[x['prov:entity']]['tool:digest']]);
+  const D = [R7, other, CORRECTION].map(digestOf);
+
+  // Which document was on which side, in the order of the call.
+  const compared = compare([R7], [other, CORRECTION]);
+  assert.deepEqual(used(compared), [['left', 0, D[0]], ['right', 0, D[1]], ['right', 1, D[2]]]);
+  assert.equal(Object.keys(compared.wasDerivedFrom).length, 3);
+  // One document on both sides is one thing that was used twice.
+  const same = compare([R7], [R7]);
+  assert.deepEqual([documents(same).length, used(same)], [1, [['left', 0, D[0]], ['right', 0, D[0]]]]);
+
+  // A receipt about the same document names it in the same way.
+  const receipt = record(validationReceipt([R7]));
+  assert.deepEqual(documents(receipt), documents(same));
+  assert.deepEqual(used(receipt), [[undefined, 0, D[0]]]);
+  // Another document, another result and another run have other names.
+  const names = prov => ['entity', 'activity'].flatMap(x => Object.keys(prov[x]));
+  const apart = (a, b) => assert.deepEqual(names(a).filter(x => names(b).includes(x)), []);
+  apart(receipt, record(validationReceipt([other])));
+  const later = compare([R7], [R7], { generatedAt: '2026-12-28T00:00:01Z' });
+  assert.deepEqual(names(later).filter(x => names(same).includes(x)), documents(same));
+  assert.equal(wellFormed(later)['tool:digest'], wellFormed(same)['tool:digest']);
+
+  // Two keys of one long name are two signers.
+  const { privateKey } = createEd25519KeyPair(), long = 'https://issuer.example.org/' + 'keys/'.repeat(20);
+  const signed = [long + 'a', long + 'b'].map(verificationMethod => record(validationReceipt([R7], 'compliant', { signKey: privateKey, verificationMethod })));
+  const signers = signed.map(prov => prov.wasAssociatedWith['_:signed']['prov:agent']);
+  assert.notEqual(...signers);
+  assert.deepEqual(signed.map((prov, i) => prov.agent[signers[i]]['tool:verificationMethod']), [long + 'a', long + 'b']);
+  assert.ok(signed.every(prov => prov.wasAssociatedWith['_:signed']['prov:role'] === 'signer'));
+
+  // The digest of a document would undo the masking of a receipt.
+  const masked = record(validationReceipt([R7], 'compliant', { mask: true, maskOptions: { secret: randomBytes(32) } }));
+  assert.equal(documents(masked).length, 1);
+  assert.equal(JSON.stringify(masked).includes(D[0].slice(7, 23)), false);
+  assert.throws(() => record({ schema: 'epcis/judgment/2.0', inputs: [{}] }), ProfileError);
 });
 
 test('the largest documents take seconds', () => {

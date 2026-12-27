@@ -507,14 +507,16 @@ test('P3: snapshotRevisit explains errorDeclaration retractions and catches unex
   assert.ok(vanished.unexplainedConflicts.some(c => c.code === 'UNEXPLAINED_VANISHED'));
 });
 
-test('P3: W3C PROV-JSON export works via API and CLI on validationReceipt, judgmentProfile, and reconcile', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-prov-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+test('P3: PROV-JSON export works via API and CLI on validationReceipt, judgmentProfile, and reconcile', () => {
+  // The result is the value of the entity that the command made. PROV-JSON has
+  // no other place for it.
+  const resultIn = prov => JSON.parse(Object.entries(prov.entity).find(([id]) => id.startsWith('tool:artifact_'))[1]['prov:value']);
+  const documentIn = prov => Object.entries(prov.entity).find(([id]) => id.startsWith('tool:document_'))[1];
 
   const vr = runCli('contracts', 'validationReceipt', '--file', R7, '--format', 'prov-json');
   assert.equal(vr.status, 0, vr.stderr);
   const vrProv = JSON.parse(vr.stdout);
-  assert.equal(vrProv.schema, 'epcis/prov-json/1.0');
+  assert.equal(Object.hasOwn(vrProv, 'schema') || Object.hasOwn(vrProv, 'artifact'), false);
   assert.equal(vrProv.prefix.prov, 'http://www.w3.org/ns/prov#');
   assert.ok(Object.keys(vrProv.entity).length >= 2);
   assert.ok(Object.keys(vrProv.activity).length === 1);
@@ -525,30 +527,27 @@ test('P3: W3C PROV-JSON export works via API and CLI on validationReceipt, judgm
     '--root', 'https://id.gs1.org/01/09520123456795/10/R7', '--format', 'prov-json');
   assert.equal(jp.status, 0, jp.stderr);
   const jpProv = JSON.parse(jp.stdout);
-  assert.equal(jpProv.schema, 'epcis/prov-json/1.0');
-  assert.equal(jpProv.artifact.schema, 'epcis/judgment/2.0');
+  assert.equal(resultIn(jpProv).schema, 'epcis/judgment/2.0');
 
   const pr = runCli('contracts', 'partnerReconcile', '--left', R7, '--right', R7, '--format', 'prov-json');
   assert.equal(pr.status, 0, pr.stderr);
   const prProv = JSON.parse(pr.stdout);
-  assert.equal(prProv.schema, 'epcis/prov-json/1.0');
-  assert.equal(prProv.artifact.catalogRelationship, 'equal');
+  assert.equal(resultIn(prProv).catalogRelationship, 'equal');
 
   const sr = runCli('contracts', 'snapshotRevisit', '--before', R7, '--after', R7, '--after', R7_CORR, '--format', 'prov-json');
   assert.equal(sr.status, 0, sr.stderr);
   const srProv = JSON.parse(sr.stdout);
-  assert.equal(srProv.artifact.counts.nUnexplained, 0);
+  assert.equal(resultIn(srProv).counts.nUnexplained, 0);
 
   // Direct API export test
   const direct = toProvJson(partnerReconcile([r7Doc], [r7Doc]), { generatedAt: '2026-12-27T00:00:00Z' });
-  assert.equal(direct.prefix.epcis, 'https://ref.gs1.org/epcis/');
+  assert.equal(resultIn(direct).catalogRelationship, 'equal');
 
-  // Audit regressions (BLOCKING #5): input_doc_* entities carry real sha256 digests and judgmentProfile populates used/wasDerivedFrom
-  assert.match(vrProv.entity['tool:input_doc_0']['tool:digest'], /^sha256:[0-9a-f]{64}$/);
-  assert.equal(Object.hasOwn(vrProv.entity['tool:input_doc_0'], 'tool:events'), false);
+  // Audit regressions (BLOCKING #5): document entities carry real sha256 digests and judgmentProfile populates used/wasDerivedFrom
+  assert.match(documentIn(vrProv)['tool:digest'], /^sha256:[0-9a-f]{64}$/);
   assert.ok(Object.keys(jpProv.used).length >= 1, 'judgmentProfile PROV-JSON must populate used');
   assert.ok(Object.keys(jpProv.wasDerivedFrom).length >= 1, 'judgmentProfile PROV-JSON must populate wasDerivedFrom');
-  assert.match(jpProv.entity['tool:input_doc_0']['tool:digest'], /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(documentIn(jpProv), documentIn(vrProv));
 });
 
 test('Audit regressions: SD-JWT prototype pollution, duplicate JSON keys, evil context/vct, bounded CLI reads', () => {

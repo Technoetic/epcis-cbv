@@ -55,7 +55,7 @@ function outputReview(report, opts, format = x => x) {
 // stderr do not depend on it.
 function formatOf(opts, kind) {
   check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format), 'format', 'expected json or prov-json', 'InvalidInput');
-  return opts.format === 'prov-json' ? report => toProvJson(report, { kind }) : undefined;
+  return (report, documents) => (opts.format === 'prov-json' ? toProvJson(report, { kind, documents }) : report);
 }
 
 // The same for a report that keeps its warnings in a disclosure.
@@ -848,7 +848,7 @@ function runContracts(args) {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
-    outputReview(report, opts, format);
+    outputReview(report, opts, x => format(x, { left: leftDocs, right: rightDocs }));
     // Without an event on both sides there was nothing to compare.
     if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
@@ -864,7 +864,7 @@ function runContracts(args) {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
-    outputReview(report, opts, format);
+    outputReview(report, opts, x => format(x, { before: beforeDocs, after: afterDocs }));
     if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
   }
