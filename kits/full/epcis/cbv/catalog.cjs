@@ -61,6 +61,10 @@ function reserved(value) {
   return /^(?:ref|ns|id)\./i.test(url.hostname) || /^\/(?:cbv|voc|epcis)(?:\/|$)/i.test(url.pathname);
 }
 
+// Whether an address is on a host of GS1, standard or not. Nobody else can have
+// a term of its own there, so https://gs1.org/vocab/Temperature is a wrong one.
+const atGS1 = value => /^https?:\/\/(?:[^/?#]*[.@])?gs1\.org\.?(?::\d*)?(?:[/?#]|$)/i.test(value);
+
 function summary() {
   return {
     cbv: '2.0.0', epcisContext: '2.0.1',
@@ -71,4 +75,4 @@ function summary() {
   };
 }
 
-module.exports = { CBV, VOC, GROUPS, TERMS, entries, groups, lookup, reserved, summary };
+module.exports = { CBV, VOC, GROUPS, TERMS, entries, groups, lookup, reserved, atGS1, summary };

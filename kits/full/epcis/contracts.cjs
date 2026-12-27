@@ -9,7 +9,7 @@ const { trace, lineageLeadTime, ABOUT_THE_COUNT } = require('./trace.cjs');
 const { keyOf, flaw } = require('./identity.cjs');
 const { passOn } = require('./notes.cjs');
 const { compile } = require('./query.cjs');
-const { lookup, entries, groups } = require('./cbv/catalog.cjs');
+const { lookup, entries, groups, atGS1 } = require('./cbv/catalog.cjs');
 const { measurements: MEASUREMENTS } = require('./cbv/unit-table.json');
 const { inspectIdentifier, toDigitalLink } = require('./digitallink.cjs');
 const { canonicalJson } = require('./dte.cjs');
@@ -1043,8 +1043,6 @@ const NUMBERS = ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'];
 // With a substance the truth value says whether it is there at all.
 const isPresence = report => 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
 const isQuantity = (report, type) => !isPresence(report) && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType';
-// No sender can have a term of its own there, so https://gs1.org/vocab/Temperature is a wrong address.
-const ON_GS1 = /^https?:\/\/(?:[^/?#]*[.@])?gs1\.org\.?(?::\d*)?(?:[/?#]|$)/i;
 
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
@@ -1156,7 +1154,7 @@ function sensorTraceAnomaly(documents, options = {}) {
       // A truth value about a substance is no measured value, but a number beside it is.
       if (!referred || report[field] === undefined || (isPresence(report) && !NUMBERS.some(k => k in report))) return false;
       const full = expand(String(report[field]), h.context?.[1]);
-      return lookup(full)?.entry.group !== group && (ON_GS1.test(full) ||
+      return lookup(full)?.entry.group !== group && (atGS1(full) ||
         unknown.has(ev.eventID + ' ' + place(ei, ri, field)) || !!readTerm(group, report[field], h.context?.[1]).error);
     };
     return { oddType: strange('MeasurementType', 'type'), oddComponent: strange('Comp', 'component') };

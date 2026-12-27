@@ -109,7 +109,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
 
 <a id="no-events"></a>
-**사건이 없는 문서**는 표준에 맞는 문서라 오류가 아닙니다. 그러나 내보내는 조건이 틀렸을 때도 똑같이 생겼습니다. 그래서 어떤 명령도 이런 문서에 말없이 0으로 끝나지 않습니다. `NO_EVENTS`나, 찾는 것이 없다는 다른 이유(`ROOT_NOT_OBSERVED`, `NO_READINGS` 등)가 표준 오류에 나옵니다.
+**사건이 없는 문서**는 표준에 맞는 문서라 오류가 아닙니다. 그러나 내보내는 조건이 틀렸을 때도 똑같이 생겼습니다. 그래서 이런 문서를 받은 명령은 0으로 끝날 때도 표준 오류에 `NO_EVENTS`나, 찾는 것이 없다는 다른 이유(`ROOT_NOT_OBSERVED`, `NO_READINGS` 등)를 적습니다.
 
 | 명령 | 사건이 없는 문서만 주었을 때 | 종료 코드 |
 |---|---|---:|

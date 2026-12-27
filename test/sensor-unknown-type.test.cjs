@@ -61,13 +61,13 @@ test('a reading under an unknown type may be the one that the limits are for', (
 // written with a wrong path, and never a term of the sender.
 test('an address of GS1 that is no term is as open as a misspelt name', () => {
   for (const type of ['https://gs1.org/vocab/Temperature', 'http://www.gs1.org/Temperature', 'https://GS1.org./Temperature', 'https://ref.gs1.org/v/Temperature', 'https://gs1.org']) {
-    const r = answer(type, fifth(warm(type)), NAMED, `incomplete 4 1 | NOT_COMPARED 1${/ref\./.test(type) ? ', UNKNOWN_SENSOR_TERM 1' : ''} |${/ref\./.test(type) ? '' : ' OWN_SENSOR_TERM 1'}`);
+    const r = answer(type, fifth(warm(type)), NAMED, `incomplete 4 1 | ${OPEN} |`);
     assert.deepEqual(r.alerts.find(x => x.reason === 'NOT_COMPARED').examples, [{ eventID: id(5), type, why: MISSPELT }]);
   }
-  answer('with a prefix', JSON.parse(JSON.stringify(document([...good, event(5, [warm('gsv:Temperature')])], { gsv: 'https://gs1.org/vocab/' }))), NAMED, 'incomplete 4 1 | NOT_COMPARED 1 | OWN_SENSOR_TERM 1');
+  answer('with a prefix', JSON.parse(JSON.stringify(document([...good, event(5, [warm('gsv:Temperature')])], { gsv: 'https://gs1.org/vocab/' }))), NAMED, `incomplete 4 1 | ${OPEN} |`);
   // The real address is the temperature, and percent is none.
   answer('the real one', fifth(warm('https://gs1.org/voc/Temperature')), NAMED, 'exceeded 5 0 | ANOMALIES_FOUND 1 |');
-  answer('percent', fifth(warm('https://gs1.org/vocab/Humidity', { uom: 'P1' })), NAMED, 'within 4 0 | | OTHER_MEASUREMENT 1, OWN_SENSOR_TERM 1');
+  answer('percent', fifth(warm('https://gs1.org/vocab/Humidity', { uom: 'P1' })), NAMED, 'within 4 0 | UNKNOWN_SENSOR_TERM 1 | OTHER_MEASUREMENT 1');
   // Other hosts belong to others, whatever they are called.
   for (const type of ['https://example.com/gs1.org/Temperature', 'https://mygs1.org/Temperature', 'https://gs1.org.example.com/Temperature', 'https://gs1.org@example.com/Temperature']) {
     answer(type, fifth(warm(type)), NAMED, 'within 4 0 | | OTHER_MEASUREMENT 1, OWN_SENSOR_TERM 1');

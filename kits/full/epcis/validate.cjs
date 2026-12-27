@@ -2,6 +2,7 @@
 
 const { CONTEXT, PREDECLARED, TYPES, OFFSET, ProfileError, check, object, list, distinct, instant, uri, expand,
   classify, term, context } = require('./profile.cjs');
+const { atGS1 } = require('./cbv/catalog.cjs');
 const { ignore } = require('./notes.cjs');
 const { flaw, keyOf, namesMany, namesOne } = require('./identity.cjs');
 
@@ -223,9 +224,10 @@ function sensorTerm(kind, value, path, at) {
   check(!entry && error !== 'InvalidTerm' && value.includes(':') && !/^(?:https?:\/\/(?:www\.)?gs1\.org\/voc\/|urn:epcglobal:cbv:|https?:\/\/ns\.gs1\.org\/cbv\/)/i.test(value),
     path, 'unknown term for ' + { MeasurementType: 'a measurement type', SensorAlertType: 'an exception', Comp: 'a component' }[kind] +
       '. Check the spelling, or use a term of your own under a declared prefix');
-  uri(expand(value, at.ext), path);
+  const own = expand(value, at.ext), why = error || (atGS1(own) && 'GS1 has no such address');
+  uri(own, path);
   encoded(value, path, at);
-  if (error) at.tell('alert', 'UNKNOWN_SENSOR_TERM', 'not a term of the standard and not a private term with a declared address (' + error + ')', path);
+  if (why) at.tell('alert', 'UNKNOWN_SENSOR_TERM', 'not a term of the standard and not a private term with a declared address (' + why + ')', path);
   else at.tell('notice', 'OWN_SENSOR_TERM', 'a private term, its meaning is not known here', path);
 }
 
