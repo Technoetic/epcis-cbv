@@ -411,7 +411,7 @@ LANGUAGE sql STABLE AS $$
         SELECT l.lot_id, l.item_id, l.received_qty, l.remaining_qty, trace.uom_name(l.uom) AS uom, l.uom::text AS written
         FROM (SELECT DISTINCT n.id FROM unnest(p_lots) AS n(id)) n
         JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = n.id
-        WHERE l.remaining_qty < l.received_qty
+        WHERE l.remaining_qty < l.received_qty AND l.received_qty <> 'NaN'
     ), direct AS MATERIALIZED (
         -- Mounted, also when it was taken out again: it did not go back into stock.
         SELECT l.lot_id, g.parent_unit_id AS product, g.consumed_qty AS qty, true AS exact
@@ -493,7 +493,57 @@ LANGUAGE sql STABLE AS $$
         LEFT JOIN serials s ON s.lot_id = l.lot_id
     )
     SELECT t.lot_id, trim_scale(t.missing), t.written, t.exact AND t.missing > t.perhaps + t.allowed
-    FROM totals t WHERE t.missing > t.allowed OR (t.missing < -t.allowed AND t.exact AND NOT t.serials)
+    FROM totals t
+    -- NaN is above every number. recall_gaps names the row that has it.
+    WHERE t.missing <> 'NaN' AND (t.missing > t.allowed OR (t.missing < -t.allowed AND t.exact AND NOT t.serials))
+$$;
+
+-- Serials that have the item of one of these lots, no lot of their own and nothing on
+-- record that says what they were made from: no part and no transformation. They may
+-- be of such a lot, and no recall finds them. left_plant: the unit, or the unit it is
+-- mounted in now, has a shipment on record. shipments names them with the customer,
+-- inside is the outermost unit. A unit that was scrapped here is not asked for: no
+-- customer has it and nobody needs to hold it.
+CREATE OR REPLACE FUNCTION trace.serials_without_lot(p_plant int, p_lots uuid[])
+RETURNS TABLE (unit_id uuid, serial_no text, item_code text, unit_status text, inside text, left_plant boolean, shipments text[])
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE places(unit_id, item_code, place_id, depth) AS (
+        SELECT u.unit_id, i.item_code::text, u.unit_id, 0
+        FROM (SELECT DISTINCT l.item_id FROM mes.material_lots l WHERE l.plant_id = p_plant AND l.lot_id = ANY (p_lots)) k
+        JOIN master.items i ON i.item_id = k.item_id
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.item_id = k.item_id AND u.lot_id IS NULL
+        WHERE NOT EXISTS (SELECT FROM trace.unit_genealogy g WHERE g.plant_id = p_plant AND g.parent_unit_id = u.unit_id)
+          AND NOT EXISTS (SELECT FROM trace.epcis_materials m
+                          JOIN trace.epcis_events e ON e.plant_id = m.plant_id AND e.node_id = m.node_id
+                          WHERE m.plant_id = p_plant AND m.unit_id = u.unit_id AND m.side = 'output' AND e.declaration IS NULL)
+        UNION ALL
+        SELECT p.unit_id, p.item_code, g.parent_unit_id, p.depth + 1 FROM places p
+        JOIN trace.unit_genealogy g ON g.plant_id = p_plant AND g.child_unit_id = p.place_id
+                                   AND trace.link_visible(g.link_status, g.mounted_at, g.unmounted_at, 'current', NULL)
+    ) CYCLE place_id SET looped USING way,
+    departures AS MATERIALIZED (
+        SELECT d.unit_id, d.whole, d.detail
+        FROM trace.unit_departures(p_plant, ARRAY(SELECT DISTINCT p.place_id FROM places p WHERE p.depth > 0)) d
+    ), facts(unit_id, item_code, depth, serial_no, unit_status, gone, line) AS (
+        -- All in one list, so that one GROUP BY is enough however many units there are.
+        SELECT p.unit_id, p.item_code, p.depth, u.serial_no::text, u.unit_status::text,
+               trace.shipment_recorded(p_plant, u.unit_id, u.unit_status, u.shipped_at), NULL::text
+        FROM places p JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.unit_id = p.place_id
+        UNION ALL
+        SELECT p.unit_id, p.item_code, NULL, NULL, NULL, true,
+               (SELECT s.shipment_no || ' to ' || s.customer_code FROM mes.shipments s
+                WHERE s.plant_id = p_plant AND s.shipment_id = su.shipment_id)
+        FROM places p JOIN mes.shipment_units su ON su.plant_id = p_plant AND su.unit_id = p.place_id
+        UNION ALL
+        SELECT p.unit_id, p.item_code, NULL, NULL, NULL, d.whole, d.detail
+        FROM places p JOIN departures d ON d.unit_id = p.place_id
+    )
+    SELECT f.unit_id, max(f.serial_no) FILTER (WHERE f.depth = 0), f.item_code, max(f.unit_status) FILTER (WHERE f.depth = 0),
+           (array_agg(f.serial_no ORDER BY f.depth DESC) FILTER (WHERE f.depth > 0))[1], bool_or(f.gone),
+           array_agg(DISTINCT f.line) FILTER (WHERE f.line IS NOT NULL)
+    FROM facts f
+    GROUP BY f.unit_id, f.item_code
+    HAVING bool_or(f.gone) OR NOT coalesce(bool_or(f.unit_status = 'SCRAPPED'), false)
 $$;
 
 -- What a recall from this lot could not see, one row per reason. No row means
@@ -525,6 +575,22 @@ LANGUAGE sql STABLE AS $$
           AND (u.unit_status <> 'SHIPPED' AND u.shipped_at IS NULL
                OR EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id))
         GROUP BY n.unit_id, n.item_no
+    ), kin(lot_id) AS (
+        -- Every lot whose amounts were used above: the reached ones, and for reached
+        -- units their lots with all lots of the same item above and below them.
+        SELECT a.node_id FROM items a WHERE a.node_type = 'L'
+        UNION
+        SELECT r.lot_id FROM (
+            WITH RECURSIVE same(lot_id) AS (
+                SELECT n.lot_id FROM numbers n
+                UNION
+                SELECT c.lot_id FROM same s
+                JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = s.lot_id
+                JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = p.lot_id AND c.item_id = p.item_id
+            ) SELECT s.lot_id FROM same s
+        ) r
+    ), lotless AS MATERIALIZED (
+        SELECT s.* FROM trace.serials_without_lot(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'L')) s
     ),
     gaps(level, reason, meaning, n, examples, more) AS (
         SELECT 'ALERT', 'SHIPPED_WITHOUT_SHIPMENT_LINE',
@@ -584,6 +650,34 @@ LANGUAGE sql STABLE AS $$
         ) AS c(pos, fits, level, reason, meaning) WHERE c.fits ORDER BY c.pos LIMIT 1) v
         GROUP BY v.level, v.reason, v.meaning
         UNION ALL
+        SELECT 'ALERT', 'AMOUNT_NOT_A_NUMBER',
+               'the amount is NaN, so a use or a shipment without a record cannot be seen; correct it and ask again', count(*),
+               array_agg(b.example ORDER BY b.example), ''
+        FROM (
+            SELECT l.lot_no || ' ' || v.col AS example
+            FROM kin k JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = k.lot_id
+            CROSS JOIN LATERAL (VALUES ('received_qty', l.received_qty), ('remaining_qty', l.remaining_qty)) v(col, qty)
+            WHERE v.qty = 'NaN'
+            UNION ALL
+            SELECT a.item_no || ' consumed_qty, edge_id ' || g.edge_id
+            FROM items a JOIN trace.unit_genealogy g ON a.node_type = 'L' AND g.plant_id = p_plant AND g.child_lot_id = a.node_id
+            WHERE g.consumed_qty = 'NaN'
+        ) b
+        HAVING count(*) > 0
+        UNION ALL
+        SELECT 'ALERT', 'SERIAL_WITHOUT_LOT', v.meaning, count(*),
+               array_agg(l.serial_no || coalesce(' (in ' || l.inside || ')', '')
+                         || CASE WHEN l.left_plant AND l.shipments IS NULL THEN ' (in no shipment)' ELSE '' END ORDER BY l.serial_no),
+               coalesce((SELECT '; in ' || count(*) || CASE WHEN count(*) = 1 THEN ' shipment, ' ELSE ' shipments, ' END
+                                || trace.first_five(array_agg(s.line ORDER BY s.line))
+                         FROM (SELECT DISTINCT unnest(l2.shipments) AS line FROM lotless l2 WHERE l2.left_plant = l.left_plant) s
+                         HAVING count(*) > 0), '')
+        FROM lotless l
+        CROSS JOIN LATERAL (SELECT CASE WHEN l.left_plant
+            THEN 'left the plant with no lot and no parts on record, so they may be of a lot of this recall, and the results above do not name their customers'
+            ELSE 'not shipped, with no lot and no parts on record, so they may be of a lot of this recall; look for them, q03 puts no hold on them' END AS meaning) v
+        GROUP BY l.left_plant, v.meaning
+        UNION ALL
         SELECT 'ALERT', 'CROSS_PLANT_LINK', 'linked to another plant, where this recall does not look', sum(c.n)::bigint,
                array_agg(c.example ORDER BY c.example), ''
         FROM (
@@ -626,7 +720,7 @@ LANGUAGE sql STABLE AS $$
         HAVING count(*) > 0
     )
     SELECT g.level, g.reason, g.n, g.meaning || ': ' || trace.first_five(g.examples) || g.more
-    FROM gaps g ORDER BY g.level, g.reason
+    FROM gaps g ORDER BY g.level, g.reason, g.meaning
 $$;
 
 -- Where a backward trace starts. An unknown number is an error: an empty
@@ -844,7 +938,7 @@ BEGIN
             RAISE EXCEPTION 'The named part is not mounted at position % of this parent', p_position USING ERRCODE = 'P0002';
         END IF;
         RAISE WARNING 'Nothing is mounted at position % of this parent. Nothing was changed', p_position;
-        RETURN NULL;
+        RETURN;
     END IF;
     IF cardinality(v_edges) > 1 THEN
         RAISE EXCEPTION 'Position % holds % matching parts: %. Name the one to remove', p_position, cardinality(v_edges), v_parts

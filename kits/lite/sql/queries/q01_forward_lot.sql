@@ -92,6 +92,39 @@ reached AS (
     LEFT JOIN trace.v_effective_event e
       ON e.site_code = o.site_code AND e.subject_object_id = o.object_id
      AND e.event_type = 'SHIP'
+),
+-- Serials with the part number of a reached lot, while nothing says what they were
+-- made from, each with everything that it became a part of.
+unlinked(serial_id, object_id) AS (
+    SELECT o.object_id, o.object_id
+    FROM descendants d
+    JOIN trace.trace_object l ON l.site_code = :'site_code' AND l.object_id = d.object_id AND l.object_type = 'LOT'
+    JOIN trace.trace_object o ON o.site_code = l.site_code AND o.object_type = 'SERIAL' AND o.part_no = l.part_no
+    WHERE NOT EXISTS (SELECT 1 FROM trace.genealogy_edge h
+                      JOIN trace.v_effective_event ve
+                        ON ve.site_code = h.site_code AND ve.event_id = h.event_id
+                      WHERE h.site_code = o.site_code AND h.output_object_id = o.object_id)
+    UNION
+    SELECT u.serial_id, g.output_object_id
+    FROM unlinked u
+    JOIN trace.genealogy_edge g
+      ON g.site_code = :'site_code' AND g.input_object_id = u.object_id
+    JOIN trace.v_effective_event ve
+      ON ve.site_code = g.site_code AND ve.event_id = g.event_id
+),
+strays AS (
+    SELECT s.trace_code, count(e.event_id) FILTER (WHERE e.event_type = 'SHIP') > 0 AS shipped,
+           count(e.event_id) FILTER (WHERE e.event_type = 'SCRAP') > 0 AS scrapped,
+           array_agg(coalesce(e.reference_no, e.source_event_id) || ' to '
+                     || coalesce(nullif(btrim(e.attributes ->> 'customer'), ''), 'a customer without a name'))
+               FILTER (WHERE e.event_type = 'SHIP') AS shipments
+    FROM unlinked u
+    JOIN trace.trace_object s ON s.site_code = :'site_code' AND s.object_id = u.serial_id
+    JOIN trace.trace_object o ON o.site_code = :'site_code' AND o.object_id = u.object_id
+    LEFT JOIN trace.v_effective_event e
+      ON e.site_code = o.site_code AND e.subject_object_id = o.object_id
+     AND (e.event_type = 'SHIP' OR (e.event_type = 'SCRAP' AND o.object_type = 'SERIAL'))
+    GROUP BY s.object_id, s.trace_code
 )
 SELECT g.level, g.reason, cardinality(g.found) AS count,
        g.meaning || ': ' || array_to_string(g.found[1:5], ', ')
@@ -153,4 +186,21 @@ FROM (VALUES
         ORDER BY 1))
 ) AS g(level, reason, meaning, found)
 WHERE cardinality(g.found) > 0
-ORDER BY g.level, g.reason;
+UNION ALL
+SELECT 'ALERT', 'SERIAL_WITHOUT_LOT', cardinality(n.serials),
+       n.meaning || ': ' || array_to_string(n.serials[1:5], ', ')
+           || CASE WHEN cardinality(n.serials) > 5 THEN ', ...' ELSE '' END
+           || coalesce('; in ' || cardinality(n.shipments) || CASE WHEN cardinality(n.shipments) = 1 THEN ' shipment, ' ELSE ' shipments, ' END
+                       || array_to_string(n.shipments[1:5], ', ')
+                       || CASE WHEN cardinality(n.shipments) > 5 THEN ', ...' ELSE '' END, '')
+FROM (
+    SELECT array_agg(s.trace_code ORDER BY s.trace_code) AS serials,
+           CASE WHEN s.shipped THEN ARRAY(SELECT DISTINCT unnest(s2.shipments) FROM strays s2 WHERE s2.shipped ORDER BY 1) END AS shipments,
+           CASE WHEN s.shipped
+                THEN 'shipped with no record of what they were made from, so they may be of a lot of this recall, and the first result does not name their customers'
+                ELSE 'not shipped, with no record of what they were made from, so they may be of a lot of this recall; look for them' END AS meaning
+    FROM strays s
+    WHERE s.shipped OR NOT s.scrapped
+    GROUP BY s.shipped
+) n
+ORDER BY level, reason, detail;
