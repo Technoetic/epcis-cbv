@@ -502,7 +502,7 @@ function verifyRecallGaps({ run, query, checks }) {
   // Serials of a finished lot, which nobody linked to it. A recall cannot reach them.
   const loose = (from, to, status = 'PASS', item = 'FG-MOD-01') => `INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,unit_status,work_date,shift_code)
     SELECT md5('L'||n)::uuid,10,item_id,'LOOSE-'||n,'${status}','2026-12-19','DAY' FROM master.items, generate_series(${from},${to}) n WHERE item_code='${item}';\n`;
-  const sent = to => `INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id) SELECT shipment_id,md5('L'||n)::uuid,10 FROM mes.shipments, generate_series(1,${to}) n WHERE shipment_no='SHP-9';\n`;
+  const sent = (to, from = 1) => `INSERT INTO mes.shipment_units(shipment_id,unit_id,plant_id) SELECT shipment_id,md5('L'||n)::uuid,10 FROM mes.shipments, generate_series(${from},${to}) n WHERE shipment_no='SHP-9';\n`;
   const strays = (sql, lot = 'FGL-1') => run(ten + sql + app + q2, { supplier_lot_no: lot }).filter(r => r.includes('SERIAL_WITHOUT_LOT')).map(r => r.replace(/\|[^|]*: /, '|'));
   assert.deepEqual(strays(loose(1, 7, 'SHIPPED') + sent(7) + loose(8, 9)), ['ALERT|SERIAL_WITHOUT_LOT|7|LOOSE-1, LOOSE-2, LOOSE-3, LOOSE-4, LOOSE-5, ...; in 1 shipment, SHP-9 to CUST-L', 'ALERT|SERIAL_WITHOUT_LOT|2|LOOSE-8, LOOSE-9']);
   assert.deepEqual(strays(loose(1, 1, 'SHIPPED')), ['ALERT|SERIAL_WITHOUT_LOT|1|LOOSE-1 (in no shipment)']);
@@ -510,6 +510,21 @@ function verifyRecallGaps({ run, query, checks }) {
   assert.deepEqual(strays(loose(1, 1), 'GL-1'), []); // reaches one unit, and no lot of that item
   // Their parts are on record, or their item is none of this recall, or they were scrapped here.
   for (const healthy of ['', loose(1, 1) + linked, loose(1, 3, 'PASS', 'SEMI-PCB-01'), loose(1, 1, 'SCRAPPED')]) assert.deepEqual(strays(healthy), [], healthy);
+  // LOOSE-1 is the input of a transformation into LOOSE-2 and LOOSE-3. What became
+  // of them decides, also when LOOSE-1 is marked as scrapped because it is used up.
+  const turned = (used, second, third) => loose(1, 1, used) + loose(2, 2, second, 'SEMI-PCB-01') + loose(3, 3, third, 'SEMI-PCB-01') + `
+    INSERT INTO trace.epcis_events(plant_id,event_id,node_id,event_at,body) VALUES (10,'ev:turned','${id(950)}','2026-12-20 08:00Z','{"type":"TransformationEvent"}');
+    INSERT INTO trace.epcis_materials(plant_id,node_id,side,epc,unit_id,quantity,uom)
+      SELECT 10,'${id(950)}',CASE n WHEN 1 THEN 'input' ELSE 'output' END,'urn:'||n,md5('L'||n)::uuid,1,'EA' FROM generate_series(1,3) n;\n`;
+  for (const used of ['PASS', 'SCRAPPED']) {
+    assert.deepEqual(strays(turned(used, 'SHIPPED', 'PASS') + sent(2, 2)), ['ALERT|SERIAL_WITHOUT_LOT|1|LOOSE-1 (in LOOSE-2, LOOSE-3); in 1 shipment, SHP-9 to CUST-L'], used);
+    assert.deepEqual(strays(turned(used, 'SCRAPPED', 'PASS')), ['ALERT|SERIAL_WITHOUT_LOT|1|LOOSE-1 (in LOOSE-2, LOOSE-3)'], used);
+    assert.deepEqual(strays(turned(used, 'SCRAPPED', 'SCRAPPED')), [], used);
+  }
+  // Its own row names the shipment, and no line does.
+  const named = no => loose(1, 1) + `UPDATE mes.serialized_units SET shipment_no='${no}' WHERE serial_no='LOOSE-1';\n`;
+  assert.deepEqual(strays(named('SHP-9')), ['ALERT|SERIAL_WITHOUT_LOT|1|LOOSE-1; in 1 shipment, SHP-9 to CUST-L']);
+  assert.deepEqual(strays(named('SHP-X')), ['ALERT|SERIAL_WITHOUT_LOT|1|LOOSE-1; in 1 shipment, SHP-X to an unknown customer']);
   checks.push('full.50_recall_of_units_that_left_as_an_amount_of_their_lot');
 
   // Glue received and left, how much of it is in the one unit, what else happened.
@@ -710,6 +725,18 @@ function verifyLite({ kitSql, exec, linesOf, checks }) {
   assert.deepEqual(strays(''), []);
   assert.deepEqual(strays(loose + sent), ['ALERT|SERIAL_WITHOUT_LOT|1|B2', 'ALERT|SERIAL_WITHOUT_LOT|1|B1; in 1 shipment, SL-9 to CUST-9']);
   assert.deepEqual(strays(loose + sent + scrap.replace("('F8','ML')", "('B2')")), ['ALERT|SERIAL_WITHOUT_LOT|1|B1; in 1 shipment, SL-9 to CUST-9']);
+  // B1 is used up for B4 and B5. It is out of the question only when both were scrapped.
+  const made = `INSERT INTO trace.trace_object(site_code,object_type,part_no,trace_code) VALUES ('L1','SERIAL','FG-BULK','B1'),('L1','SERIAL','FG-SET','B4'),('L1','SERIAL','FG-SET','B5');
+    INSERT INTO trace.trace_event(site_code,source_system,source_event_id,event_type,subject_object_id,occurred_at,location_code)
+      SELECT 'L1','T','mk-'||trace_code,'ASSEMBLE',object_id,'2026-12-04 08:00Z','X' FROM trace.trace_object WHERE site_code='L1' AND part_no='FG-SET';
+    INSERT INTO trace.genealogy_edge(site_code,event_id,input_object_id,output_object_id,edge_type,quantity,uom)
+      SELECT 'L1',e.event_id,i.object_id,e.subject_object_id,'TRANSFORM',1,'EA' FROM trace.trace_event e JOIN trace.trace_object i ON i.site_code='L1' AND i.trace_code='B1'
+      WHERE e.site_code='L1' AND e.source_event_id IN ('mk-B4','mk-B5');\n`;
+  const gone = (...codes) => scrap.replace("('F8','ML')", `('${codes.join("','")}')`);
+  assert.deepEqual(strays(made + gone('B1')), ['ALERT|SERIAL_WITHOUT_LOT|1|B1']);
+  assert.deepEqual(strays(made + gone('B4')), ['ALERT|SERIAL_WITHOUT_LOT|1|B1']);
+  assert.deepEqual(strays(made + gone('B1') + sent.replace("trace_code='B1'", "trace_code='B4'")), ['ALERT|SERIAL_WITHOUT_LOT|1|B1; in 1 shipment, SL-9 to CUST-9']);
+  assert.deepEqual(strays(made + gone('B4', 'B5')), []);
   checks.push('lite.10_scrapped_items_are_not_in_the_plant');
 }
 
