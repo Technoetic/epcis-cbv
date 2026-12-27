@@ -837,6 +837,8 @@ function runContracts(args) {
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
     outputReview(report, opts, format);
+    // Without an event on both sides there was nothing to compare.
+    if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
   }
   if (name === 'snapshotRevisit') {
@@ -851,6 +853,7 @@ function runContracts(args) {
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
     outputReview(report, opts, format);
+    if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');
