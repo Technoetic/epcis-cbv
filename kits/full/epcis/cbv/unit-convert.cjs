@@ -14,8 +14,8 @@
 //      target = si / targetMultiplier - targetOffset
 //    and are refused when allowAffine is false (mass-balance ratios).
 //  - A temperature below absolute zero is refused in both directions.
-//  - A result that a double cannot hold (Infinity, or 0 for an amount that is
-//    not 0) is refused.
+//  - A result that a double cannot hold (Infinity, 0 for an amount that is not
+//    0, or so close to 0 that digits are lost) is refused.
 //  - C62 is a count of things unless the caller states that the number is a
 //    ratio (measurement: 'Dimensionless'): 5 pieces are not 500 percent.
 //  - Deprecated (Rec 20 status D, 71 codes) and marked-for-deletion (status X,
@@ -27,6 +27,8 @@ const unitTable = require('./unit-table.json');
 const convTable = require('./unit-conversions.json');
 
 const DIMENSIONLESS_VECTOR = 'A0E0L0I0M0H0T0D1';
+// Below it a double has fewer than its 15 to 17 digits, in the end only one.
+const SMALLEST_IN_FULL = 2 ** -1022;
 const DEPRECATED_D = new Set(convTable.deprecatedCodes.D || []);
 const DEPRECATED_X = new Set(convTable.deprecatedCodes.X || []);
 const UNITS = Object.freeze(Object.assign(Object.create(null), convTable.units));
@@ -332,10 +334,12 @@ function convertUnit(value, fromCode, toCode, options = {}) {
   }
   // Beyond the range of a double an amount would come out as Infinity, or as 0
   // although it is there. A temperature may really become 0.
+  // Shortly above 0 it loses digits first: 3e-321 g would be 5e-324 kg.
   for (const result of [converted, siValue]) {
-    const vanished = result === 0 && value !== 0 && !from.measurements.includes('Temperature');
-    if (Number.isFinite(result) && !vanished) continue;
-    throw new ProfileError('value', `${value} ${fromCode} is too ${vanished ? 'small' : 'large'} to convert: the result would come out as ${result}`, 'OUT_OF_RANGE');
+    const small = result === 0 ? value !== 0 && !from.measurements.includes('Temperature') : Math.abs(result) < SMALLEST_IN_FULL && result !== value;
+    if (Number.isFinite(result) && !small) continue;
+    throw new ProfileError('value', `${value} ${fromCode} is too ${small ? 'small' : 'large'} to convert: the result would come out as ${result}` +
+      (small && result ? ' with digits lost' : ''), 'OUT_OF_RANGE');
   }
 
   return {

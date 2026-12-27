@@ -67,7 +67,11 @@ test('an amount that a double cannot hold is refused instead of becoming 0 or In
     [5e-324, 'GRM', 'KGM'], [1e-323, 'GRM', 'TNE'], [1e-320, 'MMT', 'KMT'],
     // The result would fit, but siValue would not.
     [1e308, 'TNE', 'TNE'], [5e-324, 'GRM', 'GRM']]) code(() => convertUnit(value, from, to), 'OUT_OF_RANGE');
-  for (const [value, from, to, expected] of [[1e308, 'KGM', 'KGM', 1e308], [1e300, 'GRM', 'KGM', 1e297], [0, 'GRM', 'KGM', 0], [-0, 'GRM', 'KGM', 0],
+  // Before it becomes 0 a result loses its digits: 3e-321 g would be 5e-324 kg.
+  for (const [value, from, to] of [[3e-321, 'GRM', 'KGM'], [-3e-321, 'GRM', 'KGM'], [1e-306, 'GRM', 'KGM'], [1e-303, 'GRM', 'TNE'], [1e-306, 'GRM', 'GRM']]) {
+    assert.throws(() => convertUnit(value, from, to), e => e.code === 'OUT_OF_RANGE' && / with digits lost$/.test(e.reason), value + ' ' + from + ' -> ' + to);
+  }
+  for (const [value, from, to, expected] of [[1e308, 'KGM', 'KGM', 1e308], [1e-304, 'GRM', 'KGM', 1e-307], [3e-321, 'KGM', 'KGM', 3e-321], [1e300, 'GRM', 'KGM', 1e297], [0, 'GRM', 'KGM', 0], [-0, 'GRM', 'KGM', 0],
     // A temperature may really be 0.
     [32, 'FAH', 'CEL', 0], [-273.15, 'CEL', 'KEL', 0], [0, 'CEL', 'CEL', 0]]) assert.equal(convertUnit(value, from, to).value, expected, value + ' ' + from + ' -> ' + to);
 });
