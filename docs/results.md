@@ -346,7 +346,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `SENSOR_AGGREGATE_NOT_POINT` | 평균, 최솟값, 최댓값, 백분위만 있는 보고라 이상 후보를 찾을 때 쓰지 않습니다. | `--min`, `--max` 사용 |
 | `SENSOR_POINT_TIME_UNRESOLVED` | 잰 기간만 있고 잰 시각이 없는 값이라 이상 후보를 찾을 때 쓰지 않습니다. | 잰 시각을 적거나 `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
-| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. 측정 종류의 이름이 표준에 없고 접두어도 선언하지 않았으면 [그 측정일 수 있으므로](sensor-benchmark.md#sensor-reference) 여기에 셉니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건, 측정 종류의 철자 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. 측정 종류의 이름이 표준에 없고 접두사도 선언하지 않았으면 [그 측정일 수 있으므로](sensor-benchmark.md#sensor-reference) 여기에 셉니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건, 측정 종류의 철자 |
 | `UNRESOLVED_CORRECTIONS` | 취소된 측정값을 대신할 새 기록이 파일에 없습니다. 한계를 주었으면 판정은 `within`이 되지 않습니다. | 빠진 파일 |
 | `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
 | `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
