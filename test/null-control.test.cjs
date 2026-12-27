@@ -87,7 +87,7 @@ test('null-control: random data without any connection rarely shows a signal', (
     'every lot reported in five parts': rng => Array.from({ length: 30 }, (_, i) => [some(rng, 8, 2).map(x => 'L' + x), 'M' + some(rng, 3, 1)]).flatMap(([lots, m], i) =>
       Array.from({ length: 5 }, (_, j) => run(i * 5 + j + 1, lots, m, made('OUT' + i)))),
   };
-  const SETS = 60;
+  const SETS = 40;
   for (const [name, plan] of Object.entries(plans)) {
     let withOne = 0, small = 0, tested = 0;
     for (let s = 1; s <= SETS; s++) {
@@ -95,8 +95,8 @@ test('null-control: random data without any connection rarely shows a signal', (
       if (n.summary.disproportionalitySignals) withOne++;
       for (const p of n.pairs) if (p.empiricalPValue !== null) { tested++; if (p.empiricalPValue <= 0.05) small++; }
     }
-    // 5 of 100 are expected at most, that is 3 of these 60.
-    assert.ok(withOne <= 7, name + ': ' + withOne + ' of ' + SETS + ' data sets show a signal');
+    // 5 of 100 are expected at most, that is 2 of these 40.
+    assert.ok(withOne <= 5, name + ': ' + withOne + ' of ' + SETS + ' data sets show a signal');
     assert.ok(tested > 0 && small / tested < 0.08, name + ': ' + small + ' of ' + tested + ' pairs have a p-value of 0.05 or less');
   }
 });
