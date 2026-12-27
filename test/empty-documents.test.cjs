@@ -59,7 +59,7 @@ function calls({ put, key }, doc) {
   const example = name => path.join(__dirname, '../kits/full/examples/cbv', name);
   return {
     validate: [['validate', ...file], 3, 'NO_EVENTS'], 'validate --cbv': [['validate', ...file, '--cbv', 'compliant'], 3, 'NO_EVENTS'],
-    hash: [['hash', ...file], 3, ''], query: [['query', ...file], 0, 'NO_EVENTS'], fold: [['fold', ...file], 0, 'NO_EVENTS'],
+    hash: [['hash', ...file], 3, 'NO_EVENTS ('], query: [['query', ...file], 0, 'NO_EVENTS'], fold: [['fold', ...file], 0, 'NO_EVENTS'],
     trace: [['trace', ...file, ...root], 0, 'ROOT_NOT_OBSERVED'],
     'cbv validate': [['cbv', 'validate', ...file], 3, 'NO_EVENTS'], 'cbv validate --receipt': [['cbv', 'validate', ...file, '--receipt'], 3, 'NO_EVENTS'],
     'cbv normalize': [['cbv', 'normalize', ...file, '--to', 'web'], 0, 'NO_EVENTS'],
@@ -158,11 +158,62 @@ test('an empty document beside others is named, and the answer is about the othe
   // The log is a log like any other, and the next one only speaks about what it adds.
   const next = await run(t, ['contracts', 'transparencyLog', '--existing-log', put('log.json', log.out), '--file', some]);
   assert.deepEqual([next.code, next.err, JSON.parse(next.out).treeSize], [0, '', 3]);
-  // Together they hold events, so what was asked has an answer.
-  for (const args of [['contracts', 'auditUnit'], ['contracts', 'validationReceipt'], ['dte', 'mask', '--allow-guessable']]) {
-    const both = await run(t, [...args, '--file', some, '--file', none]);
-    assert.deepEqual([both.code, both.err.includes('NO_EVENTS')], [0, false], args[1]);
+});
+
+// Three lines send their exports and the third one is empty. The answer is about
+// the other two, and nobody would ask about the third.
+test('every command that reads several documents names the empty one, and no other', async t => {
+  const dir = folder(t), none = dir.put('none.json', empty), more = dir.put('more.json', { ...full, epcisBody: { eventList: full.epcisBody.eventList.slice(0, 2) } });
+  // The manifest of expectedEventCoverage says for each document who sent it.
+  const one = ['hash', 'cbv normalize', 'cbv party', 'signArtifact', 'expectedEventCoverage'];
+  // These say with the exit code that the documents are not the ones that they were made from.
+  const bound = ['verifyReceipt', 'judgmentStaleness'];
+  let compared = 0;
+  for (const [call, [args]] of Object.entries(calls(dir, full))) {
+    if (one.includes(call)) continue;
+    const at = args.findIndex(x => x.endsWith('document.json')), beside = file => [...args.slice(0, at + 1), args[at - 1], file, ...args.slice(at + 1)];
+    const alone = await run(t, args), both = await run(t, beside(none)), complete = await run(t, beside(more));
+    assert.ok(both.err.split('\n').includes('epcis: review required — 1 reason(s): NO_EVENTS' + (call === 'transparencyLog' ? '' : ' (' + none + ')')), call + ': ' + both.err);
+    if (!bound.includes(call)) assert.equal(both.code, alone.code, call);
+    assert.doesNotMatch(complete.err + complete.out, /NO_EVENTS/, call);
+    compared++;
   }
+  assert.equal(compared, 29);
+  const plan = { schema: 'epcis-coverage-manifest/v1', sources: [{ id: 'a', plant: 'p', documentIndex: 0 }, { id: 'b', plant: 'p', documentIndex: 1 }], expected: [] };
+  const coverage = await run(t, ['contracts', 'expectedEventCoverage', '--manifest', dir.put('plan.json', plan), '--file', more, '--file', none]);
+  assert.match(coverage.err, /NO_EVENTS \([^()]*none\.json\)$/);
+  const two = await run(t, ['fold', '--file', none, '--file', dir.put('document.json', full), '--file', dir.put('other.json', answer)]);
+  assert.match(two.err, /NO_EVENTS \(.*none\.json, .*other\.json\)$/);
+});
+
+test('a file that is signed or logged without a check counts as empty when it holds no event at all', async t => {
+  const { put, key } = folder(t), sign = ['--sign-key', key, '--verification-method', ISSUER + '#key-1'];
+  const envelope = wrapDte([full], { id: 'https://example.org/dte/1', issuer: ISSUER, issuerName: 'Example Org' });
+  const masked = (doc, options) => maskEvents([doc], { allowGuessable: true, ...options }), advisory = { envelope: 'source-advisory' };
+  for (const [name, doc, none] of [
+    ['no eventList', { ...full, epcisBody: {} }, true], ['null', { ...full, epcisBody: { eventList: null } }, true],
+    ['an object', { ...full, epcisBody: { eventList: {} } }, true], ['no body', { ...full, epcisBody: undefined }, true], ['a list of types', { ...empty, type: ['EPCISDocument'] }, true],
+    ['masked', masked(empty), true], ['masked, advisory', masked(empty, advisory), true], ['envelope', { ...envelope, credentialSubject: [] }, true],
+    ['full', full, false], ['full, masked', masked(full), false], ['full, masked, advisory', masked(full, advisory), false], ['full, envelope', envelope, false],
+    ['one subject', { ...envelope, credentialSubject: envelope.credentialSubject[0] }, false], ['something else', { note: 'no EPCIS' }, false],
+  ]) {
+    const file = put('artifact.json', doc);
+    for (const args of [['signArtifact', '--file', file, ...sign], ['transparencyLog', '--file', file]]) {
+      const r = await run(t, ['contracts', ...args]);
+      assert.deepEqual([r.code, r.err.includes('NO_EVENTS')], [0, none], name + ', ' + args[0] + ': ' + r.err);
+    }
+  }
+});
+
+test('capture says that there was nothing to store', async t => {
+  const file = require.resolve('../kits/full/epcis/postgres.cjs'), real = require(file), at = require.resolve('../kits/full/epcis/cli.cjs'), kept = require.cache[at];
+  require.cache[file].exports = { ...real, database: () => ({ ready: async () => {}, capture: async () => ({ inserted: 0, replayed: 0, declared: 0, errors: [] }) }) };
+  t.after(() => { require.cache[file].exports = real; require.cache[at] = kept; });
+  delete require.cache[at];
+  const fresh = require(at), { put } = folder(t), out = t.mock.method(console, 'log', () => {}), err = t.mock.method(console, 'error', () => {});
+  for (const [name, doc] of [['none.json', empty], ['some.json', full]]) await fresh.run(['capture', '--file', put(name, doc), '--db', 'example', '--plant', '1']);
+  assert.equal(out.mock.callCount(), 2);
+  assert.deepEqual(err.mock.calls.map(c => c.arguments[0].replace(/\([^()]*[\\/]/, '(')), ['epcis: review required — 1 reason(s): NO_EVENTS (none.json)']);
 });
 
 test('what a program gets for a document without events', () => {

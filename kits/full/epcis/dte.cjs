@@ -70,11 +70,17 @@ function issuerObject(issuer, issuerName) {
 }
 
 // An EPCIS document without an event follows the standard and says nothing.
-// Commands that take any file have to tell it from the others.
+// Commands that take any file have to tell it from the others. Some of them do
+// not check the file, so one without any list counts too, and so do the
+// envelopes and masked files that are made of events.
 function isEmpty(doc) {
-  if (!['EPCISDocument', 'EPCISQueryDocument'].includes(doc?.type)) return false;
-  const list = doc.epcisBody?.eventList ?? doc.epcisBody?.queryResults?.resultsBody?.eventList;
-  return Array.isArray(list) && !list.length;
+  const none = list => !Array.isArray(list) || !list.length, types = [].concat(doc?.type);
+  if (types.includes('EPCISDocument') || types.includes('EPCISQueryDocument')) {
+    return none(doc.epcisBody?.eventList ?? doc.epcisBody?.queryResults?.resultsBody?.eventList);
+  }
+  if (/^epcis\/dte-mask\//.test(doc?.schema)) return none((doc.advisory ?? doc).events);
+  // The model of credentials also allows one subject without a list.
+  return types.includes('DigitalTraceabilityEvent') && ![].concat(doc.credentialSubject ?? []).length;
 }
 
 function wrapDte(documents, options = {}) {

@@ -26,7 +26,7 @@ const {
   transparencyConsistencyProof, verifyTransparencyConsistency,
 } = require('./transparency.cjs');
 const { auditUnitCodes, auditDocumentUnits, convertUnit } = require('./cbv/unit-convert.cjs');
-const { validate } = require('./cbv/cli.cjs');
+const { validate, reviewEmpty, documentsOf } = require('./cbv/cli.cjs');
 const { statusBasis } = require('./basis.cjs');
 const { commands, accepted } = require('./options.cjs');
 
@@ -39,13 +39,6 @@ function output(value) {
 // A file that somebody has to read back with this tool later.
 function outputFile(value, what) {
   console.log(receiptText(value, what, 'use fewer documents at a time'));
-}
-
-// Names the EPCIS documents without an event among the files. For answers that
-// are right without them and have no place to say it.
-function reviewEmpty(files) {
-  const empty = files.filter(x => isEmpty(x.doc)).map(x => x.file), more = empty.length - 5;
-  reviewLine({ reviewRequired: empty.length > 0, alerts: [{ reason: 'NO_EVENTS (' + empty.slice(0, 5).join(', ') + (more > 0 ? ' and ' + more + ' more' : '') + ')' }] });
 }
 
 // A report that can miss something: one line on stderr, and exit 2 if asked.
@@ -193,7 +186,7 @@ function runDl(args) {
 function runFold(args) {
   const { opts, reps } = parseArgs(args, accepted('fold', ''));
   const files = reps.file || [];
-  const docs = readFiles(files).map(x => x.doc);
+  const docs = documentsOf(readFiles(files));
   const folded = foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'],
     ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) });
   const alerts = [['UNRESOLVED_CORRECTIONS', folded.unresolved], ['MISSING_ORIGINALS', folded.absentOriginals],
@@ -285,7 +278,7 @@ function runDte(args) {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
     check(opts.file, 'file', 'supply --file <credential.json>', 'InvalidInput');
     const credential = readReceipt(opts.file);
-    const sourceDocs = reps.source && reps.source.length ? readFiles(reps.source).map(x => x.doc) : undefined;
+    const sourceDocs = reps.source && reps.source.length ? documentsOf(readFiles(reps.source)) : undefined;
     const report = verifyDte(credential, { ...(sourceDocs ? { documents: sourceDocs } : {}),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
@@ -306,7 +299,7 @@ function runDte(args) {
   }
   if (sub === 'mask') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
-    const docs = readFiles(reps.file || [], 1, 16, readDocumentOrEnvelope).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || [], 1, 16, readDocumentOrEnvelope));
     const partyMap = opts['party-map'] ? readJSON(opts['party-map']) : {};
     check(partyMap && typeof partyMap === 'object' && !Array.isArray(partyMap), 'party-map',
       'expected a JSON object mapping identifier URI to DID', 'InvalidInput');
@@ -323,7 +316,7 @@ function runDte(args) {
     const masked = readReceipt(opts.masked);
     const candidates = reps.uri && reps.uri.length
       ? reps.uri
-      : readFiles(reps.original || [], 1, 16, readDocumentOrEnvelope).map(x => x.doc);
+      : documentsOf(readFiles(reps.original || [], 1, 16, readDocumentOrEnvelope));
     const result = verifyConnectivity(masked, candidates, maskOptions(opts));
     output(result);
     reviewLine(result);
@@ -386,14 +379,14 @@ function runContracts(args) {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.mask || (opts['secret-file'] === undefined && !opts['allow-guessable']), 'mask',
       '--secret-file and --allow-guessable require --mask', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     return validate(docs, opts.profile || 'compliant',
       { receipt: true, ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
   }
   if (name === 'verifyReceipt') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.receipt, 'receipt', 'supply --receipt <receipt.json>', 'InvalidInput');
-    const documents = reps.file ? readFiles(reps.file).map(x => x.doc) : undefined;
+    const documents = reps.file ? documentsOf(readFiles(reps.file)) : undefined;
     const result = verifyReceipt(readReceipt(opts.receipt), {},
       { ...(documents ? { documents } : {}), ...(opts['allow-legacy'] ? { allowLegacy: true } : {}),
         ...(opts['secret-file'] !== undefined ? { maskOptions: maskOptions(opts) } : {}), ...verifyKeyOptions(opts) });
@@ -527,7 +520,7 @@ function runContracts(args) {
       if (!result.ok) process.exitCode = 2;
       return;
     }
-    const result = auditDocumentUnits(readFiles(reps.file).map(x => x.doc));
+    const result = auditDocumentUnits(documentsOf(readFiles(reps.file)));
     output(result);
     if (result.alerts) reviewLine(result);
     if (!result.ok) process.exitCode = result.alerts ? 3 : 2;
@@ -536,7 +529,7 @@ function runContracts(args) {
   if (name === 'statusBasis') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     outputReview(statusBasis(docs, {
       root: opts.root,
       ...(opts.at !== undefined ? { at: opts.at } : {}),
@@ -571,7 +564,7 @@ function runContracts(args) {
   if (name === 'blastRadius') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     outputReview(blastRadius(docs, { root: opts.root,
       ...(budget !== undefined ? { budget } : {}),
@@ -581,7 +574,7 @@ function runContracts(args) {
   if (name === 'weightedBlastRadius') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     const tolerance = numberOpt(opts, 'tolerance');
     const maxDepth = numberOpt(opts, 'max-depth');
@@ -598,7 +591,7 @@ function runContracts(args) {
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
     check(!(opts.profile && opts['profile-file']), 'profile',
       'supply --profile or --profile-file, not both', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     outputReview(judge(docs, { root: opts.root,
       profile: opts['profile-file'] ? readJSON(opts['profile-file']) : opts.profile || 'baseline',
@@ -611,7 +604,7 @@ function runContracts(args) {
   if (name === 'judgmentStaleness') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.judgment, 'judgment', 'supply --judgment <judgment.json>', 'InvalidInput');
-    const documents = reps.file ? readFiles(reps.file).map(x => x.doc) : undefined;
+    const documents = reps.file ? documentsOf(readFiles(reps.file)) : undefined;
     const result = checkJudgment(readReceipt(opts.judgment),
       { ...(documents ? { documents } : {}), maskOptions: maskOptions(opts), ...verifyKeyOptions(opts) });
     output(result);
@@ -622,7 +615,7 @@ function runContracts(args) {
   if (name === 'lineageLeadTime' || name === 'criticalPathLeadTime') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', 'lineageLeadTime'));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const folded = (opts.at !== undefined || opts['as-of-record-time'] !== undefined)
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'],
         ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) })
@@ -635,7 +628,7 @@ function runContracts(args) {
   }
   if (name === 'lotCooccurrence') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const resources = opts.resources ? opts.resources.split(',').map(s => s.trim()).filter(Boolean) : undefined;
@@ -680,13 +673,13 @@ function runContracts(args) {
     output(result);
     const { alerts = [] } = result.advisory || result;
     reviewLine({ alerts, reviewRequired: alerts.length > 0 });
-    // Only an event ID is looked for in the documents.
-    if (input.eventID === undefined && files.every(x => isEmpty(x.doc))) reviewEmpty(files);
+    // Only an event ID is looked for in the documents, so only then the answer says that there is no event at all.
+    if (input.eventID === undefined || !files.every(x => isEmpty(x.doc))) reviewEmpty(files);
     return;
   }
   if (name === 'queryWindowDisclosure') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const where = opts.where ? readJSON(opts.where) : {};
     const h = (opts.at !== undefined || opts['as-of-record-time'] !== undefined)
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'] })
@@ -704,7 +697,7 @@ function runContracts(args) {
   }
   if (name === 'sensorTraceAnomaly') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const numeric = {};
@@ -724,7 +717,7 @@ function runContracts(args) {
       distance: opts.distance, normalize: opts.normalize,
       ...(opts.method !== undefined ? { method: opts.method } : {}),
       ...numeric, limits, measurement: opts.measurement, component: opts.component, uom: opts.uom,
-      ...(reps['baseline-from'] ? { baselineFrom: readFiles(reps['baseline-from']).map(x => x.doc) } : {}),
+      ...(reps['baseline-from'] ? { baselineFrom: documentsOf(readFiles(reps['baseline-from'])) } : {}),
       ...(opts.classify ? { classify: true } : {}),
       ...(opts['score-axes'] ? { scoreAxes: true } : {}),
       ...(opts['interval-weighted'] ? { intervalWeighted: true } : {}),

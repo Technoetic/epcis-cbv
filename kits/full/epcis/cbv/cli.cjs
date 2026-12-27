@@ -41,6 +41,22 @@ const sayEmpty = (empty, more = []) => {
   reviewLine({ alerts, reviewRequired: alerts.length > 0 });
 };
 
+// Names the EPCIS documents without an event among the files. For answers that
+// are right without them and have no place to say it.
+function reviewEmpty(files) {
+  const empty = files.filter(x => isEmpty(x.doc)).map(x => x.file), more = empty.length - 5;
+  sayEmpty(false, empty.length ? [{ reason: 'NO_EVENTS (' + empty.slice(0, 5).join(', ') + (more > 0 ? ' and ' + more + ' more' : '') + ')' }] : []);
+}
+
+// The documents of a command that reads several. When one of them holds no
+// event, the answer is about the others and stays the same, so the missing
+// deliveries of that export would go unnoticed. Without any event the answer
+// itself says so.
+function documentsOf(files) {
+  if (files.some(x => !isEmpty(x.doc))) reviewEmpty(files);
+  return files.map(x => x.doc);
+}
+
 // Prints a verdict, or a receipt of it, for cbv validate, validate --cbv and
 // contracts validationReceipt. They must not answer differently.
 function validate(docs, mode, { receipt, ...options } = {}) {
@@ -96,7 +112,7 @@ function run(argv) {
     check(files.length && files.length <= 16, 'file', 'supply 1..16 documents');
     check(!opts.mask || opts.receipt, 'mask', '--mask requires --receipt');
     check(opts.mask || !(opts['secret-file'] || opts['allow-guessable']), 'mask', '--secret-file and --allow-guessable require --mask');
-    return validate(files.map(readJSON), opts.profile, { receipt: opts.receipt, mask: opts.mask, maskOptions: {
+    return validate(documentsOf(files.map(file => ({ file, doc: readJSON(file) }))), opts.profile, { receipt: opts.receipt, mask: opts.mask, maskOptions: {
       ...(opts['secret-file'] ? { secret: readSecretFile(opts['secret-file']) } : {}),
       ...(opts['allow-guessable'] ? { allowGuessable: true } : {}) } });
   }
@@ -111,4 +127,4 @@ function run(argv) {
   return output(result, result.matched);
 }
 
-module.exports = { run, validate };
+module.exports = { run, validate, reviewEmpty, documentsOf };
