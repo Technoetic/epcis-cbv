@@ -498,6 +498,8 @@ function runContracts(args) {
     check(value !== undefined && opts.from && opts.to, 'convertUnit',
       'supply --value, --from and --to', 'InvalidInput');
     try {
+      // JavaScript reads 1e-400 as 0. The digits say that the amount is not 0.
+      check(value !== 0 || !/[1-9]/.test(opts.value.split(/e/i)[0]), 'value', opts.value.trim() + ' is too small to convert: it would be read as 0', 'OUT_OF_RANGE');
       output(convertUnit(value, opts.from, opts.to, {
         ...(opts.measurement !== undefined ? { measurement: opts.measurement } : {}),
         ...(opts['no-affine'] ? { allowAffine: false } : {}),
@@ -505,7 +507,7 @@ function runContracts(args) {
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
       if (['DEPRECATED_UNIT', 'UNKNOWN_UNIT', 'INCOMPATIBLE_DIMENSION',
-        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED', 'BELOW_ABSOLUTE_ZERO'].includes(e.code)) {
+        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED', 'BELOW_ABSOLUTE_ZERO', 'OUT_OF_RANGE'].includes(e.code)) {
         output({ ok: false, code: e.code, reason: e.reason || e.message });
         process.exitCode = 2;
         return;

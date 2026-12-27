@@ -14,6 +14,8 @@
 //      target = si / targetMultiplier - targetOffset
 //    and are refused when allowAffine is false (mass-balance ratios).
 //  - A temperature below absolute zero is refused in both directions.
+//  - A result that a double cannot hold (Infinity, or 0 for an amount that is
+//    not 0) is refused.
 //  - C62 is a count of things unless the caller states that the number is a
 //    ratio (measurement: 'Dimensionless'): 5 pieces are not 500 percent.
 //  - Deprecated (Rec 20 status D, 71 codes) and marked-for-deletion (status X,
@@ -327,6 +329,13 @@ function convertUnit(value, fromCode, toCode, options = {}) {
   // so -273.15 CEL and -459.67 FAH are exactly zero and still allowed.
   if (from.measurements.includes('Temperature') && siValue < 0) {
     throw new ProfileError('value', `${value} ${fromCode} is below absolute zero`, 'BELOW_ABSOLUTE_ZERO');
+  }
+  // Beyond the range of a double an amount would come out as Infinity, or as 0
+  // although it is there. A temperature may really become 0.
+  for (const result of [converted, siValue]) {
+    const vanished = result === 0 && value !== 0 && !from.measurements.includes('Temperature');
+    if (Number.isFinite(result) && !vanished) continue;
+    throw new ProfileError('value', `${value} ${fromCode} is too ${vanished ? 'small' : 'large'} to convert: the result would come out as ${result}`, 'OUT_OF_RANGE');
   }
 
   return {

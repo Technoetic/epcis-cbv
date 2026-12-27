@@ -489,6 +489,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `convertUnit` | `INCOMPATIBLE_DIMENSION`, `INCOMPATIBLE_MEASUREMENT` | 길이와 무게처럼 서로 다른 양이거나, 단위는 같아 보여도 재는 것이 다릅니다. |
 | `convertUnit` | `AFFINE_RATIO_DISALLOWED` | `--no-affine`을 주었는데 섭씨·화씨처럼 0의 자리가 다른 단위입니다. |
 | `convertUnit` | `BELOW_ABSOLUTE_ZERO` | 절대 영도보다 낮은 온도입니다. |
+| `convertUnit` | `OUT_OF_RANGE` | 값이 너무 크거나 작아 환산할 수 없습니다. 답으로 냈다면 무한대가 되거나, 0이 아닌 양이 0이 됩니다. |
 | `dl` | `CheckDigitMismatch`, `InvalidIdentifier` | 검증 숫자가 틀렸거나 자릿수나 글자가 맞지 않습니다. |
 | `dl` | `GcpLengthRequired` | URN으로 바꾸려면 회사 코드의 길이가 필요합니다. |
 | `dl` | `UnsupportedScheme`, `UnsupportedDomain` | 이 도구가 바꾸지 않는 종류의 번호나 도메인입니다. |
