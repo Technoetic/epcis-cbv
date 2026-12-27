@@ -145,6 +145,13 @@ test('a prefix that only the condition has is asked for, and the events are comp
     assert.equal(eventList.length, found, base);
     assert.deepEqual(decoded(scripts[1]), [JSON.stringify(['two'])]);
   }
+  // A wrong check digit behind the prefix is refused, as from files. No answer
+  // would look like a search that found nothing.
+  for (const [number, wrong] of [['095212340123456784', true], ['095212340123456780', false]]) {
+    const { db } = recorder([queryDocument([PINNED], []), { dl: 'https://id.gs1.org/' }]), asked = db.query({ MATCH_epc: ['dl:00/' + number] });
+    if (wrong) await assert.rejects(asked, e => e.code === 'InvalidInput' && /check digit/.test(e.message));
+    else assert.deepEqual((await asked).epcisBody.queryResults.resultsBody.eventList, []);
+  }
   // A full address needs no prefix, and no second statement.
   const { scripts, db } = recorder([queryDocument([PINNED], [event])]);
   assert.equal((await db.query({ EQ_source_location: ['https://example.com/id/dock'] })).epcisBody.queryResults.resultsBody.eventList.length, 1);

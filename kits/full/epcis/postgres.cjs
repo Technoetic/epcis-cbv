@@ -6,6 +6,7 @@ const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { PINNED, PREDECLARED, TERMS, check, instant, term, ProfileError } = require('./profile.cjs');
 const { compile, queryDocument, values } = require('./query.cjs');
+const { queryInFull } = require('./eventid.cjs');
 const { parseJSON } = require('./input.cjs');
 const { findProgram } = require('./program-path.cjs');
 
@@ -253,10 +254,11 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
             ' events and one read returns at most ' + EVENT_LIMIT + '. ' + NARROW, 'TooLarge');
         });
       const body = doc.epcisBody.queryResults.resultsBody;
-      const rest = Object.fromEntries(parts.filter(here));
-      const prefixes = await withPrefixes(doc['@context'][1], [body.eventList, rest]);
+      const prefixes = await withPrefixes(doc['@context'][1], [body.eventList, filter]);
       if (prefixes) doc['@context'][1] = prefixes;
-      body.eventList = compile(rest, doc['@context'][1])(body.eventList);
+      // Only with its address can a condition turn out to have a wrong number.
+      compile(queryInFull(filter, { context: doc['@context'] }));
+      body.eventList = compile(Object.fromEntries(parts.filter(here)), doc['@context'][1])(body.eventList);
       return doc;
     },
   };
