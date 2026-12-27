@@ -146,8 +146,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `LOT_RECEIPT_MAY_INCLUDE_SERIAL`, `LOT_INPUT_MAY_INCLUDE_SERIAL` | 위와 같은 로트가 수량으로만 도착했거나 공정에 투입됐습니다. | 입고 명세, 투입한 일련번호 |
 | `CLASS_SHIPMENT_WITHOUT_LOT` | 로트 번호 없이 품목으로만 출하했습니다. | 출하 명세의 로트 번호 |
 | `CLASS_WITHOUT_LOT` | 대상 제품은 품목으로만 적혀 있는데 같은 품목의 로트나 일련번호(`other`)가 나갔거나 도착했거나 쓰였습니다. 같은 물건인지 알 수 없습니다. | 빠진 로트 번호 |
-| `LOT_MAY_BE_COUNTED_TWICE` | 같은 로트의 같은 수량이 두 단계, 두 종류의 기록(도크 스캔과 출하 명세), 또는 나간 용기의 내용물과 따로 적은 수량에 있습니다. 한 번 나간 것을 두 번 적었을 수 있습니다. 번호를 없앤 기록(`decommissioning`)과 폐기한 기록(`destroying`)에 같은 수량이 있을 때도 나옵니다. 어느 쪽이든 `lots`의 `notLeft`는 `null`입니다. 없앤 것과 폐기한 것을 더하면 만든 수량보다 많아질 때는 같은 물건으로 보고 한 번만 빼며, 묻지 않습니다. | 출하 명세의 건수, 없앤 것과 폐기한 것이 같은 물건인지 |
-| `LOT_LEFT_MORE_THAN_MADE` | 만든 수량보다 많이 나갔습니다. 돌아온 것은 다시 나갈 수 있고, 나간 것을 다른 공장이 쓴 것은 두 번 세지 않습니다. `eventID`는 수량이 처음 모자란 기록입니다. | 생산 수량, 중복된 출하 |
+| `LOT_MAY_BE_COUNTED_TWICE` | 같은 로트의 같은 수량이 두 단계, 두 종류의 기록(도크 스캔과 출하 명세), 또는 나간 용기의 내용물과 따로 적은 수량에 있습니다. 한 번 나간 것을 두 번 적었을 수 있습니다. 번호를 없앤 기록(`decommissioning`)과 폐기한 기록(`destroying`)에 같은 수량이 있을 때도 나옵니다. 어느 쪽이든 `lots`의 `notLeft`는 `null`입니다. 없앤 것과 폐기한 것을 더하면 만든 수량이나 그 회사로 보낸 수량보다 많아질 때는 같은 물건으로 보고 한 번만 빼며, 묻지 않습니다. | 출하 명세의 건수, 없앤 것과 폐기한 것이 같은 물건인지 |
+| `LOT_LEFT_MORE_THAN_MADE` | 만든 수량보다 많이 나갔거나, 나간 것과 쓴 것과 폐기한 것을 더하면 만든 수량보다 많습니다. 돌아온 것은 다시 나가거나 폐기될 수 있고, 나간 것을 다른 곳에서 쓰거나 폐기한 것은 두 번 세지 않습니다. `eventID`는 수량이 처음 모자란 기록입니다. 폐기했거나 번호를 없앤 수량은 `ended`에 있습니다. | 생산 수량, 중복된 출하, 빠진 반품 기록 |
 | `GONE_BEFORE_SCAN` | 이미 쓰였거나 폐기된 물건이 문서에서는 스캔한 용기 안에 남아 있습니다. 폐기했거나 번호를 없앤 물건을 그 뒤에 다시 스캔, 포장, 투입한 기록이 있을 때도 나옵니다. 수량으로 적은 로트는 폐기하고 남은 수량보다 많이 적힌 기록이 있을 때 나옵니다. 이때 `ended`는 폐기했거나 번호를 없앤 기록의 `eventID`입니다. | 용기에서 꺼낸 기록, 폐기 기록이 맞는지, 같은 번호를 붙인 다른 물건 |
 | `USED_LOT_MAY_REMAIN` | 용기에 담은 로트를 쓴 기록이 있는데, 그 용기에서 꺼낸 것인지 남은 양이 얼마인지 모릅니다. 만든 수량이 쓴 것과 남은 것을 모두 채우면 `notices`에 나옵니다. | 용기에서 꺼낸 기록, 입고 수량 |
 | `UNKNOWN_RECORD_TIME` | 저장 시각을 모르는 기록이 기준 시각 조회에 걸렸습니다. | 저장소의 수신 시각 |
@@ -177,7 +177,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `reason` | 무슨 일인가 |
 |---|---|
-| `LEFT_BY_OTHER_STEP` | 출하가 아닌 방법으로 나갔습니다. 매장에서 팔았거나(`retail_selling`), 소비자에게 내어 줬거나(`dispensing`), 매장 출입구를 지났거나(`entering_exiting`), 수거해 갔습니다(`collecting`). **이것도 이미 나간 물건입니다.** 매장으로 보낸 뒤 그곳에서 팔았으면 `shipped`에도 들어 있으므로 두 번 세지 마세요. 그런 항목은 `alsoShipped`가 `true`이고, 그 수가 옆의 `alsoShipped`에 있습니다. 수량으로 적은 로트는 `lots`의 `notLeft`를 보세요. 두 가지를 모두 뺀 수량입니다. |
+| `LEFT_BY_OTHER_STEP` | 출하가 아닌 방법으로 나갔습니다. 매장에서 팔았거나(`retail_selling`), 소비자에게 내어 줬거나(`dispensing`), 매장 출입구를 지났거나(`entering_exiting`), 수거해 갔습니다(`collecting`). **이것도 이미 나간 물건입니다.** 매장으로 보낸 뒤 그곳에서 팔았으면 `shipped`에도 들어 있으므로 두 번 세지 마세요. 그런 항목은 `alsoShipped`가 `true`이고, 그 수가 옆의 `alsoShipped`에 있습니다. 수량으로 적은 로트는 `lots`의 `notLeft`를 보세요. 보낸 것과 판 것을 모두 뺀 수량이며, 매장으로 보낸 것 중에서 판 것은 한 번만 뺍니다. |
 | `NOT_SEEN_LEAVING` | 만들었지만 나간 기록이 없습니다. `notLeft`와 같은 대상입니다. 로트의 일부만 나갔으면 그 로트도 들어가며, 남은 수량은 `lots`의 `notLeft`에 있습니다. `lastSeen`은 그 물건을 마지막으로 본 장소와 개수입니다. 수량으로 적은 로트는 여러 곳에 나뉘어 있을 수 있어 장소마다 하나로 셉니다. 많은 순서로 다섯 곳까지 나오고, 더 있으면 나머지 장소의 수가 `morePlaces`에 나옵니다. 장소를 모르는 물건은 세지 않습니다. |
 | `CAME_BACK` | 나갔던 물건이 돌아왔고 다시 나간 기록이 없습니다. `shipped`에는 그대로 셉니다. **지금은 돌아온 곳에 있으므로 고객에게 찾기 전에 창고부터 보세요.** 일련번호가 있는 물건만 나옵니다. 수량으로 적은 로트가 돌아왔는지는 `lots`의 `received`를 보세요. |
 | `EARLIER_THAN_REWORK` | 대상 원료가 수리나 재작업에서 들어간 제품입니다. 그 전에 나갔거나 쓰인 것(`eventID`)은 그때 대상 원료가 없었으므로 세지 않았습니다. 재작업 시각이 틀렸다면 이 기록도 대상입니다. |
@@ -196,6 +196,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `LOT_NAMED_WITH_ITS_CONTAINER` | 용기와 그 안의 로트 수량을 한 기록에 함께 적었습니다. 한 번만 셌습니다. |
 | `LOT_AMOUNT_NOT_STATED` | 출하나 도착 기록에 로트는 있는데 수량이 없습니다. |
 | `LOT_UNITS_DIFFER` | 로트를 만든 단위와 내보낸 단위가 다릅니다. 만든 수량과 나간 수량을 비교하지 않았습니다. |
+| `LOT_PLACE_NOT_STATED` | 로트를 보낸 뒤에 쓰거나 팔거나 폐기한 기록에 장소가 없어서, 만든 곳에서 일어난 일로 읽었습니다. `counted`가 그렇게 센 남은 수량(`notLeft`)입니다. 보낸 곳에서 일어난 일이면 `upTo`만큼 남아 있을 수 있습니다. 그 기록에 `readPoint`나 `bizLocation`을 적으면 정해집니다. |
 
 `statusBasis`에는 두 가지가 더 있습니다.
 

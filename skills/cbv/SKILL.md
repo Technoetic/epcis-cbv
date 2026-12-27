@@ -41,7 +41,7 @@ Do not conclude:
 
 ## Units
 
-`unitChecks` counts matched, conflicting and unverified pairs. `UnitMismatch` blocks validation and capture. Keep the original value and unit, and ask the partner. Conversion works only inside one measurement type: a shared dimension is not enough. A count becomes a percentage only with `--measurement Dimensionless`; add it only when the value is a ratio. [Reviewed pairs](../../docs/cbv.md#unit-table)
+`unitChecks` counts matched, conflicting and unverified pairs. `UnitMismatch` blocks validation and capture. `DeprecatedUnit` is a code of an amount that UN/CEFACT gave up, such as `KG` for `KGM`. `unreviewedUnits` lists codes that this tool does not know: say that nobody checked them, not that they are wrong. Keep the original value and unit, and ask the partner. Conversion works only inside one measurement type: a shared dimension is not enough. A count becomes a percentage only with `--measurement Dimensionless`; add it only when the value is a ratio. [Reviewed pairs](../../docs/cbv.md#unit-table)
 
 ## Receipts, only when asked for
 

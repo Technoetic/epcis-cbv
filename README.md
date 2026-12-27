@@ -81,7 +81,7 @@ node scripts/epcis.cjs trace --file 내-문서.json --root "https://id.gs1.org/0
 | 사건마다 `type`, `eventTime`, `eventTimeZoneOffset`. 변환이 아닌 사건은 `action`도 | 위와 같습니다. `eventTime`에는 `Z`나 `+09:00` 같은 시간대가 있어야 합니다. |
 | 물건과 로트의 번호. `https://…`나 `urn:…`으로 시작하는 주소로 적습니다. 사내 번호는 `https://example.com/lot/A100`처럼 회사 도메인 뒤에 붙입니다. | 종료 코드 1과 함께 `expected an absolute URI`가 나옵니다. |
 | 원료와 제품을 잇는 `TransformationEvent`(투입과 산출) | 추적이 원료에서 멈춥니다. 찾는 로트가 다른 사건에도 없으면 `ROOT_NOT_OBSERVED`가 나옵니다. |
-| 상자나 팔레트만 스캔했다면 포장과 해체의 `AggregationEvent` | 출하가 0이 되고 `NO_KNOWN_CONTENTS`가 나옵니다. |
+| 상자나 팔레트만 스캔했다면 포장과 해체의 `AggregationEvent` | 그 안의 제품을 출하로 세지 못하고 `NO_KNOWN_CONTENTS`로 묻습니다. 팔레트에 사내 번호를 붙였다면 번호에 `pallet`이나 `팔레트` 같은 낱말을 넣으세요. 없으면 제품과 구별하지 못해 묻지 않을 수 있습니다. |
 | 출하 사건의 `bizStep`(`shipping`)과 수령 사건의 `bizStep`(`receiving`) | 출하로 세지 않고 `POSSIBLE_SHIPMENT`나 `OBSERVED_WITHOUT_STEP`으로 알립니다. |
 | `eventID` (권장) | 읽을 수는 있지만, 내용이 똑같은 사건 둘을 하나로 세고, 나중에 그 사건을 정정할 수 없습니다. |
 
@@ -91,7 +91,7 @@ node scripts/epcis.cjs trace --file 내-문서.json --root "https://id.gs1.org/0
 eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 ```
 
-표준에 없는 사내 필드는 `ext:machine`처럼 접두사를 붙이고 그 접두사를 `@context`에 적어야 읽습니다. `--root`의 번호가 파일에 없으면 `ROOT_NOT_OBSERVED`가 나오고, 비슷한 번호가 있으면 `candidates`에 보여 줍니다.
+표준에 없는 사내 필드는 `ext:machine`처럼 접두사를 붙이고 그 접두사를 `@context`에 적어야 읽습니다. `--root`의 번호가 파일에 없으면 `ROOT_NOT_OBSERVED`가 나오고, 비슷한 번호가 있으면 `candidates`에 보여 줍니다. 같은 로트를 `RM-77`과 `rm77`처럼 두 가지로 적은 기록이 섞여 있으면 `IDENTIFIER_ALMOST_THE_SAME`으로 묻습니다.
 
 <a name="install"></a>
 
@@ -127,7 +127,7 @@ node scripts/install.cjs --host claude --project ../my-mes-db --scaffold --profi
 
 ## 결과 읽는 법
 
-**경고와 함께 나온 0은 "없음"이 아닙니다.** 로트 번호를 잘못 쳐도, 포장 기록이 빠져도 `shipped`는 0이 됩니다. 숫자보다 `reviewRequired`를 먼저 보세요.
+**경고와 함께 나온 0은 "없음"이 아닙니다.** 로트 번호를 잘못 쳐도, 포장 기록이 빠져도 `shipped`는 0이 됩니다. 숫자보다 `reviewRequired`를 먼저 보세요. 파일만으로는 알 수 없어 경고 없이 0이 나오는 경우도 있습니다([어떤 경우인가](docs/results.md#no-warning)).
 
 | 보이는 것 | 뜻 |
 |---|---|
@@ -178,7 +178,7 @@ node scripts/install.cjs --host claude --project ../my-mes-db --scaffold --profi
 | 읽습니다 | 범위 |
 |---|---|
 | EPCIS 2.0 파일 | JSON과 JSON-LD. 파일마다 4 MiB, 한 번에 16개. 사건은 일반 문서 1,000건, 조회 결과 문서 10,000건까지 |
-| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`, 회사 도메인으로 쓴 것 포함)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. 사내 번호 주소는 한글과 퍼센트 표기, 서버 이름의 대소문자만 다르면 같은 번호로 봅니다. |
+| 물건과 장소의 번호 | GS1 Digital Link(`https://id.gs1.org/…`, 회사 도메인으로 쓴 것 포함)와 EPC URN(`urn:epc:…`). 같은 물건이면 이어서 추적합니다. 사내 번호 주소는 한글과 퍼센트 표기, 서버 이름의 대소문자만 다르면 같은 번호로 봅니다. 번호의 대소문자, 구분 기호, 숫자 앞의 0이 다르면 다른 번호로 세고, 같은 것인지 묻습니다. |
 | 데이터베이스 | 같은 컴퓨터의 PostgreSQL 17 |
 
 | 하지 않습니다 | 대신 쓸 것 |
@@ -305,13 +305,13 @@ node scripts/epcis.cjs contracts auditUnit --code KGM --code 84  # 종료 코드
 node scripts/epcis.cjs contracts identifierRetirementChain --term-group BizStep --term shipping
 node scripts/epcis.cjs contracts queryWindowDisclosure --file kits/full/examples/epcis/r7.json --where kits/full/examples/epcis/r7-query.json
 node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json
-node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --min 2 --max 8  # 종료 코드 2
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --min 2 --max 8 --uom CEL  # 종료 코드 2
 node scripts/epcis.cjs contracts conformanceSuite
 node scripts/epcis.cjs contracts evidenceCoverage
 node scripts/epcis.cjs contracts tableReport
 ```
 
-`>`가 있는 예는 결과를 파일로 저장합니다. Windows PowerShell 5.1에서는 [다른 방법으로 저장](docs/results.md#save)하세요. `auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예가 2로 끝나는 것은 13시 10분부터 13시 40분까지의 온도가 `--max 8`을 넘었기 때문입니다. `--min`과 `--max`에는 제품의 허용 범위를 적습니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에, `expectedEventCoverage`의 예는 [기록 완전성 안내](docs/expected-event-coverage.md)에 있습니다.
+`>`가 있는 예는 결과를 파일로 저장합니다. Windows PowerShell 5.1에서는 [다른 방법으로 저장](docs/results.md#save)하세요. `auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예가 2로 끝나는 것은 13시 10분부터 13시 40분까지의 온도가 `--max 8`을 넘었기 때문입니다. `--min`과 `--max`에는 제품의 허용 범위를, `--uom`에는 그 범위의 단위를 적습니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에, `expectedEventCoverage`의 예는 [기록 완전성 안내](docs/expected-event-coverage.md)에 있습니다.
 
 </details>
 
