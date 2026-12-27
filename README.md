@@ -245,7 +245,7 @@ node scripts/epcis.cjs capacity --lines 10 --rate 1 --days 300 --years 15 --disk
 | `hash` | 사건 내용의 표준 해시 계산과 대조 | [해시](docs/epcis.md#hash) |
 | `fold` | 특정 시점에 알고 있던 이력 재구성 | [시점 재구성](docs/epcis.md#fold) |
 | `dl` | 식별자 표기 변환과 검사 | [식별자 변환](docs/epcis.md#dl) |
-| `dte` | 증명서 봉투, SD-JWT 선택적 공개, 대조, 식별자 가리기 | [서명과 가리기](docs/signing.md) |
+| `dte` | 증명서 봉투 만들기와 확인, 서명을 유지한 채 일부만 보여 주기(SD-JWT), 식별자 가리기 | [서명과 가리기](docs/signing.md) |
 | `check` | 데이터베이스 프로젝트의 24개 항목 점검 | [통제 항목](docs/controls.md) |
 | `scaffold`, `capacity` | 키트 복사, 용량 어림 | [PostgreSQL 17 키트](#profiles) |
 | `capture`, `serve` | DB에 저장, 로컬 실습용 HTTP | [DB와 HTTP](docs/epcis.md#postgres) |
@@ -280,10 +280,10 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 | 단위 | `convertUnit`, `auditUnit` | 같은 측정 유형 안에서 환산, 폐기된 단위 코드 찾기 |
 | 식별자·조회 | `identifierRetirementChain` (연구) | 옛 표기에 대응하는 새 표기 제안 |
 | 식별자·조회 | `queryWindowDisclosure` (연구) | 조회에 적용한 조건과 잘린 건수 표시 |
-| 분석 | `lotCooccurrence` (연구) | 함께 쓰인 원료·설비 찾기. 원인이라는 증거는 아닙니다. |
+| 분석 | `lotCooccurrence` (연구) | 함께 쓰인 원료·설비 찾기. 원인이라는 증거는 아닙니다. 우연인지 견주려면 `--null-control`을 더합니다 ([안내](docs/epcis.md#null-control)). |
 | 분석 | `sensorTraceAnomaly` (연구) | 온도 등 측정값이 허용 범위를 벗어난 구간과 튀는 구간 찾기 ([쓰는 법과 한계](docs/sensor-benchmark.md#sensor-reference)) |
 | 분석 | `expectedEventCoverage` (연구) | 선언한 예상 사건 수와 읽은 원본 기록 대조 ([안내](docs/expected-event-coverage.md)) |
-| 분석 | `partnerReconcile`, `snapshotRevisit` (연구) | 거래처·스냅샷 간 설명된 차이와 미설명 충돌 대조 ([안내](docs/epcis.md#reconcile)) |
+| 분석 | `partnerReconcile`, `snapshotRevisit` (연구) | 거래처와 우리가 가진 기록, 또는 어제와 오늘 내보낸 기록이 사건마다 같은지 견주기 ([안내](docs/epcis.md#reconcile)) |
 | 도구 자체 점검 | `conformanceSuite`, `evidenceCoverage`, `tableReport` (연구) | 검사 규칙과 어휘·단위표가 온전한지 확인 |
 
 </details>

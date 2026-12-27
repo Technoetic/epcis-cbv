@@ -62,6 +62,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 
 선택 기능 `--score-axes`에서 분리된 시계열의 `axes.L`은 `null`입니다. 개별 구간과 이상 구간은 각 구간의 길이를 사용합니다. 보조 지표 `z`의 보정 분포에는 같은 호출의 여러 구간 또는 명시한 보정 표본이 들어갈 수 있습니다. 기본 점수와 경보에는 영향을 주지 않습니다. 이 합성 사례로 현장 오탐률을 추정할 수 없습니다.
 
+<a id="v0140-focus"></a>
 ## v0.14.0 접두사 단조 FOCuS 온라인 탐지와 간격 가중 통계
 
 기존 k-NN 및 이동 중앙값/MAD 메서드의 임계값과 수치는 그대로 유지하면서, 인과형 온라인 변화점 탐지기 **`focus-online`**(Dilillo 외 `arXiv:2312.08817` Poisson-FOCuS 및 Romano 외 `arXiv:2110.08205` / JMLR 2023 Gaussian-FOCuS 패턴)과 불규칙 표본용 **`--interval-weighted`** 통계(`arXiv:1304.6616`)를 옵트인으로 추가했습니다.
@@ -147,7 +148,7 @@ v0.17.0까지 `focus-online`은 처음 6개 표본으로 잰 수준과 잡음을
 오경보를 줄인 값은 작은 변화를 놓치는 것입니다. 잡음 0.3도에서 1.05도 오른 7표본은 세 번에 한 번꼴로만 찾습니다. 다음 경우에는 통계 신호에 기대지 말고 `--min`·`--max`를 쓰세요.
 
 - 잡음의 표준편차가 0.5도를 넘거나, 찾으려는 변화가 잡음의 서너 배보다 작을 때.
-- 제상처럼 정상인데도 온도가 주기적으로 오르는 냉장고. 두 방법 모두 제상을 이상으로 표시합니다.
+- 제상처럼 정상인데도 온도가 주기적으로 오르는 냉장고. 두 방법 모두 제상을 이상으로 표시합니다. 제상이 세 번 넘게 되풀이된 기록이면 [`--periodic-defrost`](#periodic-defrost)로 뺄 수 있습니다.
 - 표본이 100개를 넘는 기록에 `knn` 기본값을 쓸 때. 이탈이 없어도 절반쯤에서 경보가 나옵니다. k-NN의 기본값과 점수는 이번에 바꾸지 않았습니다.
 
 <a id="source-audit"></a>
@@ -186,11 +187,59 @@ JSON은 표준 출력에 남고, 검토 사유는 표준 오류로 알립니다.
 변한 대조군은 한 계열/경보 1건입니다. 합성 실험이며 실제 현장 오경보율이나 개선율을 뜻하지 않습니다.
 
 <a id="v0170-sensor"></a>
-## v0.17.0 주기 제상 분리, PDRS 선형 분할, 다중 센서 드리프트 및 VUS 지표
+## 제상 주기 빼기, 두 센서 견주기, 구간으로 나누기
 
-기존 6개 벤치마크 메서드(`knn-current-default`, `knn-current-tuned`, `knn-no-overlap`, `rolling-median-mad`, `focus-online`, `knn-score-z`)의 임계값과 수치는 그대로 유지하면서 아래 옵트인 기능과 관찰 지표를 추가했습니다.
+셋 다 옵션을 주었을 때만 합니다. **제품의 허용 범위를 알면 먼저 [`--min`과 `--max`](#sensor-reference)를 주세요.** 범위는 언제나 기록된 값과 견주므로 아래 옵션을 함께 써도 판정이 달라지지 않습니다.
 
-- **`--periodic-defrost` (`focus-periodic-defrost`)**: 멀티-인스트루먼트 GLS + Baluev 분석적 FAP 상한(`arXiv:0711.0330`, `arXiv:2608.20436`)과 1-노름(L1)·위상 폴딩 주기 중앙값(`arXiv:2405.12324`)으로 반복 제상 주기를 분리합니다. 합성 holdout 12건에서 `focus-periodic-defrost`(임계값 10)는 이탈 재현율 1.0000(4/4), 오경보 0건(정밀도 1.0000)을 기록했습니다. 주기 추정이 전체 창을 사용하므로 `prefixMonotonic`은 `false`로 보고합니다.
-- **`--method pdrs-linear`**: `O(N)` 단일 패스 버스트 분할(`arXiv:2605.02843`)입니다. 합성 holdout 12건(임계값 2.5)에서 재현율 1.0000(4/4), 정밀도 0.4000(출하당 오경보 0.5000)입니다.
-- **`--cross-sensor-drift`**: 같은 측정 유형·성분·단위를 공유하는 명시적 다중 `deviceID` 계열의 겹치는 구간(공백 건너뛰기 없음)에서 상관·오프셋·앙상블 잔차를 비교해(`arXiv:2505.06368`, `arXiv:2502.15074`) 공통 이탈(`corroborated_excursion`)과 단일 기기 드리프트(`single_device_drift`, `SINGLE_DEVICE_DRIFT` 경고)를 구분합니다.
-- **`vusMetrics`**: [Paparrizos 외 PVLDB 2022](https://doi.org/10.14778/3551793.3551830)의 수학 정의를 클린룸으로 구현한 VUS-ROC / VUS-PR 구간 지표(양성 라벨 출하 기준)를 `benchmark-sensor.cjs` 관찰 블록으로 기록합니다. 합성 비교 수치이며 실제 현장 성능이나 제품 적합성 판정이 아닙니다.
+```sh
+# 예제에는 되풀이되는 주기가 없어 아무것도 빼지 않습니다
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --periodic-defrost
+# 기기가 하나뿐이라 견주지 못했다고 알립니다
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --cross-sensor-drift
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method pdrs-linear
+```
+
+<a id="periodic-defrost"></a>
+### 제상 주기 빼기 (`--periodic-defrost`)
+
+제상처럼 일정한 간격으로 되풀이되는 오르내림을 찾아 뺀 다음 이상을 찾습니다. 측정값이 18개 이상이고, 같은 주기가 세 번 이상이면서 보일 수 있던 네 번 가운데 세 번꼴로 나타났을 때만 뺍니다. 뺀 주기는 `PERIODIC_CYCLE_REMOVED`로, 판단하기에 값이 모자란 기록은 `PERIODIC_CYCLE_NOT_JUDGED`로 알립니다.
+
+**무엇이 되풀이되는지는 이 도구가 모릅니다.** 두 시간마다 열리는 문이나 밤마다 멈추는 냉장고도 주기로 보고 뺍니다. 알림의 `highest`(그 주기 안에서 기록된 최고값)가 제상으로 볼 만한 온도인지 확인하세요. 몇 번 되풀이되기 전에 끝난 짧은 기록에서는 제상이 그대로 이상으로 나옵니다. 주기를 찾을 때 기록 전체를 보므로 `prefixMonotonic`은 `false`입니다.
+
+<a id="cross-sensor"></a>
+### 두 센서 견주기 (`--cross-sensor-drift`)
+
+센서를 둘 이상 달았을 때 두 기기의 값이 서로 벌어졌는지 봅니다. 같은 사건에 적혔거나, 같은 물건과 함께 있거나, 같은 장소에 있던 동안의 값만 견줍니다. 그동안의 값이 기기마다 네 개 이상 있어야 합니다. 결과는 `crossSensorAudit`에 있습니다.
+
+| `status` | 뜻 |
+|---|---|
+| `consistent` | 함께 있던 동안 차이가 한계보다 작습니다. |
+| `single_device_drift` | 두 기기의 값이 한계 이상 벌어졌습니다. 처음부터 일정하게 다른 것도 들어갑니다. `SINGLE_DEVICE_DRIFT`로 알립니다. 어느 기기가 맞는지는 이 값으로 알 수 없습니다. |
+| `corroborated_excursion` | 두 기기가 함께 같은 방향으로 평소 수준을 벗어났습니다. |
+| `not_judged` | 판단할 한계가 없습니다. 온도가 아닌 측정에는 `--drift-threshold`를 주어야 합니다. |
+| `insufficient_overlap` | 함께 있던 동안의 값이 모자랍니다. |
+
+한계는 섭씨와 켈빈에서 1.5도, 화씨에서 2.7도이고 `--drift-threshold`로 바꿉니다. 견주지 못한 기기는 `DEVICES_NOT_COMPARED`로, 일부만 견준 기기는 `COMPARED_IN_PART`로 알립니다. 이 알림이 있는 기기를 '벌어지지 않았다'고 읽지 마세요.
+
+<a id="pdrs-linear"></a>
+### 구간으로 나누기 (`--method pdrs-linear`)
+
+기록을 평소보다 높거나 낮은 구간으로 나눕니다. 평소 수준을 기록 전체의 중앙값으로 잡으므로 다음은 찾지 못합니다.
+
+- 절반 넘게 높았던 기록. 오히려 정상이던 구간이 낮다고 나옵니다.
+- 천천히 오르는 온도. 여섯 시간 동안 4도에서 20도로 고르게 오르는 합성 기록은 `knn`과 `focus-online`도 찾지 못했고, `--min`과 `--max`를 주어야 나왔습니다.
+
+`knn`에서만 쓰는 옵션(`--k`, `--window-size`, `--step`, `--distance` 등)을 함께 주면 1로 끝납니다.
+
+### 벤치마크 결과
+
+[위와 같은](#v0140-focus) 합성 출하 12건(이탈 4건)에서 잰 값입니다. 다른 여섯 방법의 수치는 그대로입니다.
+
+| 방법 | 임계값 | 이탈 탐지 | 경보 | 그중 오경보 | 정밀도 | 출하당 오경보 |
+|---|---:|---:|---:|---:|---:|---:|
+| `focus-periodic-defrost` (`focus-online`에 `--periodic-defrost`) | 10 | 4/4 | 4 | 0 | 1.0 | 0 |
+| `pdrs-linear` | 2.5 | 4/4 | 10 | 6 | 0.4 | 0.5 |
+
+`pdrs-linear`의 오경보 6건은 모두 제상입니다. 이 자료의 제상은 모두 정확히 표본 12개마다 한 번이고, 제상과 이탈이 한 출하에 함께 있는 경우가 없습니다. 실제 냉장고에서도 이렇다는 뜻이 아닙니다.
+
+`vusMetrics`는 임계값 하나가 아니라 여러 임계값과 경계의 여유를 함께 보는 지표([Paparrizos 외, PVLDB 2022](https://doi.org/10.14778/3551793.3551830))입니다. 이탈이 있는 4건에서 VUS-ROC와 VUS-PR은 `rolling-median-mad` 0.80과 0.57, `focus-online` 0.84와 0.73, `focus-periodic-defrost` 0.82와 0.71, `pdrs-linear` 0.77과 0.71입니다. 이 4건에는 제상이 없어 `--periodic-defrost`의 효과는 여기서 보이지 않습니다.

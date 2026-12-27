@@ -16,6 +16,7 @@
 - **현장 수집기**: 거절된 행을 이유와 함께 따로 두고 나머지를 계속 보냅니다. 다른 컴퓨터의 데이터베이스에 연결하려면 `sslmode=verify-full`이 필요합니다.
 - **파일 점검**: `check`가 행 수준 보안을 켠 뒤에 만든 공장 테이블, 소유자의 권한으로 읽는 뷰, 대기 시간이 없는 SQLite 연결, `fsync = off`를 찾습니다. [통제 항목](controls.md)
 - **기대 사건 수**: `expectedEventCoverage`가 다른 표기로 적힌 로트와 업무 단계도 세고, 읽지 못한 번호가 있으면 빠졌다고 하지 않습니다. [기록 완전성](expected-event-coverage.md)
+- **v0.17.0의 선택 기능**: 일부만 보여 주는 서명, 두 기록 대조, 우연히 함께 나온 짝 가려내기, 제상 주기와 두 센서 견주기, PROV-JSON, 여러 문서 검사의 잘못을 고쳤습니다. v0.17.0으로 낸 결과가 있으면 [다시 할 일](releases/v0.18.0.md#v0170-options)을 보세요.
 
 ## [v0.17.0](releases/v0.17.0.md)
 
@@ -23,7 +24,7 @@
 
 - **SD-JWT 선택적 공개**: `dte sd-sign`·`sd-disclose`·`sd-verify`로 발행자 Ed25519 서명을 깨뜨리지 않고 일부 필드만 가려 전달·검증합니다. [사용법](signing.md#sd-jwt)
 - **센서 주기 제상·드리프트·PDRS·VUS**: `sensorTraceAnomaly`에 `--periodic-defrost`, `--method pdrs-linear`, `--cross-sensor-drift`를, 벤치마크에 클린룸 VUS-ROC/VUS-PR 지표를 더했습니다. [벤치마크](sensor-benchmark.md#v0170-sensor)
-- **동시 출현 통계 통제**: `lotCooccurrence --null-control`이 `pairReadiness`, 시드 치환 귀무 분포, FAERS형 LLR을 보고합니다. [사용법](epcis.md#reconcile)
+- **동시 출현 통계 통제**: `lotCooccurrence --null-control`이 `pairReadiness`, 시드 치환 귀무 분포, FAERS형 LLR을 보고합니다. [사용법](epcis.md#null-control)
 - **다자·스냅샷 대조, PROV-JSON, SHACL-DS**: `contracts partnerReconcile`·`snapshotRevisit`, `--format prov-json`, `verify-shacl.py --dataset`을 추가했습니다. [대조 안내](epcis.md#reconcile) · [SHACL-DS](shacl-diagnostic.md#shacl-ds)
 
 ## [v0.16.0](releases/v0.16.0.md)

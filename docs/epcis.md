@@ -454,18 +454,68 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 GS1이 공개한 JSON Schema와 SHACL 파일로 따로 검사하는 [파이썬 프로그램](shacl-diagnostic.md)도 있습니다. 선택 사항이며 `validate`나 GS1 인증을 대신하지 않습니다.
 
 <a id="reconcile"></a>
-## 다자·스냅샷 대조, 동시 출현 통계 통제, W3C PROV-JSON (v0.17.0)
+## 두 벌의 기록 견주기
 
-모두 옵트인 기능이며 기본 출력과 PostgreSQL 17 스키마는 바꾸지 않습니다.
+거래처와 우리가 함께 가진 기록이나, 어제와 오늘 저장소에서 내보낸 기록을 사건 하나하나 견줍니다. 적는 방법만 다른 것과 내용이 다른 것을 갈라 보여 줍니다.
 
 ```sh
-node scripts/epcis.cjs contracts partnerReconcile --left partner-a.json --right partner-b.json --clock-skew-sec 60 --unit-tolerance 0.001 --fail-on-review
-node scripts/epcis.cjs contracts snapshotRevisit --before day1.json --after day2.json --fail-on-review
+node scripts/epcis.cjs contracts partnerReconcile --left partner-a.json --right partner-b.json --fail-on-review
+node scripts/epcis.cjs contracts snapshotRevisit --before kits/full/examples/epcis/r7.json --after kits/full/examples/epcis/r7.json --after kits/full/examples/epcis/r7-correction.json --fail-on-review
+```
+
+**번호(`eventID`)가 같은 사건끼리 견줍니다.** 같은 사건을 두 곳이 나눠 가졌을 때 쓰세요. 우리 회사의 출하와 거래처의 입고는 서로 다른 사건이라 짝이 되지 않습니다. 출하와 입고를 이어 보려면 두 문서를 함께 `trace`에 넣습니다. 번호가 없는 사건은 내용이 똑같을 때만 짝이 됩니다.
+
+둘째 명령은 예제 문서를 어제 것으로, 거기에 정정 문서를 더한 것을 오늘 것으로 견줍니다. 사건 하나가 취소되고 대신할 사건이 하나 생겼으므로 `matched` 7건, `explainedDifferences` 1건, `appeared` 1건이 나오고 0으로 끝납니다.
+
+| 결과 | 담긴 것 |
+|---|---|
+| `matched` | 양쪽이 같은 말을 하는 사건입니다. 글자까지 같으면 `exact`, 적는 방법만 다르면 `explained`입니다. |
+| `explainedDifferences` | 까닭을 아는 차이와 그 까닭입니다. 번호를 URN과 주소로 다르게 적은 것, 같은 양을 다른 단위로 적은 것, 허용 범위 안의 시각 차이, 한쪽이 취소한 사건이 들어갑니다. |
+| `unexplainedConflicts` | 번호는 같은데 내용이 다른 사건입니다. `differences`에 필드마다 양쪽의 값이 있습니다(사건마다 10개까지). |
+| `appeared`, `vanished` | 한쪽에만 있는 사건입니다. `appeared`는 오른쪽이나 나중 것에만, `vanished`는 왼쪽이나 이전 것에만 있습니다. |
+| `withdrawnOnBoth` | 양쪽이 모두 취소한 사건입니다. |
+| `catalogRelationship` | 지금 쓰는 사건 번호의 관계입니다. `equal`은 같음, `subset`은 왼쪽(이전) 것이 오른쪽(나중)에 모두 있음, `superset`은 그 반대, `disjoint`는 겹치지 않음입니다. `overlapping`은 일부만 겹치거나 내용이 어긋난 사건이 있다는 뜻입니다. |
+| `checked` | 점검마다의 결과입니다. 볼 것이 없던 점검은 `skipped`입니다. |
+
+어디까지 같다고 볼지는 두 옵션으로 정합니다.
+
+- `--clock-skew-sec 60`: 이 초 안의 시각 차이는 시계가 어긋난 것으로 봅니다. 그 안이라도 같은 물건에 관한 두 사건의 순서가 양쪽에서 다르면 `EVENT_ORDER_EXCHANGED`로 알립니다. 순서가 다르면 추적이 물건을 다른 곳에 두기 때문입니다.
+- `--unit-tolerance 0.001`: 단위를 맞춘 뒤 양의 0.1%까지는 같은 것으로 봅니다. 개수는 하나라도 다르면 다른 것입니다. 온도는 섭씨로 바꿔 견주며, 1도보다 0에 가까운 온도에서는 1도의 0.1%까지입니다.
+
+저장소가 받은 시각(`recordTime`)은 저장소마다 다르므로 견주지 않습니다.
+
+`partnerReconcile`은 내용이 어긋난 사건 말고도 한쪽에만 있는 사건과, 한쪽이 취소했는데 다른 쪽이 아직 쓰는 사건을 알립니다. `snapshotRevisit`은 새로 생기거나 새로 취소한 사건은 알리지 않고, 취소 기록 없이 사라지거나 되살아난 사건을 알립니다. `--fail-on-review`를 주면 확인할 것이 있을 때 2로 끝납니다. 한쪽에 사건이 하나도 없으면 견줄 수 없으므로 3으로 끝납니다. 이유와 할 일은 [결과 읽는 법](results.md#reconcile)에 있습니다.
+
+<a id="null-control"></a>
+### 우연히 함께 나온 짝 가려내기
+
+`lotCooccurrence`는 함께 나온 짝을 모두 늘어놓습니다. 기록이 많으면 아무 관계가 없어도 여러 번 함께 나오는 짝이 생깁니다. `--null-control`은 그 짝이 우연보다 자주 함께 나왔는지 견줍니다.
+
+```sh
 node scripts/epcis.cjs contracts lotCooccurrence --file kits/full/examples/epcis/r7.json --null-control --seed 42 --min-independent-runs 3
+```
+
+먼저 같은 물건, 같은 작업 지시나 출하·입고 문서, 같은 변환으로 이어진 사건을 한 번의 작업으로 묶습니다. 한 작업을 여러 사건으로 적었다고 여러 번 본 것이 되지는 않습니다. 그다음 원료, 설비, 공급사를 작업 사이에서 무작위로 바꿔 놓기를 200번(`--permutations`) 되풀이해, 그만큼 강한 짝이 우연히 나오는 비율을 셉니다. 같은 `--seed`는 같은 답을 냅니다.
+
+| `pairReadiness` | 뜻 |
+|---|---|
+| `no_claim` | 한 사건, 한 번의 작업이나 한 문서에서만 함께 나왔습니다. 아무 말도 할 수 없습니다. |
+| `preliminary` | 두 번 이상이지만 `--min-independent-runs`(기본 3)보다 적습니다. |
+| `corroborated` | 그 수 이상의 작업에서 함께 나왔습니다. 이것만으로는 우연인지 알 수 없습니다. |
+
+**신호로 볼 것은 `disproportionalitySignal`이 `true`인 짝입니다.** `corroborated`이면서 `adjustedPValue`가 0.05 이하인 짝입니다. 이 값은 견준 짝을 모두 함께 따지므로, 아무 관계가 없는 자료라면 100벌 가운데 많아야 5벌쯤에서 신호가 나옵니다. `empiricalPValue`는 짝 하나만 본 값이라, 짝이 많으면 우연히 작은 값이 여럿 나옵니다.
+
+신호도 원인이나 오염의 증거는 아닙니다. 늘 같은 설비를 쓰는 공정이나 같은 주에 연 로트는 다른 까닭 없이도 자주 함께 나옵니다. 위 예제는 작업이 적어 견줄 짝이 없으므로 `NULL_CONTROL_NOT_POSSIBLE`로 알립니다. 이때 신호가 0건인 것은 관계가 없다는 뜻이 아닙니다.
+
+<a id="prov-json"></a>
+### 결과를 PROV-JSON으로 내보내기
+
+`validationReceipt`, `judgmentProfile`, `partnerReconcile`, `snapshotRevisit`에 `--format prov-json`을 주면 어느 문서로 언제 무엇이 만든 결과인지를 [PROV-JSON](https://www.w3.org/submissions/prov-json/)으로 적습니다. 다른 도구가 만든 출처 기록과 합칠 때 쓰세요.
+
+```sh
 node scripts/epcis.cjs contracts validationReceipt --file kits/full/examples/epcis/r7.json --format prov-json
 ```
 
-- **`partnerReconcile` (`--left` / `--right`)**: 두 거래처 문서 집합을 대조해 `matched`, `appeared`, `vanished`, `explainedDifferences`(EPC URN↔Digital Link 표기 동일, `--clock-skew-sec` 이내 시차, Rec 20 단위 환산 일치, `errorDeclaration` 철회)와 `unexplainedConflicts`(`nUnexplained`, `needsConfirmation`)를 분리합니다. 집합 관계(`catalogRelationship`: `equal|subset|superset|disjoint|overlapping`)와 실행한 점검별 결과(`checked[]`)를 함께 남깁니다.
-- **`snapshotRevisit` (`--before` / `--after`)**: 이전 스냅샷과 이후 스냅샷을 비교합니다. `errorDeclaration` 없이 기존 유효 사건이 사라지면 `UNEXPLAINED_VANISHED` 충돌로 표시하고 `needsConfirmation: true`로 올립니다.
-- **`lotCooccurrence --null-control`**: 단일 맥락 쌍은 `pairReadiness: "no_claim"`으로 낮추고, `--min-independent-runs`(기본 3) 이상 반복된 쌍은 결정론적 시드(`--seed`) 치환 귀무 분포(`empiricalPValue`, `permutationNullMean`)와 FAERS형 로그우도비(`llr`, `llrNull95`)를 함께 계산합니다. 통계 필터일 뿐 인과·오염의 증거가 아닙니다.
-- **`--format prov-json`**: `validationReceipt`, `judgmentProfile`, `partnerReconcile`, `snapshotRevisit` 결과를 W3C PROV-JSON(`prefix`, `entity`, `activity`, `agent`, `wasGeneratedBy`, `used`, `wasDerivedFrom`, `wasAssociatedWith`)으로 감싸 내보냅니다. [참고문헌](references.md#evidence-v0170)
+- 결과 전체는 결과 엔티티의 `prov:value`에 글자로 들어 있습니다. 읽어서 `JSON.parse`하면 옵션 없이 낸 결과와 같습니다. `tool:digest`는 그 결과의 해시입니다.
+- 같은 문서는 어느 기록에서나 이름이 같습니다. 여러 기록을 합치면 같은 문서에서 나온 결과가 한 문서로 이어집니다.
+- PROV-JSON은 2013년에 W3C에 제출된 형식이고 W3C 권고안은 아닙니다. 필드의 뜻은 권고안인 [PROV-DM](https://www.w3.org/TR/prov-dm/)에 있습니다. 확인한 것은 [참고문헌](references.md#evidence-v0170)에 적었습니다.

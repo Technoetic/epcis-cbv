@@ -370,8 +370,11 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | `LIMIT_EXCEEDED` | 값이 `--min`과 `--max` 밖입니다. 가장 멀리 벗어난 값은 `extreme`에 있습니다. |
 | `KNN_DISTANCE` | 같은 측정의 다른 값들과 많이 떨어져 있습니다. |
 | `FOCUS_CHANGEPOINT` | 값의 평균이 바뀐 것으로 보입니다. |
+| `PDRS_SEGMENT` | `--method pdrs-linear`에서, 기록 전체의 중앙값과 많이 다른 구간입니다. 절반 넘게 높았던 기록이면 정상이던 구간이 `down`으로 나옵니다. |
 | `TIME_GAP` | 측정 간격이 평소보다 깁니다. |
 | `UNIT_GAP` | 한 장치가 같은 측정을 여러 단위로 보고했습니다. 값을 이어서 비교하지 않았습니다. |
+
+`--periodic-defrost`로 주기를 뺀 뒤에 찾은 것에는 `corrected: true`가 붙습니다. 기록된 값은 `recorded`에 있습니다.
 
 | `alerts`의 `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
@@ -392,6 +395,11 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
 | `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
 | `REFERENCE_SENSOR_ALARM` | `--baseline-from`으로 준 기록에서 센서가 경보나 오류를 알렸습니다. | 정상일 때의 기록이 맞는지 |
+| `SINGLE_DEVICE_DRIFT` | 함께 있던 두 기기의 값이 한계 이상 벌어졌습니다(`--cross-sensor-drift`). 기기, 차이, 시간은 `examples`에 있습니다. | 두 기기를 모두 확인. 어느 쪽이 맞는지는 이 값으로 알 수 없습니다. |
+| `DEVICES_NOT_COMPARED` | 같은 물건이나 장소에서 같은 측정을 함께 잰 다른 기기가 없어 견주지 못했습니다. 다른 측정은 견줬으면 `notices`에 나옵니다. | 기기 번호, 단위, 장소, 시각 |
+| `COMPARED_IN_PART` | 기기의 값 가운데 일부만 견줬습니다. 절반 넘게 견줬으면 `notices`에 나옵니다. | 견주지 못한 시간의 다른 기록 |
+| `DRIFT_THRESHOLD_NOT_STATED` | 온도가 아닌 측정이라 얼마나 벌어져야 문제인지 알 수 없어 판단하지 않았습니다. 다른 측정은 판단했으면 `notices`에 나옵니다. | `--drift-threshold`를 기록의 단위로 |
+| `PAIRS_NOT_COMPARED` | 기기의 짝이 20,000개를 넘어 나머지는 견주지 않았습니다. | `--root`나 기간으로 기기를 줄이기 |
 
 | `notices`의 `reason` | 무슨 일인가 |
 |---|---|
@@ -407,6 +415,10 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | `READINGS_OUTSIDE_WINDOW` | 정한 기간 안에 쟀지만 사건 시각이 기간 밖이라 쓰지 않은 측정값이 있습니다. 한계를 주었으면 이것 대신 `NOT_COMPARED`에 셉니다. |
 | `READINGS_OF_A_PLACE` | `--root`를 주었으므로, 물건을 적지 않은 장소의 측정값은 답에 넣지 않았습니다. 냉장고나 창고의 기록이면 `--root` 없이 다시 확인하세요. |
 | `PAUSES_TAKEN_AS_USUAL` | 전체로 보면 긴 공백이지만 그 앞의 간격도 길어서 `focus-online`이 이상으로 보지 않았습니다. |
+| `PERIODIC_CYCLE_REMOVED` | 되풀이되는 주기를 빼고 이상을 찾았습니다. 주기, 진폭, 횟수와 그 안에서 기록된 최고값(`highest`)과 최저값이 `examples`에 있습니다. `highest`가 제상으로 볼 만한 온도인지 확인하세요. |
+| `PERIODIC_CYCLE_NOT_JUDGED` | 값이 모자라거나 재는 간격이 맞지 않아 주기가 있는지 판단하지 못했습니다. 아무것도 빼지 않았으므로 제상이 이상으로 나왔을 수 있습니다. |
+
+주기를 어떻게 보았는지는 `series[].periodicDefrost.reason`에 있습니다. `PERIODIC_CYCLE_DETECTED`는 주기를 찾아 뺀 것입니다. `NON_REPEATING_EXCURSION`, `BELOW_BALUEV_SIGNIFICANCE`, `LOW_AMPLITUDE_RIPPLE`, `BELOW_L1_REDUCTION`, `CONSTANT_SERIES`는 찾아보았지만 주기로 볼 만한 것이 없던 것입니다. `INSUFFICIENT_POINTS_FOR_PERIODICITY`, `INSUFFICIENT_SPAN`, `EMPTY_FREQUENCY_BAND`, `SAMPLING_WINDOW_ALIAS`는 이 기록으로는 주기를 알 수 없는 것이며 `PERIODIC_CYCLE_NOT_JUDGED`로 알립니다.
 
 <a id="other"></a>
 ### 정정, 동시 출현, 옛 식별자
@@ -427,6 +439,16 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 - `MIXED_SUPPLIER`: 한 공정이나 기록에 같은 역할의 거래처가 둘 이상입니다.
 - `UNMAPPED_RESOURCE`: 읽을 수 없는 번호입니다.
 
+`--null-control`을 쓰면 짝마다 `pairReadiness`와 그 이유(`readinessReason`)가 `nullControl`에 나옵니다([쓰는 법](epcis.md#null-control)). 끝의 두 줄은 `nullControl.alerts`입니다.
+
+| 이름 | 무슨 일인가 |
+|---|---|
+| `SINGLE_CONTEXT_ONLY`, `SINGLE_RUN_ONLY`, `SINGLE_SOURCE_DOCUMENT_ONLY` | 한 사건에서만, 같은 물건이나 주문에 관한 한 번의 작업에서만, 또는 여러 문서 가운데 한 문서에서만 함께 나왔습니다. 이 짝으로 결론을 내지 마세요. |
+| `BELOW_MIN_INDEPENDENT_RUNS` | 두 번 이상이지만 `--min-independent-runs`보다 적습니다. |
+| `MULTI_CONTEXT_CORROBORATED` | 그 수 이상의 작업에서 함께 나왔습니다. 우연인지는 `disproportionalitySignal`을 보세요. |
+| `NULL_CONTROL_NOT_POSSIBLE` | 우연과 견줄 만큼 여러 작업에 나온 짝이 없습니다. 신호가 0건이어도 관계가 없다는 뜻이 아닙니다. 기록을 더 주세요. |
+| `NULL_CONTROL_WITHOUT_OTHER_RUNS` | `--root`를 주어 그 물건과 이어진 사건만 견줬습니다. 그 물건 자체는 신호가 될 수 없습니다. 다른 작업과 견주려면 `--root` 없이 다시 실행하세요. |
+
 `--adjust`를 썼을 때 `guard`의 `RANK_DROP`, `SCORE_DROP`은 조정하면 순위나 점수가 정한 폭보다 크게 떨어져 원래 점수를 그대로 두었다는 뜻입니다.
 
 **`identifierRetirementChain`**은 옛 식별자마다 `status`를 냅니다. `mapped`는 새 이름을 찾은 것, `ambiguous`는 후보가 여럿인 것, `unmapped`와 `fail-closed`는 바꾸지 않은 것입니다.
@@ -442,6 +464,54 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 `basis`는 근거입니다. `TDS_DIGITAL_LINK`는 GS1 번호의 변환 규칙, `CBV2_CROSSWALK`는 CBV의 옛 이름표, `ERROR_DECLARATION`은 문서의 오류 선언입니다. `ALREADY_DIGITAL_LINK`는 이미 새 형식이라는 뜻입니다.
 
 **`--disclosure`**를 붙이면 조회 조건과 함께 `warnings`가 나옵니다. `LIMIT_APPLIED`는 건수 제한이 걸린 결과라는 뜻이고, `FILTER_IGNORED_BY_SQL`은 그 조건을 데이터베이스에서 읽은 뒤에 적용했다는 뜻입니다. 결과에는 반영됐지만 읽는 양은 줄지 않습니다. `UNRESOLVED_CORRECTIONS`는 짝이 없는 정정이 있다는 뜻입니다.
+
+<a id="reconcile"></a>
+### 두 벌의 기록 견주기(`partnerReconcile`, `snapshotRevisit`)
+
+쓰는 법과 결과의 짜임은 [두 벌의 기록 견주기](epcis.md#reconcile)에 있습니다. `alerts`에 하나라도 있으면 `reviewRequired`가 `true`입니다.
+
+| `alerts`의 `reason` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `NO_EVENTS` | 한쪽(`side`)에 사건이 하나도 없어 견준 것이 없습니다. 3으로 끝납니다. | 내보낸 파일과 조회 조건 |
+| `NO_EVENT_IN_USE` | 한쪽의 사건이 모두 취소되어 취소 기록만 견줬습니다. | 대체 사건이 빠졌는지 |
+| `UNEXPLAINED_CONFLICTS` | 번호는 같은데 내용이 다른 사건이 있습니다. | `unexplainedConflicts`를 상대와 함께 확인 |
+| `PARTNER_SET_ASYMMETRY` | 한쪽에만 있는 사건이 있습니다(`partnerReconcile`). | 상대에게 요청하거나, 같은 사건에 다른 `eventID`를 붙였는지 확인 |
+| `WITHDRAWN_ON_ONE_SIDE` | 한쪽이 취소한 사건을 다른 쪽이 아직 씁니다(`partnerReconcile`). | 아직 쓰는 쪽에 취소를 알리기 |
+| `UNEXPLAINED_VANISHED` | 이전 것에 있던 사건이 취소 기록 없이 나중 것에서 사라졌습니다(`snapshotRevisit`). | 저장소에서 없어진 까닭. 사건은 지우지 않고 취소합니다. |
+| `UNEXPLAINED_RESURRECTION` | 취소한 사건이 나중 것에서 취소 기록 없이 다시 쓰입니다(`snapshotRevisit`). | 나중에 내보낸 것에 오류 선언이 빠졌는지 |
+| `MISSING_ORIGINALS`, `UNRESOLVED_CORRECTIONS` | 그쪽에 원래 사건이나 대체 사건이 없습니다. | 빠진 파일 |
+
+[문서를 읽을 때](#document)의 이유도 `side`와 함께 나옵니다.
+
+`unexplainedConflicts`의 `code`입니다. 한 사건에 여럿이면 표에서 위에 있는 것을 적고, 필드마다의 것은 `differences`에 있습니다.
+
+| `code` | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `CLOCK_SKEW_EXCEEDED` | 사건 시각의 차이가 `--clock-skew-sec`보다 큽니다. | 맞는 시각 찾기. 허용 범위를 늘려 없애지 마세요. |
+| `EVENT_ORDER_EXCHANGED` | 시각의 차이는 허용 범위 안이지만, 같은 물건에 관한 두 사건의 순서가 양쪽에서 다릅니다. | 어느 것이 먼저였는지. 추적의 답이 달라집니다. |
+| `QUANTITY_OR_SENSOR_DISAGREEMENT` | 수량, 개수나 측정값이 허용 범위를 넘어 다릅니다. | 원래 기록의 그 줄 |
+| `EVENT_PAYLOAD_CONFLICT` | 다른 필드의 값이 다르거나 한쪽에만 있습니다. | 틀린 쪽을 오류 선언과 새 사건으로 정정 |
+| `DECLARATION_CONFLICT` | 양쪽이 모두 취소했지만 까닭, 시각이나 대체 사건이 다릅니다. | 어느 취소가 맞는지 |
+
+`UNEXPLAINED_VANISHED`와 `UNEXPLAINED_RESURRECTION`은 같은 이름의 알림과 같습니다. 취소한 사건의 내용이 양쪽에서 다르면 `withdrawnOn`에 취소한 쪽이 있습니다.
+
+`explainedDifferences`의 `reasons`입니다. 할 일을 적은 것 말고는 그대로 두어도 됩니다.
+
+| `reasons` | 무엇이 다른가 |
+|---|---|
+| `IDENTIFIER_FORMAT_EQUIVALENT` | 같은 번호를 URN과 웹 주소처럼 다르게 적었습니다. |
+| `IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY` | 번호 옆의 로트나 유통기한을 한쪽만 적었습니다. 로트가 중요하면 다른 쪽에 물어보세요. |
+| `VOCABULARY_FORMAT_EQUIVALENT`, `PREFIX_NAME_EQUIVALENT` | 같은 표준 용어나 같은 확장 필드를 다른 표기로 적었습니다. |
+| `EQUAL_BY_EVENT_HASH` | 확장 필드의 목록 순서나 `5`와 `"5"`처럼, 표준의 사건 해시가 같게 보는 차이입니다. 좌표처럼 순서에 뜻이 있는 필드이면 확인하세요. |
+| `EVENT_ID_ON_ONE_SIDE_ONLY` | 한쪽에 `eventID`가 없어, 내용이 똑같은 것으로 짝을 지었습니다. |
+| `EMPTY_FIELD_EQUIVALENT`, `LIST_ORDER_EQUIVALENT`, `LIST_OF_ONE_EQUIVALENT` | 빈 목록을 적은 것과 적지 않은 것, 목록의 순서, 값 하나를 그대로 적은 것과 목록으로 적은 것의 차이입니다. |
+| `TIME_FORMAT_EQUIVALENT`, `TIMEZONE_OFFSET_REPRESENTATION` | 같은 순간을 다르게 적었거나 `eventTimeZoneOffset`만 다릅니다. |
+| `CLOCK_SKEW_WITHIN_TOLERANCE` | 시각의 차이가 `--clock-skew-sec` 안입니다. 사건 시각의 차이는 `clockSkewSeconds`에 있습니다. |
+| `UNIT_CONVERSION_EQUIVALENT` | 같은 양을 다른 단위로 적었습니다. |
+| `MEASUREMENT_WITHIN_TOLERANCE` | 양이나 측정값의 차이가 `--unit-tolerance` 안입니다. |
+| `RETRACTED_BY_ERROR_DECLARATION`, `RETRACTED_ON_LEFT_BY_ERROR_DECLARATION` | 차례로 오른쪽(나중)이나 왼쪽만 취소한 사건입니다. 대체 사건은 `correctiveEventIDs`에 있습니다. `partnerReconcile`에서는 `WITHDRAWN_ON_ONE_SIDE`로도 알립니다. |
+| `RETRACTED_ON_LEFT_UNKNOWN_ON_RIGHT`, `RETRACTED_ON_RIGHT_UNKNOWN_ON_LEFT` | 한쪽이 취소했고 다른 쪽에는 처음부터 없는 사건입니다. |
+| `APPEARED_ALREADY_RETRACTED` | 이전 것을 내보낸 뒤에 적었다가 취소한 사건입니다(`snapshotRevisit`). |
 
 <a id="cbv-codes"></a>
 ## CBV 검사 코드(`cbv validate`)
@@ -606,6 +676,31 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 
 **가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다. `--original`로 준 문서에 사건이 없으면 비교한 것이 없으므로 `NO_EVENTS`로 알리고 3으로 끝납니다.
 
+<a id="sd-jwt-codes"></a>
+**일부만 보여 주는 증명서(`dte sd-sign`, `sd-disclose`, `sd-verify`)**의 이름입니다. 쓰는 법은 [일부만 보여 주기](signing.md#sd-jwt)에 있습니다. 위의 두 표에 있는 이름은 여기서도 같은 뜻입니다.
+
+만들 때의 알림은 표준 오류에만 나오고, 남에게 줄 파일에는 들어가지 않습니다.
+
+| 이름 | 무슨 일인가 | 할 일 |
+|---|---|---|
+| `HIDDEN_VALUE_STILL_SHOWN` | 가린 필드의 번호가 보이는 다른 필드에도 적혀 있습니다. | 숨겨야 하는 값이면 그 필드도 `--hide`로 가리기 |
+| `HIDDEN_VALUE_GUESSABLE` | `eventID`가 사건 내용의 해시라서, 값을 하나씩 넣어 보면 가린 값을 맞힐 수 있습니다. | 숨기는 것이 중요하면 `eventID`를 UUID로 적어 다시 서명 |
+| `NOTHING_TO_REVEAL`, `FIELD_IN_NO_EVENT` | `--reveal`이나 `--disclose-field`로 적은 필드가 어느 사건에도 없습니다. | 철자, 대소문자, 0부터 세는 사건 번호 |
+
+`sd-verify`의 이름입니다.
+
+| 이름 | 무슨 일인가 | 종료 코드 |
+|---|---|---:|
+| `FIELDS_REDACTED` | 가린 필드가 있습니다. 가짜 해시를 섞은 파일이면 실제보다 많이 셉니다. 가린 것이 무엇인지는 확인하지 않았습니다. | 0 |
+| `RULES_NOT_CHECKED` | EPCIS가 요구하는 필드가 보이지 않습니다. 가려진 것일 수 있어 그 규칙은 확인하지 못했습니다. | 0 |
+| `HIDDEN_OUTSIDE_EVENTS` | 사건 밖에 가린 것이 있습니다. 유효 기간의 끝이나 폐지 목록일 수 있으므로 `authenticated`가 되지 않습니다. 보낸 쪽에 그 필드를 요청하세요. | 0 |
+| `SELECTIVE_SUBSET` | `--source`로 준 원본의 필드 일부가 가려져 있습니다. 보이는 것은 원본과 같습니다. | 0 |
+| `DIGESTS_BEYOND_SOURCE` | 원본의 필드로 설명되지 않는 해시가 있습니다. 섞어 넣은 가짜이거나, 원본에 없는 필드입니다. | 0 |
+| `INVALID_JWS`, `INVALID_TYP`, `INVALID_VCT`, `INVALID_DTE`, `INVALID_SD_ARRAY`, `INVALID_SD_DIGEST`, `INVALID_DISCLOSURE`, `INVALID_NBF`, `INVALID_EXP`, `INVALID_IAT`, `DEPTH_EXCEEDED` | 파일의 형식이 잘못되어 확인할 수 없습니다. 보낸 쪽에 다시 요청하세요. | 2 |
+| `UNSUPPORTED_ALG`, `UNSUPPORTED_SD_ALG`, `UNSUPPORTED_CRIT`, `UNSUPPORTED_ARRAY_DISCLOSURE`, `UNSUPPORTED_KB_JWT` | 표준은 허용하지만 이 도구가 읽지 않는 방식입니다. 확인하지 못했으므로 받아들이지 않습니다. | 2 |
+| `UNUSED_DISCLOSURE`, `DUPLICATE_DISCLOSURE`, `DUPLICATE_SD_DIGEST`, `CLAIM_COLLISION`, `FORBIDDEN_CLAIM_KEY` | 서명한 해시와 이어지지 않는 필드, 두 번 적힌 필드나 해시, 이미 있거나 쓸 수 없는 이름이 있습니다. 표준이 거절하라고 정한 파일이니 믿지 마세요. | 2 |
+| `ISSUER_MISMATCH`, `ID_MISMATCH` | 서명에 적힌 발행자나 ID가 안에 든 증명서와 다릅니다. | 2 |
+
 **검증 기록(`verifyReceipt`, `withdrawalImpact`)**
 
 | `code`나 `reason` | 무슨 일인가 | 종료 코드 |
@@ -674,13 +769,13 @@ SQL 질의는 출하, 폐기, 다음 공정에 쓴 기록을 보고, 물건이 �
 | 0 | 명령이 끝났습니다. **검토할 것이 남아 있을 수 있습니다.** | `trace`가 `reviewRequired: true`를 내도 0입니다. |
 | 1 | 입력이나 명령줄이 잘못됐거나, 이 도구가 읽지 못하는 형식이거나, 데이터베이스를 읽지 못했습니다. | 없는 파일, 잘못된 JSON, 모르는 옵션, `validate`가 찾은 오류 |
 | 2 | 검사 결과가 "아니오"입니다. | 해시 불일치, 서명 불일치, CBV 오류, 보류된 연결, 바꿀 수 없는 단위, 한계를 벗어난 센서 값, `fold`에서 짝이 없는 정정 |
-| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | `validate`, `cbv validate`, `hash`에 준 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 센서 한계와 비교하지 못한 값, 믿을 근거가 없는 로그 |
+| 3 | 확인한 것이 없거나 판단하기에 너무 적습니다. | `validate`, `cbv validate`, `hash`에 준 사건이 없는 문서, 읽지 못한 파일이 있는 점검, 센서 한계와 비교하지 못한 값, 한쪽에 사건이 없는 대조, 믿을 근거가 없는 로그 |
 
 `trace`나 `query`처럼 검사가 아닌 명령은 사건이 없는 문서에도 0으로 끝나고, 그 사실을 `alerts`나 표준 오류에 적습니다.
 
 종료 코드 3과 아래의 `--fail-on-review`는 v0.15.0에서 생겼습니다. 그 전 버전은 0, 1, 2만 썼습니다.
 
-자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`, `sensorTraceAnomaly`가 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
+자동화에서는 종료 코드만 보고 넘기지 말고 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`, `sensorTraceAnomaly`, `partnerReconcile`, `snapshotRevisit`이 2로 끝납니다. 이유 한 줄은 이 옵션이 없어도 표준 오류에 나옵니다.
 
 ```sh
 node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R8 --fail-on-review  # 종료 코드 2
@@ -715,6 +810,8 @@ epcis: review required — 1 reason(s): ROOT_NOT_OBSERVED
 | 물건, 장소, 사건의 번호 | 1,000바이트 |
 | PostgreSQL 조회 | 사건 10,000건. 넘으면 `--ge-event-time`, `--lt-event-time`, `--around`로 줄입니다. |
 | 검증 기록, 판정, 투명성 로그, 서명하거나 가린 파일 | 64 MiB |
+| 서명 뒤에 가릴 수 있는 필드(`dte sd-sign`) | 증명서 하나에 100,000개 |
+| 동시 출현(`lotCooccurrence`) | 짝 750,000개, `--null-control`이면 250,000개. 짝이 나온 횟수의 합은 6,000,000번. 넘으면 `--root`나 기간으로 줄입니다. |
 
 <a id="save"></a>
 ## 결과를 파일로 저장하기

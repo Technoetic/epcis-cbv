@@ -1,8 +1,8 @@
 # GS1 원본 파일로 따로 검사하기 (JSON Schema, SHACL)
 
-**선택 사항입니다.** GS1이 EPCIS 2.0.1과 함께 [공개한 파일](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)로 문서를 한 번 더 검사하는 파이썬 프로그램입니다. 이 플러그인의 판정을 다른 도구와 견줘 보고 싶을 때 씁니다. `validate`, `cbv validate`, `trace`는 이 프로그램을 쓰지 않습니다. 위반이 나오지 않아도 GS1 인증을 받은 것이 아닙니다.
+**선택 사항입니다.** GS1이 EPCIS 2.0.1과 함께 [공개한 파일](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)로 문서를 한 번 더 검사하는 파이썬 프로그램입니다. 이 플러그인의 판정을 다른 도구와 견줘 보고 싶을 때 씁니다. `validate`, `cbv validate`, `trace`는 이 프로그램을 쓰지 않습니다. 위반이 나오지 않아도 GS1 인증을 받은 것이 아닙니다. 거래처마다 받은 파일이 서로 어긋나는지 보려면 [여러 문서를 함께 견주기](#shacl-ds)로 가세요. 그 검사에는 GS1의 파일이 필요 없습니다.
 
-**지금은 어떤 문서를 넣어도 종료 코드가 2입니다.** GS1의 SHACL 파일(문서가 지킬 규칙을 적은 파일)에 [W3C 규칙](https://www.w3.org/TR/shacl/#node-shapes)에 어긋난 정의가 21개 있어, 검사 엔진이 그 파일을 읽다가 멈추기 때문입니다. 원본을 고쳐서 검사하지 않고, 검사하지 못했다고 적습니다. 그러니 종료 코드가 아니라 [네 가지 결과](#read)를 읽으세요.
+**`--local`로 하는 검사는 지금 어떤 문서를 넣어도 종료 코드가 2입니다.** GS1의 SHACL 파일(문서가 지킬 규칙을 적은 파일)에 [W3C 규칙](https://www.w3.org/TR/shacl/#node-shapes)에 어긋난 정의가 21개 있어, 검사 엔진이 그 파일을 읽다가 멈추기 때문입니다. 원본을 고쳐서 검사하지 않고, 검사하지 못했다고 적습니다. 그러니 종료 코드가 아니라 [네 가지 결과](#read)를 읽으세요.
 
 ## 실행하기
 
@@ -38,7 +38,7 @@
 
 - `count_match`는 개수가 같다는 뜻일 뿐, 사건마다 모든 규칙을 확인했다는 뜻이 아닙니다.
 - `isolatedEventTime`에 위반이 없어도 다른 사건 유형이나 다른 필드가 맞는다는 뜻은 아닙니다.
-- 종료 코드 2는 검사를 다 하지 못했다는 뜻입니다. `jsonSchema`에서 위반을 찾았을 때도 2이므로 결과를 하나씩 보세요. 0(위반 없음)과 1(위반 있음)은 GS1이 고친 SHACL 파일을 내고 위 표가 그 파일로 바뀐 뒤에야 나올 수 있습니다.
+- 종료 코드 2는 검사를 다 하지 못했다는 뜻입니다. `jsonSchema`에서 위반을 찾았을 때도 2이므로 결과를 하나씩 보세요. 이 검사에서 0(위반 없음)과 1(위반 있음)은 GS1이 고친 SHACL 파일을 내고 위 표가 그 파일로 바뀐 뒤에야 나올 수 있습니다.
 
 ## 시험한 경우
 
@@ -56,21 +56,37 @@ rdflib 7.1.4, pySHACL 0.30.1, jsonschema 4.26.0으로 만들어 낸 문서를 �
 CI는 `python scripts/verify-standards.py --download --examples`로 세 파일을 받아 SHA-256을 확인하고 이 경우들을 다시 시험합니다. 직접 하려면 환경 변수 `EPCIS_SHACL_REFERENCES`에 파일을 저장한 폴더를 적고 `python test/test_shacl_diagnostic.py`를 실행하세요. 다른 SHACL 엔진(Apache Jena 등)이나 실제 회사의 문서로는 시험하지 않았습니다.
 
 <a id="shacl-ds"></a>
-## 다중 그래프 데이터셋 진단 (`--dataset`, v0.17.0)
+## 여러 문서를 함께 견주기 (`--dataset`)
 
-`--dataset` 옵션과 반복 `--file`을 주면 [SHACL-DS (`arXiv:2505.09198`)](https://arxiv.org/abs/2505.09198) 패턴에 따라 각 EPCIS 문서를 별도 명명 그래프(`urn:epcis:dataset:graph:0`, `1`, …)로 취급해 그래프 간 참조·모순 규칙을 오프라인으로 점검합니다. 기존 단일 파일(`--local` + 단일 `--file`) 동작과 종료 코드는 변경하지 않습니다.
+거래처마다 받은 파일을 함께 주면 파일 하나만 봐서는 보이지 않는 어긋남을 찾습니다. 파이썬만 있으면 되고, GS1의 파일이나 검사 엔진은 필요 없습니다.
 
 ```sh
-python scripts/verify-shacl.py --dataset --file partner-a.json --file partner-b.json
-python scripts/verify-shacl.py --dataset --local gs1-reference --file partner-a.json --file partner-b.json
+python scripts/verify-shacl.py --dataset --file kits/full/examples/epcis/r7.json --file kits/full/examples/epcis/r7-correction.json
 ```
 
-| 제약 코드 | 분류 | 뜻 |
-|---|---|---|
-| `CROSS_GRAPH_EVENT_CONFLICT` | 위반 (`exit 1`) | 같은 `eventID`가 서로 다른 명명 그래프에서 다른 본문으로 나타남 |
-| `CROSS_GRAPH_MISSING_ORIGINAL` | 위반 (`exit 1`) | `errorDeclaration`이 가리키는 원 사건이 데이터셋 어느 그래프에도 없음 |
-| `CROSS_GRAPH_DANGLING_CORRECTION` | 위반 (`exit 1`) | `correctiveEventIDs`가 가리키는 대체 사건이 데이터셋 어느 그래프에도 없음 |
-| `CROSS_GRAPH_CONTEXT_DRIFT` | 위반 (`exit 1`) | 같은 확장 접두사(`ext`·`x_*`)가 그래프마다 다른 네임스페이스 URI에 연결됨 |
-| `CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT` | 권고 (`advisories`) | 수령 사건의 EPC에 대응하는 출하 사건이 데이터셋에 없음(위반 아님) |
+이 두 예제는 어긋난 곳이 없어 0으로 끝납니다. `r7-correction.json`만 주면 취소한 원래 사건이 없으므로 `CROSS_GRAPH_MISSING_ORIGINAL`이 나오고 1로 끝납니다. 파일은 64개까지, 하나에 4 MiB까지 줍니다. 조회 결과 문서(`EPCISQueryDocument`)도 읽습니다.
 
-`--local`을 생략하면 외부 Python 패키지 없이 데이터셋 교차 규칙만 실행하고(`perGraphOfficialShacl: "not_requested"`), `--local`을 함께 주면 그래프별 고정 GS1 진단과 데이터셋 진단을 함께 수행합니다. 통과는 GS1 인증이나 실물 이동 증명이 아닙니다.
+`shaclDs`의 `violations`(위반)와 `advisories`(권고)에 다음 이름이 `constraint`로 나옵니다.
+
+| `constraint` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `CROSS_GRAPH_EVENT_CONFLICT` | 한 `eventID`의 내용이나 오류 선언이 서로 다릅니다. 적는 방법만 다른 것은 세지 않습니다. 다른 필드의 이름은 `fields`에 있습니다. | 위반 |
+| `CROSS_GRAPH_MISSING_ORIGINAL` | 오류 선언이 취소한 원래 사건이 어느 파일에도 없습니다. | 위반 |
+| `CROSS_GRAPH_DANGLING_CORRECTION` | 오류 선언이 가리키는 대체 사건이 어느 파일에도 없습니다. | 위반 |
+| `CROSS_GRAPH_CONTEXT_DRIFT` | 같은 접두사가 파일마다 다른 주소를 뜻합니다. 표준이 허용하는 일이지만, 문서를 하나로 합치기 전에 한쪽의 접두사를 바꾸세요. | 권고 |
+| `CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT` | 받은 물건(`receiving`)을 보낸 기록(`shipping`, `departing`, `consigning`)이 없습니다. 물건을 담은 상자의 출하와 로트로 적은 출하까지 찾아본 결과입니다. 보낸 쪽에 출하 사건을 요청하세요. | 권고 |
+
+종료 코드는 위반이 없으면 0, 있으면 1, 점검하지 못한 것이 있으면 2입니다. 위반과 점검하지 못한 것이 함께 있어도 2이므로 두 목록을 모두 보세요. 점검하지 못한 이유는 `alerts`에 있습니다.
+
+| `alerts`의 `reason` | 무슨 일인가 |
+|---|---|
+| `DOCUMENT_NOT_READ` | EPCIS 문서가 아니거나 사건 목록이 없습니다. |
+| `NO_EVENTS` | 파일에 사건이 없습니다. |
+| `EVENT_NOT_READ` | 사건으로 읽을 수 없는 항목이 있습니다. 자리는 `path`에 있습니다. |
+| `NO_EVENT_ID` | 번호(`eventID`)가 있는 사건이 하나도 없어, 같은 사건이 두 번 있는지 볼 수 없습니다. |
+
+`notices`는 참고 사항입니다. `ONE_DOCUMENT`는 문서를 하나만 준 것, `SAME_DOCUMENT_TWICE`는 내용이 같은 파일이 둘인 것, `NO_EVENT_IN_TWO_DOCUMENTS`는 두 문서에 함께 있는 사건이 없는 것입니다. `EVENT_WITHOUT_ID`는 번호가 없어 견주지 못한 사건이 있다는 뜻입니다. `RECEIPT_AT_ANOTHER_LEVEL`은 받은 쪽은 시리얼로, 보낸 쪽은 로트나 품목으로 적었다는(또는 그 반대라는) 뜻입니다.
+
+`--local gs1-reference`를 함께 주면 파일마다 위의 검사도 합니다. 지금은 GS1의 SHACL 파일을 읽지 못하므로 이때의 종료 코드는 2입니다.
+
+다섯 규칙은 여러 그래프를 함께 검사하자는 제안인 [SHACL-DS](https://arxiv.org/abs/2505.09198)의 생각을 따라 파이썬으로 썼습니다. SHACL-DS 엔진을 돌리는 것은 아닙니다. 위반이 없어도 GS1 인증이나 물건이 실제로 움직였다는 증명은 아닙니다.
