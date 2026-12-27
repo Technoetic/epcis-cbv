@@ -161,9 +161,34 @@ function sitesOf(events) {
     if (!written.length) continue;
     if (a === undefined) lost.add(written[0]);
     one.set(ev.eventID, a ?? written[0]);
-    if (b !== undefined && top(a) !== top(b)) up.set(top(a), top(b));
+    if (b === undefined || top(a) === top(b)) continue;
+    // The location number stands for the site: it also says whose site it is.
+    if (describe(top(a)).gs1 && !describe(top(b)).gs1) up.set(top(b), top(a)); else up.set(top(a), top(b));
   }
   return { at: new Map([...one].map(([id, a]) => [id, top(a)])), lost };
+}
+
+// Whether two sites surely belong to two companies. No GS1 company prefix is
+// shorter than six digits, so two location numbers that differ in the first six
+// have two prefixes. Two addresses are told apart by the domain: what their hosts
+// have in common at the end has to be more than an ending below which everybody
+// can register a name. Of a location number and an address, of a URN, and of hosts
+// that only the own network knows (one word, an IP address, .local) nobody can tell.
+const ENDING = /^(?:ac|co|com|ed|edu|go|gob|gouv|gov|gv|ltd|ne|net|nom|or|org|pe|plc|re|sch)\.[a-z]{2}$/;
+const NO_DOMAIN = /^[^.]*$|^[\d.]+$|(?:^|\.)(?:arpa|corp|home|internal|intranet|lan|local|localdomain|localhost|private|gs1\.org)$/;
+function ownerOf(site) {
+  const { gs1, parts } = describe(site);
+  if (gs1) return { prefix: parts[0][0] === '414' ? parts[0][1].slice(0, 6) : null };
+  const host = /^https?:\/\/(?:[^/?#@]*@)?([^/?#:]*)/.exec(site)?.[1].replace(/\.$/, '') ?? '';
+  return { labels: NO_DOMAIN.test(host) ? null : host.split('.').reverse() };
+}
+function otherCompany(a, b) {
+  const x = ownerOf(a), y = ownerOf(b);
+  if (x.prefix && y.prefix) return x.prefix !== y.prefix;
+  if (!x.labels || !y.labels) return false;
+  const differs = x.labels.findIndex((label, i) => label !== y.labels[i]);
+  if (differs < 0 || differs === y.labels.length) return false; // one host is the end of the other
+  return differs < 2 || (differs === 2 && ENDING.test(x.labels[1] + '.' + x.labels[0]));
 }
 
 /**
@@ -601,4 +626,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };

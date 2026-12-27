@@ -6,7 +6,7 @@ const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
 const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, met, present, wasInside,
-  quantityAt, addUp } = require('./joins.cjs');
+  quantityAt, addUp, otherCompany } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
 const OTHER_WAYS_OUT = new Set([...SOLD, ...GATES]);
@@ -14,7 +14,7 @@ const EXAMPLES = 5;
 // Alerts about how often something was counted, or by which way it went. They do
 // not question which things and processes the root reaches, so a report about
 // those does not repeat them.
-const ABOUT_THE_COUNT = new Set(['ARRIVED_WITHOUT_LEAVING', 'CLASS_MEMBERSHIP_NOT_SERIALIZED', 'EQUAL_EVENTS_WITHOUT_ID', 'GONE_BEFORE_SCAN',
+const ABOUT_THE_COUNT = new Set(['ARRIVED_WITHOUT_LEAVING', 'CLASS_MEMBERSHIP_NOT_SERIALIZED', 'ELSEWHERE_WITHOUT_LEAVING', 'EQUAL_EVENTS_WITHOUT_ID', 'GONE_BEFORE_SCAN',
   'LATE_TRANSFORMATION_INPUT', 'LEFT_BEFORE_USE', 'LOT_AMOUNT_UNCERTAIN', 'LOT_LEFT_MORE_THAN_MADE', 'LOT_MAY_BE_COUNTED_TWICE', 'OBSERVED_WITHOUT_STEP',
   'OLD_LOAD_MAY_REMAIN', 'OUTPUT_AFTER_SCAN', 'PACKED_AFTER_LEAVING', 'POSSIBLE_COPY_OF_EVENT', 'POSSIBLE_SHIPMENT', 'PREPARED_NOT_SHIPPED',
   'REVIEW_VOID_SHIPPING', 'UNDECLARED_PREFIX', 'UNKNOWN_BUSINESS_STEP', 'UNSUPPORTED_SHIPMENT_OBSERVATION', 'USED_LOT_MAY_REMAIN']);
@@ -600,6 +600,34 @@ function trace(h, root, at, options = {}) {
     return ev.bizTransactionList?.some(x => x.type && name('BTT', x.type) === 'desadv') ? 'despatch advice' : null;
   }
 
+  // Where the documents show each affected thing: first and last, and for an
+  // amount every place, because parts of it can be in several. What was sold or
+  // destroyed of an amount says nothing about the rest. `near` is the last place
+  // of the rest once a part has left: none that is only known since then. The
+  // process that took what was asked about is where that ends, not where it went.
+  const spots = new Map(), boxAt = new Map(), takenAt = new Set();
+  function spot(ev, kind, view) {
+    const { eventID } = ev, site = siteOf(eventID), at = lostSite(site) ? null : { place: site, eventID }, ended = scraps(ev);
+    for (const id of new Set(idsOf(view))) {
+      const amount = amounted.has(id);
+      if (amount && (ended || OTHER_WAYS_OUT.has(kind) || (ev.type === 'ObjectEvent' && ev.action === 'DELETE'))) continue;
+      if (id === root && ev.type === 'TransformationEvent' && !things(ev, 'output').some(x => x.key === root)) {
+        if (at) takenAt.add(site);
+        continue;
+      }
+      if (!spots.has(id)) spots.set(id, { first: null, last: null, near: null, ended: false, places: amount ? new Map() : null, stays: null });
+      const seen = spots.get(id);
+      seen.ended = ended;
+      if (amount && at && !seen.places.has(site)) seen.places.set(site, { ...at, arrived: false });
+      if (amount && at && ARRIVES.has(kind)) seen.places.get(site).arrived = true;
+      if (amount && LEAVES.has(kind)) seen.stays ||= new Set(seen.places.keys());
+      if (!at) continue;
+      seen.first ||= at;
+      seen.last = at;
+      if (!seen.stays || seen.stays.has(site)) seen.near = at;
+    }
+  }
+
   // A product that came back was scanned and used before that, and was fine then.
   const earlier = (eventID, id) => { if (!carrier(reading, id)) notices.push({ eventID, id, reason: 'EARLIER_THAN_REWORK' }); };
 
@@ -654,6 +682,13 @@ function trace(h, root, at, options = {}) {
       const why = !leaving && !arriving && !BEFORE_LEAVING.has(kind) && type !== 'TransformationEvent' && sign(ev, kind);
       if (why) mark(hints, { sign: why });
       else if (kind === null && type === 'ObjectEvent' && action !== 'ADD') mark(stepless, {});
+    }
+    if (type !== 'TransactionEvent') { // an order can be written anywhere
+      spot(ev, kind, view);
+      // Packing shows where the container is, and with it what was in it before.
+      const box = !whole && ev.parentID && !affected(items[0]) ? items[0] : null;
+      if (box && boxAt.get(box) !== siteOf(eventID)) spot(ev, kind, look([box], [], time));
+      for (const id of [...items, ...view.nested]) if (reading.inside.has(id)) boxAt.set(id, siteOf(eventID));
     }
     if (OTHER_WAYS_OUT.has(kind)) for (const id of view.past) earlier(eventID, id);
     if (!leaving && !arriving && ['ObjectEvent', 'TransactionEvent'].includes(type) && action !== 'ADD' &&
@@ -1695,7 +1730,8 @@ function trace(h, root, at, options = {}) {
   const notLeft = { things: here.length, lots: lotsHere.length, used: fates.filter(x => x === 'used').length, ended: fates.filter(x => x === 'ended').length,
     examples: [...here, ...lotsHere].slice(0, EXAMPLES) };
   if (here.length + lotsHere.length) {
-    notices.push({ reason: 'NOT_SEEN_LEAVING', count: here.length + lotsHere.length, examples: notLeft.examples });
+    const lastSeen = lastPlaces([...here, ...lotsHere]);
+    notices.push({ reason: 'NOT_SEEN_LEAVING', count: here.length + lotsHere.length, examples: notLeft.examples, ...(lastSeen.length ? { lastSeen } : {}) });
   }
   // What was sold before it arrived anywhere had left, though not in a shipment.
   const soldBefore = id => seenAt.get(id)?.some(x => x.way === 'other' && x.time <= trail.get(id)[0].time);
@@ -1703,6 +1739,35 @@ function trace(h, root, at, options = {}) {
   const strayed = movedAway(arrived.filter(id => still.has(id)));
   for (const [list, ids] of [[finished, arrived.filter(id => strayed.has(id))], [notices, arrived.filter(id => id !== root && !strayed.has(id))]]) {
     if (ids.length) list.push({ reason: 'ARRIVED_WITHOUT_LEAVING', count: ids.length, examples: ids.slice(0, EXAMPLES) });
+  }
+  // Goods without a departure that another company has, or has used. An arrival
+  // there is told above, and what was sold or destroyed is counted by itself.
+  const spent = id => !left(id) && !otherwise.has(id) && !still.has(id);
+  const inProducts = [...waiting.filter(id => spent(id) && gone(id) && fate(id) === 'used'), ...outputClasses.filter(id => spent(id) && used.has(id)),
+    ...(amounted.has(root) && spent(root) && (used.has(root) || !endedLots.has(root)) ? [root] : [])];
+  const astray = [...here, ...lotsHere, ...inProducts].filter(id => !left(id) && !strayed.has(id)).map(id => [id, elsewhereNow(id)]).filter(([, at]) => at);
+  if (astray.length) {
+    finished.push({ reason: 'ELSEWHERE_WITHOUT_LEAVING', count: astray.length, examples: astray.slice(0, EXAMPLES).map(([id, { place, eventID }]) => ({ id, place, eventID })) });
+  }
+  // The first known place against the last one, so that goods that were in a
+  // laboratory and are back are no question. Of an amount, a part can be at any
+  // of its places. An amount that nobody made on record was bought in, and is
+  // where it was delivered. What no process made is material: it belongs where a
+  // process took it, and only its maker is somebody else.
+  function elsewhereNow(id) {
+    const { first, last, ended, places } = spots.get(id) || {};
+    if (!first || ended) return null;
+    const homes = [first.place, ...(makes.has(id) ? [] : takenAt)];
+    if (places && !made.has(id)) homes.push(...[...places.values()].filter(x => x.arrived).map(x => x.place));
+    return (places ? [...places.values()] : [last]).find(x => homes.every(home => otherCompany(home, x.place))) || null;
+  }
+  function lastPlaces(ids) {
+    const places = new Map();
+    for (const id of ids) {
+      const at = spots.get(id)?.[left(id) ? 'near' : 'last'];
+      if (at) places.set(at.place, (places.get(at.place) || 0) + 1);
+    }
+    return [...places].sort((a, b) => b[1] - a[1] || compareText(a[0], b[0])).slice(0, EXAMPLES).map(([place, count]) => ({ place, count }));
   }
   // Those of these things that arrived at another place than the one at which
   // the documents had them before, or in an arrival that names a sender: they

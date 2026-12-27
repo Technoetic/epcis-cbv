@@ -426,7 +426,8 @@ test('offline HTML exercise derives each screen from the replay and refuses to o
   rows(more)[6].bizStep = 'loading';
   const busy = scenarios(more, more)[0];
   assert.deepEqual([busy[5].lots, busy[5].counts.shippedLots], [['F1 30'], 1]);
-  assert.deepEqual(busy[6].alerts, ['PREPARED_NOT_SHIPPED 1']);
+  // That scan stands at the customer's site, and no departure of the pallet does.
+  assert.deepEqual(busy[6].alerts, ['PREPARED_NOT_SHIPPED 1', 'ELSEWHERE_WITHOUT_LEAVING 1']);
   const html = render(r7, fix);
   assert.ok(html.indexOf('id="alerts"') < html.indexOf('id="dispatched"') && html.indexOf('id="dispatched"') < html.indexOf('id="notices"'));
   const script = /<script>([\s\S]+)<\/script>/.exec(html)[1];
