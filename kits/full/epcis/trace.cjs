@@ -859,12 +859,21 @@ function trace(h, root, at, options = {}) {
   for (const [id, list] of endedLots) {
     const source = made.get(id) || (flow.get(id) || []).filter(q => !q.scan.leaving);
     if (!affected(id) || lotSerials.get(id)?.size || [...source, ...list].some(x => x.quantity === null)) continue;
+    // Per unit, what had ended up to each of these records, by the step that says the most.
+    const lost = new Map(), sums = perUnit(source);
+    for (const { kind, eventID, time, quantity, uom } of list) {
+      if (!lost.has(uom)) lost.set(uom, { steps: new Map(), rows: [] });
+      const { steps, rows } = lost.get(uom);
+      steps.set(kind, addUp([steps.get(kind) ?? 0, quantity]));
+      rows.push({ eventID, time, most: Math.max(rows.at(-1)?.most ?? 0, Number(steps.get(kind))) });
+    }
     const compare = (eventID, time, { quantity, uom }, more = {}) => {
-      const past = list.filter(x => x.uom === uom && x.time < time), all = perUnit(source).find(x => x.uom === uom), steps = new Map();
-      for (const x of past) push(steps, x.kind, x.quantity);
-      if (!past.length || !all || notYet(id, time)) return;
-      const rest = Number(addUp([all.quantity, -Math.max(...[...steps.values()].map(x => Number(addUp(x))))]));
-      if (quantity === null ? rest <= 0 : quantity > rest) alerts.push({ eventID, id, reason: 'GONE_BEFORE_SCAN', ended: past.at(-1).eventID, ...more });
+      const rows = lost.get(uom)?.rows || [], all = sums.find(x => x.uom === uom);
+      let from = 0, to = rows.length;
+      while (from < to) { const at = (from + to) >> 1; if (rows[at].time < time) from = at + 1; else to = at; }
+      if (!from || !all || notYet(id, time)) return;
+      const rest = Number(addUp([all.quantity, -rows[from - 1].most]));
+      if (quantity === null ? rest <= 0 : quantity > rest) alerts.push({ eventID, id, reason: 'GONE_BEFORE_SCAN', ended: rows[from - 1].eventID, ...more });
     };
     for (const q of flow.get(id) || []) compare(q.scan.eventID, q.scan.time, q, q.load ? { container: q.load.container } : {});
     for (const { eventID, time, x } of seenAmounts.get(id) || []) compare(eventID, time, x);
@@ -956,21 +965,40 @@ function trace(h, root, at, options = {}) {
   function countRest(id) {
     const origin = originOf(id), units = new Set(origin.map(x => x.uom)), lines = [], from = affectedFrom.get(id);
     if (!origin.length || origin.some(x => x.quantity === null) || twiceOf(id)) return null;
-    const add = (way, list) => { for (const x of list) lines.push({ way, kind: x.kind, time: x.time, eventID: x.eventID, quantity: x.quantity, uom: x.uom, fresh: x.fresh ?? x.quantity }); };
+    const add = (way, list) => { for (const x of list) lines.push({ way, kind: x.kind, time: x.time, eventID: x.eventID, quantity: x.quantity, uom: x.uom, fresh: x.fresh ?? x.quantity, unsaid: x.unsaid, step: x.step, due: x.due, from: x.from, stored: x.stored }); };
+    const homes = origin.map(x => placesOf(x.eventID)), makers = new Set(origin.map(x => siteOf(x.eventID))), foreign = new Map();
+    const abroad = eventID => {
+      if (!foreign.has(eventID)) { const at = placesOf(eventID); foreign.set(eventID, at.length > 0 && homes.every(home => home.length && home.every(a => at.every(b => otherCompany(a, b))))); }
+      return foreign.get(eventID);
+    };
     // Every departure and arrival of a load, not only the first: it can come back.
     // Scanned again on its way, only what was added since is new. Seen at a second
-    // place without a departure from the first, it went on from there.
-    const loads = new Map();
-    for (const { scan: { eventID, time, leaving }, load, quantity, uom } of flow.get(id) || []) {
-      const known = load && loads.get(load), line = { eventID, time, quantity, uom }, way = leaving ? 'out' : 'in';
-      const more = leaving && known?.left !== undefined ? added(load, known.left, time) : quantity; // the rest of it had left before
-      if (load) loads.set(load, { leaving, eventID, left: leaving ? time : known?.left });
-      if (known?.leaving !== leaving) add(way, [{ ...line, fresh: more }]);
-      else if (leaving && more !== 0) add(way, [{ ...line, quantity: more }]);
-      else if (!leaving && siteOf(known.eventID) !== siteOf(eventID)) {
-        add('out', [{ ...line, eventID: known.eventID, fresh: 0 }]);
-        add('in', [line]);
+    // place without a departure from the first, it went on from there. Its very
+    // first place is where it was packed: what was packed where the lot was made
+    // and then arrives in a warehouse of the company was never away. If the same
+    // amount had left without a number, it can be that load, sent back.
+    const loads = new Map(), loose = new Map();
+    for (const { scan: { ev, kind, eventID, time, leaving }, load, quantity, uom } of flow.get(id) || []) {
+      const line = { eventID, time, quantity, uom, step: load ? null : kind + ' ' + ev.type, due: true };
+      if (!load) {
+        add(leaving ? 'out' : 'in', [line]);
+        if (leaving) push(loose, quantity + ' ' + uom, time);
+        continue;
       }
+      const known = loads.get(load) || { packed: load.from, eventID: load.addedBy }, first = known.packed !== undefined, from = siteOf(known.eventID), ours = first && makers.has(from);
+      if (ours && !leaving && !abroad(eventID)) {
+        if (loose.get(quantity + ' ' + uom)?.some(t => t >= known.packed)) add('in', [{ ...line, due: false, stored: true }]);
+        continue;
+      }
+      const more = leaving && known.left !== undefined ? added(load, known.left, time) : quantity; // the rest of it had left before
+      loads.set(load, { leaving, eventID, left: leaving ? time : known.left });
+      if (leaving && !known.leaving) add('out', [{ ...line, fresh: more, from: ours ? known.eventID : undefined }]);
+      else if (leaving) add('out', more === 0 ? [] : [{ ...line, quantity: more }]);
+      else if (known.leaving || ours || from === null) add('in', [{ ...line, due: known.leaving === true }]);
+      else if (from !== siteOf(eventID) && first && abroad(known.eventID)) {
+        add('out', [{ ...line, eventID: known.eventID, fresh: 0, unsaid: true }]);
+        add('in', [line]);
+      } else if (from !== siteOf(eventID)) add('moved', [{ ...line, from: known.eventID }]);
     }
     add('used', (used.get(id) || []).filter(x => !x.again && x.time >= from && !processOf.get(x.eventID).outputs.some(y => y.key === id)));
     add('ended', endedLots.get(id) || []);
@@ -986,20 +1014,20 @@ function trace(h, root, at, options = {}) {
       const told = lines.filter(x => x.eventID === eventID && x.uom === null && x.way !== 'in').reduce((sum, x) => sum + (x.quantity ?? n), 0);
       if (n > told) lines.push({ way: 'serials', time: events[0].time, eventID, quantity: n - told, uom: null });
     }
-    const strange = [...new Set(lines.filter(x => x.way !== 'in' && x.quantity !== null && !units.has(x.uom)).map(x => x.uom))];
+    const goes = x => x.way !== 'in' && x.way !== 'moved', strange = [...new Set(lines.filter(x => goes(x) && x.quantity !== null && !units.has(x.uom)).map(x => x.uom))];
     if (strange.length) otherUnits.set(id, { made: [...units], gone: strange });
-    if (strange.length || lines.some(x => x.way !== 'in' && x.quantity === null)) return null;
+    if (strange.length || lines.some(x => goes(x) && x.quantity === null)) return null;
     // A part of the lot was made before it had anything to do with the root, or a
     // container left empty: the sum says nothing about the records then.
     const whole = [...(births.get(id) || []), ...(makes.get(id) || [])].every(x => x.serial || x.time >= from) && !bookOf(id).emptied.length, out = [];
     for (const { quantity, uom } of perUnit(origin)) {
       const own = origin.filter(x => x.uom === uom), list = lines.filter(x => x.uom === uom && x.quantity !== null), again = endedAgain(list.filter(x => x.way === 'ended'));
-      let found = balanceAt(quantity, own, list);
+      let found = balanceAt(quantity, own, list, abroad);
       // Taken off its number at one step and destroyed at another: the same goods
       // when there was not enough for both. Else nobody can say.
       if (again) {
         if (!found.short && !found.unsent) { endedTwice.set(id, again.last); return null; }
-        found = balanceAt(quantity, own, list.filter(x => !again.less.includes(x)));
+        found = balanceAt(quantity, own, list.filter(x => !again.less.includes(x)), abroad);
       }
       if (found.onward) sentOn.add(id);
       if (found.upTo) noPlace.set(id, { counted: found.left, upTo: found.upTo, ...(uom === null ? {} : { uom }) });
@@ -1019,6 +1047,17 @@ function trace(h, root, at, options = {}) {
   // there without a record: then only one answer both ways is an answer. But a
   // site that sent out more than had been sent to it is a part of the plant, like
   // a dock with a number of its own.
+  // Goods that arrive with nothing on its way came from another place that did not
+  // write down their departure, or it is one arrival told twice. The same loose
+  // amount at the next step of a place (arriving, then receiving) is one arrival.
+  // A plant can also write down as received what comes out of its production. It
+  // does so if goods arrived there, or in a warehouse of the company, that cannot
+  // have come back because less was anywhere else. From then on an arrival can be
+  // either, while so much had been made and not yet received.
+  // A reading that leaves an arrival without goods does not count when another one
+  // leaves none. That says nothing about what was taken first: with some records
+  // of the one kind and some of the other, both can be wrong. So all that is left
+  // of both has to give one answer.
   // Without a place, take the records for different goods while there is enough
   // for all of them, and tell how much more it can be. What was received without
   // a place may have come back or arrived at a customer.
@@ -1026,41 +1065,88 @@ function trace(h, root, at, options = {}) {
   //   unsent  another company ended more than had been sent
   //   onward  goods were shipped by the place that they had been sent to
   //   upTo    what is left if the records without a place are about sent goods
-  function balanceAt(total, origin, lines) {
-    const homes = origin.map(x => placesOf(x.eventID)), foreign = new Map();
-    const abroad = eventID => {
-      if (!foreign.has(eventID)) { const at = placesOf(eventID); foreign.set(eventID, at.length > 0 && homes.every(home => home.length && home.every(a => at.every(b => otherCompany(a, b))))); }
-      return foreign.get(eventID);
-    };
+  function balanceAt(total, origin, lines, abroad) {
     const sites = new Set([...origin, ...lines.filter(x => x.way !== 'serials')].map(x => siteOf(x.eventID)));
     // A place that cannot be read is one place while there is no other one.
     const siteAt = eventID => { const site = siteOf(eventID); return sites.size > 1 && lostSite(site) ? null : site; };
-    const less = (a, b) => Math.max(0, Number(addUp([a, -b]))), more = (a, b) => Number(addUp([a, b])), home = new Set(origin.map(x => siteAt(x.eventID)));
-    const all = [...lines].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : (b.way === 'in') - (a.way === 'in')));
-    const play = sentFirst => {
-      const at = new Map(), docks = new Set();
+    const whole = (a, b) => Number.isSafeInteger(a) && Number.isSafeInteger(b), more = (a, b) => (whole(a, b) ? a + b : Number(addUp([a, b])));
+    const less = (a, b) => Math.max(0, whole(a, b) ? a - b : Number(addUp([a, -b]))), home = new Set(origin.map(x => siteAt(x.eventID)));
+    const rank = x => (x.way === 'made' ? 0 : x.unsaid ? 1 : x.way === 'in' || x.way === 'moved' ? 2 : 3), inOrder = list => list.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : rank(a) - rank(b)));
+    const all = inOrder([...lines]), course = inOrder([...origin.filter(x => x.quantity > 0).map(x => ({ way: 'made', time: x.time, quantity: x.quantity })), ...lines]);
+    let guessed = false, toldAgain = false, stocks = false, doubtful = 0;
+    const play = (once, sentFirst, movedOn, stored) => {
+      const at = new Map(), docks = new Set(), came = new Map(), now = place => (docks.has(place) && home.size === 1 ? [...home][0] : place);
+      // One arrival at several steps of its place: the steps so far, and how many arrivals are that far.
+      const partOf = (key, step) => {
+        for (const [steps, n] of came.get(key) || []) if (n > 0 && !steps.includes(step) && (!step.startsWith('arriving') || steps.every(x => x.startsWith('arriving')))) return steps;
+        return null;
+      };
+      const stepOn = (key, steps, step) => {
+        if (!came.has(key)) came.set(key, new Map());
+        const all = came.get(key), known = [...all.keys()], next = [...(steps || []), step], same = known.find(x => x.length === next.length && x.every(y => next.includes(y))) || next;
+        if (steps) all.set(steps, all.get(steps) - 1);
+        all.set(same, (all.get(same) || 0) + 1);
+      };
+      const fromElsewhere = (wanted, site) => {
+        let got = 0;
+        if (movedOn && wanted > 0) for (const [other, q] of at) {
+          if (got >= wanted) break;
+          if (!(q > 0) || other === site || home.has(other)) continue;
+          const n = Math.min(q, less(wanted, got));
+          at.set(other, less(q, n));
+          got = more(got, n);
+          guessed = true;
+        }
+        return got;
+      };
       const sent = ({ way, eventID }, site) => {
         if (site === null) return sentFirst && (way === 'used' || way === 'ended' || way === 'sold');
         if (way === 'serials' || home.has(site)) return false;
         return way === 'used' || abroad(eventID) || (sentFirst && !docks.has(site));
       };
-      let left = total, away = 0, short = null, unsent = false, onward = false;
-      for (const x of all) {
-        const { way, eventID, quantity } = x, place = siteAt(eventID), site = docks.has(place) && home.size === 1 ? [...home][0] : place, there = at.get(site) ?? 0;
+      let left = total, away = 0, ready = 0, doubts = 0, short = null, unsent = false, onward = false, lacking = false;
+      for (const x of course) {
+        const { way, eventID, quantity } = x;
+        if (way === 'made') { ready = more(ready, quantity); continue; }
+        const place = siteAt(eventID);
+        if (way === 'out' && x.from && place !== null && !home.has(place) && !abroad(eventID)) docks.add(place); // packed at home, never away
+        const site = now(way === 'out' && x.from ? siteAt(x.from) : place), there = at.get(site) ?? 0;
+        if (way === 'moved') {
+          const past = now(siteAt(x.from)), n = past === site ? 0 : Math.min(quantity, at.get(past) ?? 0);
+          at.set(past, less(at.get(past) ?? 0, n));
+          if (site !== null || sentFirst) at.set(site, more(at.get(site) ?? 0, n));
+          continue;
+        }
         if (way === 'in') {
-          const n = Math.min(quantity, away);
+          if (x.stored) { doubts++; if (stored) continue; }
+          const n = Math.min(quantity, away), lacks = less(quantity, n), loose = x.step && site !== null, key = place + ' ' + quantity;
+          const steps = loose ? partOf(key, x.step) : null;
+          if (steps) {
+            toldAgain = true;
+            if (once || lacks > 0) { stepOn(key, steps, x.step); continue; }
+          }
+          if (loose) stepOn(key, null, x.step);
+          if (loose && !abroad(eventID)) {
+            if (lacks > 0 && lacks > [...at].reduce((sum, [other, q]) => (home.has(other) || other === site ? sum : more(sum, q)), 0)) stocks = true;
+            if (stocks && Math.min(ready, left) >= quantity && (lacks > 0 || home.has(site))) {
+              if (lacks === 0) doubts++;
+              if (lacks > 0 || stored) { ready = less(ready, quantity); if (!home.has(site)) docks.add(site); continue; }
+            }
+          }
+          if (x.due && lacks > 0) lacking = true;
+          const m = site === null ? 0 : fromElsewhere(lacks, site);
           away = less(away, n);
-          if (site !== null || sentFirst) at.set(site, more(there, n)); // else it arrived somewhere, not here
+          if (site !== null || sentFirst) at.set(site, more(there, more(n, m))); // else it arrived somewhere, not here
           continue;
         }
         const near = way === 'serials' ? 0 : Math.min(quantity, there);
         let rest = site === null ? Math.min(less(quantity, near), x.fresh ?? quantity) : less(quantity, near);
         at.set(site, less(there, near));
         if (sent(x, site)) {
-          const n = Math.min(rest, away);
+          const n = Math.min(rest, away), m = abroad(eventID) ? fromElsewhere(less(rest, n), site) : 0;
           away = less(away, n);
-          rest = less(rest, n);
-          if (way === 'out' && n > 0) onward = true;
+          rest = less(rest, more(n, m));
+          if (way === 'out' && !x.unsaid && more(n, m) > 0) onward = true;
           if (way === 'ended' && rest > 0 && abroad(eventID)) unsent = true;
         }
         if (way === 'out' || way === 'sold') away = more(away, quantity);
@@ -1068,17 +1154,25 @@ function trace(h, root, at, options = {}) {
         if (rest > left) short ||= eventID;
         left = less(left, rest);
       }
-      return { left, short, unsent, onward };
+      doubtful = Math.max(doubtful, doubts);
+      return { left, short, unsent, onward, lacking, stored };
     };
-    const taken = all.filter(x => x.way !== 'in'), sum = Number(addUp([0, ...taken.map(x => x.fresh ?? x.quantity)]));
+    const arrives = x => x.way === 'in' || x.way === 'moved', taken = all.filter(x => !arrives(x)), sum = Number(addUp([0, ...taken.map(x => x.fresh ?? x.quantity)]));
     // What the till saw may be delivered later, serials may be told again by
     // amount, and at one instant nobody knows what came first.
-    const arrived = new Set(all.filter(x => x.way === 'in').map(x => x.time)), sure = !taken.some(x => x.way === 'serials' || x.way === 'sold' || arrived.has(x.time));
+    const arrived = new Set(all.filter(arrives).map(x => x.time)), sure = !taken.some(x => x.way === 'serials' || x.way === 'sold' || (!x.unsaid && arrived.has(x.time)));
     const plain = sum <= total && !all.some(x => x.way !== 'used' && abroad(x.eventID)) && (home.has(null) || all.some(x => x.way !== 'serials' && siteAt(x.eventID) === null));
-    const first = play(true), plainly = less(total, sum);
-    if (plain && !all.some(x => x.way === 'in')) return { left: plainly, ...(first.left > plainly ? { upTo: first.left } : {}) };
-    const found = new Set([first.left, play(false).left, ...(plain ? [plainly] : [])]);
-    return { ...first, left: found.size === 1 ? first.left : null, short: sure ? first.short : null };
+    if (all.some(x => x.way === 'in' && x.step && !abroad(x.eventID))) play(true, true, true, true); // does the plant receive its own production?
+    const plainly = less(total, sum), readings = [true, false].flatMap(sentFirst => {
+      const list = [];
+      for (const once of [true, false]) for (const movedOn of [true, false]) for (const stored of [true, false]) {
+        if ((once || toldAgain) && (movedOn || guessed) && (stored || doubtful > 0)) list.push(play(once, sentFirst, movedOn, stored));
+      }
+      return list.filter(x => !x.lacking || list.every(y => y.lacking || (doubtful > 1 && y.stored !== x.stored)));
+    });
+    const [first] = readings, found = new Set([...readings.map(x => x.left), ...(plain ? [plainly] : [])]);
+    if (plain && !all.some(arrives)) return { left: plainly, ...(first.left > plainly ? { upTo: first.left } : {}) };
+    return { ...first, left: found.size === 1 ? first.left : null, short: sure && readings.every(x => x.short) ? first.short : null };
   }
   // Two records of the same amount among the departures of a lot.
   function twiceOf(id) {
