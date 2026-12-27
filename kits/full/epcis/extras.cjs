@@ -255,6 +255,9 @@ function verifyKeyOptions(opts) {
   };
 }
 
+// The file is for others, so this line has to name what the alerts are about.
+const reviewNamed = ({ alerts, reviewRequired }) => reviewLine({ reviewRequired, alerts: alerts.map(({ reason, examples }) => ({ reason: reason + (examples ? ' (' + examples.join(', ') + ')' : '') })) });
+
 function maskOptions(opts) {
   return {
     ...(opts['secret-file'] !== undefined ? { secret: readSecretFile(opts['secret-file']) } : {}),
@@ -364,7 +367,7 @@ function runDte(args) {
     });
     outputFile(report.file, 'sd-jwt');
     reviewEmpty(files);
-    reviewLine(report);
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-disclose') {
@@ -380,7 +383,7 @@ function runDte(args) {
     const count = new Map();
     for (const { claim } of report.hidden) count.set(claim, (count.get(claim) || 0) + 1);
     console.error('epcis: hidden — ' + ([...count].map(([claim, n]) => claim + ' (' + n + ')').join(', ') || 'nothing') + '. The receiver can read ' + report.shown.join(', '));
-    reviewLine(report);
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-verify') {

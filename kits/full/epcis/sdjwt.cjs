@@ -378,6 +378,10 @@ function restore(payload, byDigest, err) {
   return { claims: visit(payload, '', undefined, undefined, 0), places };
 }
 
+// What names a thing or a place. The words of the vocabulary are in every file.
+const VOCABULARY = /^(?:https?:\/\/(?:ref\.gs1\.org\/cbv|(?:www\.)?gs1\.org\/voc)\/|urn:epcglobal:cbv:(?:bizstep|disp|btt|sdt|er|comp):)/i;
+const identifiersIn = value => [...JSON.stringify(value).matchAll(/"((?:https?|urn|did|geo):[^"]+)"(?!:)/gi)].map(m => m[1]).filter(x => !VOCABULARY.test(x));
+
 // The Event Hash ID of CBV 2.0 covers every field but these.
 const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certificationInfo'];
 
@@ -463,10 +467,23 @@ function presentSdJwt(sdJwtInput, options = {}) {
   if (idle.length) {
     alerts.push(entry('NOTHING_TO_REVEAL', 'no event shows these fields, so nothing was revealed for them. Check the spelling, the case and the number of the event, which starts at 0', { count: idle.length, examples: idle.slice(0, 5) }));
   }
+  const at = d => (d.eventIndex === null ? d.claim : `event[${d.eventIndex}].${d.claim}`);
+  // The place of an event often stands in two fields.
+  const readable = new Map();
+  const read = (where, value) => { for (const id of identifiersIn(value)) if (!readable.has(id)) readable.set(id, where); };
+  events.forEach((ev, eventIndex) => {
+    for (const [claim, value] of Object.entries(isPlainObject(ev) ? ev : {})) if (claim !== '_sd') read(at({ eventIndex, claim }), value);
+  });
+  for (const d of kept) read(at(d), d.claimValue);
+  const elsewhere = hidden.map(d => [d, identifiersIn(d.claimValue).find(id => readable.has(id))]).filter(x => x[1] !== undefined);
+  if (elsewhere.length) {
+    alerts.push(entry('HIDDEN_VALUE_STILL_SHOWN', 'an identifier in these hidden fields also stands in a field that the receiver can read. Where it has to stay secret, hide that field too',
+      { count: elsewhere.length, examples: elsewhere.slice(0, 5).map(([d, id]) => at(d) + ' is in ' + readable.get(id)) }));
+  }
   const guessable = hidden.filter(d => EVENT_HASH.test(d.eventID ?? '') && !NOT_HASHED.includes(d.claim));
   if (guessable.length) {
     alerts.push(entry('HIDDEN_VALUE_GUESSABLE', 'the eventID of these events is a hash of all their fields, the hidden ones too. Whoever guesses a hidden value can check the guess, which is easy for a place or a short number. ' +
-      'Where that matters, sign the events with a UUID as eventID', { count: guessable.length, examples: guessable.slice(0, 5).map(d => `event[${d.eventIndex}].${d.claim}`) }));
+      'Where that matters, sign the events with a UUID as eventID', { count: guessable.length, examples: guessable.slice(0, 5).map(at) }));
   }
 
   const item = ({ eventIndex, eventID, claim, digest }) => ({ eventIndex, eventID, claim, digest });
@@ -536,6 +553,7 @@ function withStandIns(event, digests, ext) {
 function compareDisclosedAgainstSources(dte, digests, sources, err) {
   let list;
   try {
+    check(Array.isArray(sources), 'documents', 'expected a list of documents', 'InvalidInput');
     list = sources.flatMap((doc, document) => validateDocument(doc, true).map(event => ({ event, document })));
   } catch (e) {
     if (!(e instanceof ProfileError)) throw e;
@@ -582,7 +600,11 @@ function compareDisclosedAgainstSources(dte, digests, sources, err) {
     const again = verifyDte({ ...dte, credentialSubject: named.map(x => x.event) }, { documents: sources.map((doc, document) => ({
       '@context': doc['@context'], type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-01-01T00:00:00Z',
       epcisBody: { eventList: named.filter(x => x.document === document).map(x => x.event) } })) });
-    const renamed = again.sourceComparison?.modified ?? 0;
+    if (!again.sourceComparison) {
+      for (const e of again.errors) err(e.code, e.path, e.message);
+      return null;
+    }
+    const renamed = again.sourceComparison.modified;
     matchedEvents -= renamed;
     mismatchedEvents += renamed;
     for (const e of again.errors) if (e.code === 'SOURCE_MISMATCH' && e.path === '@context') err(e.code, 'dte.@context', e.message);

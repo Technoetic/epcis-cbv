@@ -183,7 +183,7 @@ test('--reveal of a field that is in no event is answered with an alert', async 
   const typo = await run('dte', 'sd-disclose', '--file', issued, '--reveal', 'bizLocation', '--reveal', 'readpoint');
   assert.equal(typo.code, 0);
   assert.equal(JSON.parse(typo.out).summary.retainedCount, 1);
-  assert.match(typo.err, /NOTHING_TO_REVEAL/);
+  assert.match(typo.err, /NOTHING_TO_REVEAL \(readpoint\)/);
   assert.doesNotMatch((await run('dte', 'sd-disclose', '--file', issued, '--reveal', 'bizLocation', '--reveal', 'bizStep')).err, /NOTHING_TO_REVEAL/);
 });
 
@@ -195,7 +195,7 @@ test('--disclose-field: fields that always show are refused, fields in no event 
   }
   const typo = await sdSign(R7, '--disclose-field', 'bizLocaton', '--disclose-field', 'readPoint');
   assert.equal(typo.code, 0);
-  assert.match(typo.err, /FIELD_IN_NO_EVENT/);
+  assert.match(typo.err, /FIELD_IN_NO_EVENT \(bizLocaton\)/);
   const { alerts } = issueSdJwt([r7], { ...signing, discloseFields: ['bizLocaton', 'readPoint'] });
   assert.deepEqual(alerts.map(a => [a.reason, a.count, a.examples]), [['FIELD_IN_NO_EVENT', 1, ['bizLocaton']]]);
   assert.equal((await sdSign(R7, '--disclose-field', 'readPoint')).err, '');
@@ -390,6 +390,14 @@ test('--source gives the answer of dte verify, and partial only for what can be 
   assert.equal(verify(hidden, { documents: [cases['a field more in the source']] }).content, 'differs');
 });
 
+test('a source that cannot be compared never ends as a match', () => {
+  const doc = documentOf(event()), issued = sign(doc);
+  for (const documents of [[], {}, 'text', [null], [event()], [doc, documentOf(event({ bizStep: 'nonsense' }, 2))], [{ ...doc, '@context': undefined }]]) {
+    const report = verify(issued, { documents });
+    assert.deepEqual([report.content, report.valid, report.authenticated], ['differs', false, false], JSON.stringify(documents).slice(0, 60));
+  }
+});
+
 test('signing takes contexts over and warns as dte wrap does', async () => {
   const names = { acme: 'https://example.org/acme/', 'acme:when': { '@type': 'http://www.w3.org/2001/XMLSchema#date' }, grade: { '@id': 'acme:grade' } };
   const doc = documentOf(event({ 'acme:when': '2026-05-01', 'acme:result': { grade: 'A' } }), names);
@@ -425,6 +433,20 @@ test('time, owner and exit codes are those of dte verify', () => {
     if (!more.expectedVerificationMethod) assert.deepEqual([a.signature, a.signer], [b.signature, b.signer], label);
     for (const strict of [false, true]) assert.equal(trustExitCode(a, strict), trustExitCode(b, strict), label);
   }
+});
+
+test('a hidden place that also stands in another field is named', async () => {
+  const doc = documentOf([event({ readPoint: { id: PLACE }, bizLocation: { id: PLACE } }), event({ readPoint: { id: 'https://id.gs1.org/414/9521321000025' } }, 2)]);
+  const issued = sign(doc), { alerts } = presentSdJwt(issued, { hide: ['bizLocation'] });
+  assert.deepEqual(alerts.map(a => [a.reason, a.count, a.examples]), [['HIDDEN_VALUE_STILL_SHOWN', 1, ['event[0].bizLocation is in event[0].readPoint']]]);
+  assert.deepEqual(presentSdJwt(issued, { hide: ['bizLocation', 'event[0].readPoint'] }).alerts, []);
+  const { code, out, err } = await run('dte', 'sd-disclose', '--file', put('issued.json', issued), '--hide', 'bizLocation');
+  assert.equal(code, 0);
+  assert.match(err, /HIDDEN_VALUE_STILL_SHOWN \(event\[0\]\.bizLocation is in event\[0\]\.readPoint\)/);
+  assert.doesNotMatch(out, /HIDDEN_VALUE|bizLocation/);
+  // The words of the vocabulary are no secret.
+  const words = sign(documentOf(event({ disposition: 'https://ref.gs1.org/cbv/Disp-in_transit', persistentDisposition: { set: ['https://ref.gs1.org/cbv/Disp-in_transit'] } })), { discloseAll: true });
+  assert.deepEqual(presentSdJwt(words, { hide: ['persistentDisposition'] }).alerts, []);
 });
 
 test('an ID that is a hash of the event lets a hidden value be guessed, and the sender is told', () => {
