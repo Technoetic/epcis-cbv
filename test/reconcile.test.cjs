@@ -159,11 +159,22 @@ test('a withdrawal is compared like everything else', () => {
   }
 
   // Only one side withdrew it. The other one still counts with it, or never had it.
+  const gone = events(CORRECTION)[0].eventID, oneSided = report => report.alerts.filter(x => x.reason === 'WITHDRAWN_ON_ONE_SIDE').map(x => [x.count, x.examples]);
   assert.deepEqual(partner(R7, [R7, CORRECTION]).explainedDifferences.map(x => x.reasons), [['RETRACTED_BY_ERROR_DECLARATION']]);
   assert.deepEqual(partner([R7, CORRECTION], R7).explainedDifferences.map(x => x.reasons), [['RETRACTED_ON_LEFT_BY_ERROR_DECLARATION']]);
+  // Without a replacement nothing else tells the partner that still has the event.
+  const only = doc({ ...events(CORRECTION)[0], errorDeclaration: { ...events(CORRECTION)[0].errorDeclaration, correctiveEventIDs: undefined } });
+  for (const report of [partner(R7, [R7, only]), partner([R7, only], R7)]) {
+    assert.deepEqual([reasons(report), oneSided(report)], [['WITHDRAWN_ON_ONE_SIDE'], [[1, [gone]]]]);
+    assert.equal(report.counts.nUnexplained, 0);
+  }
+  // An event that a later snapshot withdraws is ordinary, and so is one that both sides withdrew.
+  assert.deepEqual(revisit(R7, [R7, only]).alerts, []);
+  assert.deepEqual(partner([R7, only], [only, R7]).alerts, []);
   const without = changed(R7, list => list.splice(list.findIndex(x => x.eventID === events(CORRECTION)[0].eventID), 1));
   events(without).push(events(CORRECTION)[1]);
   assert.deepEqual(partner([R7, CORRECTION], without).explainedDifferences.map(x => x.reasons), [['RETRACTED_ON_LEFT_UNKNOWN_ON_RIGHT']]);
+  assert.deepEqual(partner([R7, CORRECTION], without).alerts, []); // neither side counts with it
   assert.deepEqual(partner(without, [R7, CORRECTION]).explainedDifferences.map(x => x.reasons), [['RETRACTED_ON_RIGHT_UNKNOWN_ON_LEFT']]);
   assert.deepEqual(revisit(without, [R7, CORRECTION]).explainedDifferences.map(x => x.reasons), [['APPEARED_ALREADY_RETRACTED']]);
 
@@ -178,6 +189,7 @@ test('a withdrawal is compared like everything else', () => {
   // The conflict does not hide that one side withdrew the event.
   const half = partner(R7, [other, declaration]);
   assert.deepEqual(half.unexplainedConflicts.map(x => [x.differences[0].field, x.withdrawnOn]), [['disposition', 'right']]);
+  assert.deepEqual(oneSided(half), [[1, [gone]]]);
   assert.match(half.checked.find(x => x.check === 'error_declaration_lineage').detail, /1 withdrawn on one side only/);
 });
 

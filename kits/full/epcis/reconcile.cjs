@@ -447,6 +447,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const matched = [], withdrawnOnBoth = [], appeared = [], vanished = [], explainedDifferences = [], unexplainedConflicts = [];
   const compared = new Map(pairs.map(x => [x.id, x])), brief = (id, { event }) => ({ eventID: id, type: event.type });
   const replacements = row => row.declaration.errorDeclaration.correctiveEventIDs || [];
+  const half = []; // withdrawn on one side, and the other side still has it in use
   let resurrected = 0, retracted = 0, known = 0;
   const explain = (id, reasons, found, more = {}) => explainedDifferences.push({ eventID: id, reasons: [...reasons, ...(found ? found.reasons.keys() : [])],
     ...(found?.reasons.size ? { fields: [...new Set([...found.reasons.values()].flatMap(x => [...x]))] } : {}),
@@ -468,7 +469,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
         continue;
       }
       const one = withdrawn[0] !== withdrawn[1];
-      if (one) retracted++;
+      if (one) { retracted++; half.push(id); }
       if (found.codes.size) { known++; conflict(id, found, one ? sides[withdrawn[0] ? 0 : 1] : withdrawn[0] ? 'both' : null); continue; }
       const status = found.reasons.size ? 'explained' : 'exact';
       if (one) {
@@ -509,6 +510,8 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const read = alerts.length;
   alert('UNEXPLAINED_CONFLICTS', `${nUnexplained} event conflict(s) could not be reconciled within stated tolerances`, unexplainedConflicts.map(c => c.eventID));
   if (mode === 'partner') alert('PARTNER_SET_ASYMMETRY', `${appeared.length} event(s) only on right, ${vanished.length} event(s) only on left`, [...appeared, ...vanished].map(x => x.eventID));
+  // A later snapshot may withdraw an event. Two partners who do not agree on it tell two histories.
+  if (mode === 'partner') alert('WITHDRAWN_ON_ONE_SIDE', `${half.length} event(s) were withdrawn on one side, and the other side still has them in use`, half);
   alert('UNEXPLAINED_VANISHED', `${gone} event(s) disappeared between snapshots without errorDeclaration`, unexplainedConflicts.filter(x => x.code === 'UNEXPLAINED_VANISHED').map(x => x.eventID));
   alert('UNEXPLAINED_RESURRECTION', `${resurrected} retracted event(s) reappeared active in later snapshot`, unexplainedConflicts.filter(x => x.code === 'UNEXPLAINED_RESURRECTION').map(x => x.eventID));
 
