@@ -283,6 +283,7 @@ test('the same content in other words is explained, and nothing is left over', (
   equal(FULL, changed(FULL, list => { list[2].sensorElementList[1].sensorReport[0].time = '2026-03-01T20:31:00+09:00'; }), 'TIME_FORMAT_EQUIVALENT');
   equal(FULL, changed(FULL, list => { list[0].inputEPCList[0] = 'urn:epc:id:sgtin:9520123.045678.1001'; }), 'IDENTIFIER_FORMAT_EQUIVALENT');
   equal(FULL, changed(FULL, list => { list[0].certificationInfo = [list[0].certificationInfo]; }), 'LIST_OF_ONE_EQUIVALENT');
+  equal(FULL, changed(FULL, list => { list[1].bizTransactionList = []; }), 'EMPTY_FIELD_EQUIVALENT');
 
   // Another name for the same prefix, in names of fields and in the context.
   const renamed = JSON.parse(JSON.stringify(FULL).replaceAll('"ext"', '"mine"').replaceAll('"ext:', '"mine:'));
