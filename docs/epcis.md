@@ -54,7 +54,7 @@ node scripts/epcis.cjs validate --file kits/full/examples/epcis/links.json --tar
 |---|---|
 | `counts` | 만든 것, 나간 것, 도착한 것의 수입니다. 일련번호가 있는 제품은 `produced`, `shipped`, `received`에, 수량으로만 적은 로트는 `producedLots`, `shippedLots`, `receivedLots`에 셉니다. 찾은 대상 자신이 나갔거나 도착했으면 그것도 셉니다. |
 | `lots` | 로트마다 만든 수량, 나간 수량, 도착한 수량입니다. 용기에 든 것은 그 용기를 여러 번 스캔해도 한 번 세고, 한 기록에 용기와 그 안의 수량을 함께 적어도 한 번 셉니다. 꺼내서 다시 포장해 보내면 나갈 때마다 셉니다. 수량을 알 수 없으면 `unknownQuantity`가 `true`이고, 찾은 대상 자신이면 `isRoot`가 `true`입니다. `notLeft`는 만든 것 중 나가지도 쓰이지도 폐기되지도 않은 수량입니다. 문서로 알 수 없으면 `null`이며, 사 온 원료의 재고는 계산하지 않으므로 늘 `null`입니다. |
-| `notLeft` | 만들었지만 나간 기록이 없는 대상입니다. 이미 다음 공정에 쓴 것은 `used`에, 폐기했거나 번호를 없앤 것은 `ended`에 따로 셉니다. 매장 판매처럼 출하가 아닌 방법으로 나간 것은 `notices`의 `LEFT_BY_OTHER_STEP`에 있습니다. |
+| `notLeft` | 만들었지만 나간 기록이 없는 대상입니다. 이미 다음 공정에 쓴 것은 `used`에, 폐기했거나 번호를 없앤 것은 `ended`에 따로 셉니다. 매장 판매처럼 출하가 아닌 방법으로 나간 것은 `notices`의 `LEFT_BY_OTHER_STEP`에 있습니다. 마지막으로 본 장소는 `NOT_SEEN_LEAVING`의 `lastSeen`에 있습니다. |
 | `steps` | 대상 제품이 거친 업무 단계별 개수입니다. |
 | `shipments[].destinationList`, `shipments[].bizTransactionList` | 누구에게, 어느 주문으로 나갔는지 그 출하 사건에 적힌 그대로입니다. 사건에 없으면 이 필드도 없습니다. 도착한 곳은 `receipts[].readPoint`에 있습니다. |
 | `shipments[].direct` | 대상 중 직접 스캔한 것입니다. |

@@ -144,9 +144,11 @@ function addUp(values) {
 
 // One key for the parts of a site: everything below one location number, and
 // the door and the hall that an event names together. A place that cannot be
-// read keeps its text, and is listed in lost: it may be any other one.
-function sitesOf(events) {
-  const up = new Map(), one = new Map(), lost = new Set(), known = new Map();
+// read keeps its text, and is listed in lost: it may be any other one. With
+// `apart`, places that surely belong to two companies stay two sites, and two
+// has the bizLocation of an event that names both.
+function sitesOf(events, apart = false) {
+  const up = new Map(), one = new Map(), two = new Map(), lost = new Set(), known = new Map();
   const top = x => { const path = []; while (up.has(x)) { path.push(x); x = up.get(x); } for (const y of path) up.set(y, x); return x; };
   const read = id => {
     const d = describe(id), near = d.problem || d.gs1 ? null : flaw(id);
@@ -161,9 +163,36 @@ function sitesOf(events) {
     if (!written.length) continue;
     if (a === undefined) lost.add(written[0]);
     one.set(ev.eventID, a ?? written[0]);
-    if (b !== undefined && top(a) !== top(b)) up.set(top(a), top(b));
+    if (b === undefined || top(a) === top(b)) continue;
+    if (apart && otherCompany(top(a), top(b))) { two.set(ev.eventID, b); continue; }
+    // The location number stands for the site: it also says whose site it is.
+    if (describe(top(a)).gs1 && !describe(top(b)).gs1) up.set(top(b), top(a)); else up.set(top(a), top(b));
   }
-  return { at: new Map([...one].map(([id, a]) => [id, top(a)])), lost };
+  const tops = map => new Map([...map].map(([id, a]) => [id, top(a)]));
+  return { at: tops(one), two: tops(two), lost };
+}
+
+// Whether two sites surely belong to two companies. No GS1 company prefix is
+// shorter than six digits, so two location numbers that differ in the first six
+// have two prefixes. Two addresses are told apart by the domain: what their hosts
+// have in common at the end has to be more than an ending below which everybody
+// can register a name. Of a location number and an address, of a URN, and of hosts
+// that only the own network knows (one word, an IP address, .local) nobody can tell.
+const ENDING = /^(?:ac|co|com|ed|edu|go|gob|gouv|gov|gv|ltd|ne|net|nom|or|org|pe|plc|re|sch)\.[a-z]{2}$/;
+const NO_DOMAIN = /^[^.]*$|^[\d.]+$|(?:^|\.)(?:arpa|corp|home|internal|intranet|lan|local|localdomain|localhost|private|gs1\.org)$/;
+function ownerOf(site) {
+  const { gs1, parts } = describe(site);
+  if (gs1) return { prefix: parts[0][0] === '414' ? parts[0][1].slice(0, 6) : null };
+  const host = /^https?:\/\/(?:[^/?#@]*@)?([^/?#:]*)/.exec(site)?.[1].replace(/\.$/, '') ?? '';
+  return { labels: NO_DOMAIN.test(host) ? null : host.split('.').reverse() };
+}
+function otherCompany(a, b) {
+  const x = ownerOf(a), y = ownerOf(b);
+  if (x.prefix && y.prefix) return x.prefix !== y.prefix;
+  if (!x.labels || !y.labels) return false;
+  const differs = x.labels.findIndex((label, i) => label !== y.labels[i]);
+  if (differs < 0 || differs === y.labels.length) return false; // one host is the end of the other
+  return differs < 2 || (differs === 2 && ENDING.test(x.labels[1] + '.' + x.labels[0]));
 }
 
 /**
@@ -201,6 +230,8 @@ function sitesOf(events) {
  * siteOf      eventID -> one key for the site at which it happened, or null
  * lostSite    whether such a key may be any site: none was given, or none that
  *             can be read
+ * placesOf    eventID -> the sites that it names: none, one, or two when its
+ *             bizLocation (first) and its readPoint surely belong to two companies
  */
 function read(events, options = {}) {
   const until = options.until ?? null;
@@ -420,6 +451,12 @@ function read(events, options = {}) {
   let sites = null, atHand = null;
   const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).at.get(eventID) ?? null;
   const lostSite = site => site === null || sites.lost.has(site);
+  let whose = null;
+  function placesOf(eventID) {
+    whose ||= sitesOf(list.map(x => x.ev), true);
+    const site = whose.at.get(eventID);
+    return site === undefined || whose.lost.has(site) ? [] : [whose.two.get(eventID), site].filter(Boolean);
+  }
   for (const p of processes.values()) {
     const first = all => { const at = new Map(); for (const x of all) if (!(at.get(x.key)?.time <= x.time)) at.set(x.key, x); return at; };
     const used = first([...p.inputs, ...p.contents]);
@@ -439,7 +476,7 @@ function read(events, options = {}) {
     else if (near && !near.sure && !told.has(d.key)) { told.add(d.key); problems.push({ id: d.key, reason: near.reason, own: near.own }); }
     if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
-  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite };
+  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite, placesOf };
 }
 
 // Could this thing, or this much of a lot, have been at hand when it went into
@@ -680,4 +717,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp };
