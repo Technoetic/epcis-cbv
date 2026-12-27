@@ -135,3 +135,25 @@ test('a view that reads a protected table with the rights of its owner is not pa
   assert.equal(report.verdict, 'incomplete');
   assert.match(control(report, 'T16').reason, /^view mes\.v_all_units reads mes\.shipment_units, .* mes_app_rw, qa_recall_ro may read it; .*security_invoker = true/);
 });
+
+test('fsync and full_page_writes stay on', () => {
+  const conf = (text, name = 'ops/postgresql.conf') => [F(name, `jit = off\n${text}\n`)];
+  const sql = (text) => [...conf(''), F('sql/01.sql', text)];
+  const cases = [
+    ['fail', conf('fsync = off')],
+    ['fail', conf("full_page_writes 'no'")],
+    ['fail', sql('ALTER SYSTEM SET fsync = off;')],
+    ['fail', sql("ALTER SYSTEM SET full_page_writes TO 'off';")],
+    ['fail', [F('patroni.yml', "scope: mes\nbootstrap:\n  dcs:\n    postgresql:\n      parameters:\n        jit: 'off'\n        fsync: 'off'\n")]],
+    ['pass', conf('fsync = on\nfull_page_writes = on')],
+    ['pass', conf('fsync = off\nfsync = on')],
+    ['pass', conf('# fsync = off')],
+    // Switched off for a large load, and back to what the settings file says.
+    ['pass', sql('ALTER SYSTEM SET fsync = off;\nSELECT pg_reload_conf();\nALTER SYSTEM RESET fsync;')],
+    ['pass', sql('ALTER SYSTEM SET fsync = off;\nALTER SYSTEM RESET ALL;')],
+    ['fail', sql('ALTER SYSTEM SET fsync = off;\nALTER SYSTEM RESET jit;')],
+    // A test database may lose its data.
+    ['pass', conf('fsync = off\nfull_page_writes = off', 'tests/db/postgresql.conf')],
+  ];
+  cases.forEach(([want, files], i) => assert.equal(control(run(files), 'T02').status, want, `case ${i + 1}: ${files.at(-1).text}`));
+});

@@ -87,6 +87,7 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 - 만들기만 하고 스크립트에서 부르지 않는 함수의 본문은 판정하지 않습니다. 나중에 사람이 부르면 보호 장치가 풀릴 수 있습니다.
 - 문서와 Terraform 등 위에 적지 않은 파일 안의 SQL은 읽지 않습니다. `ALTER TABLE ... SET SCHEMA`로 옮긴 테이블은 옛 이름으로 봅니다.
 - 프로그램 코드의 `DROP TABLE {변수}`처럼 테이블 이름이 전부 변수인 삭제는 보지 않습니다. `SET session_replication_role`을 쓴 SQL 파일이 그 뒤에 원장의 행을 고치는지도 보지 않습니다.
+- 서버 설정 가운데 `archive_mode`, `wal_level`, `synchronous_commit`은 보지 않습니다. 데이터 체크섬을 켰는지도 보지 않습니다. 장애가 났을 때 어느 시점까지 복구할 수 있는지는 직접 확인해야 합니다.
 - 보호된 테이블의 행을 `INSERT ... SELECT`로 이미 있는 다른 테이블에 옮기는지는 보지 않습니다. 옮긴 테이블에 공장 열이 있으면 `T16`이 그 열로 봅니다.
 - 데이터베이스를 직접 고친 내용, 역할의 상속, 실제 데이터는 보이지 않습니다.
 - `pass`는 안전하다는 증명이 아닙니다. 이 표에 적힌 것을 찾지 못했다는 뜻입니다.
@@ -104,7 +105,7 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 | ID | 범위 | 심각도 | 무엇을 찾나 | 고치는 기준 | 보지 못하는 것 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `T01` | 일반 | `blocking` | PG 17에서 없어졌거나 PG 18에만 있는 파라미터와 SQL. `vacuum_defer_cleanup_age`, `old_snapshot_threshold`, `io_method`, `io_workers`, `md5_password_warnings`, `pg_aios`, `WITHOUT OVERLAPS`, `PERIOD` 외래 키, `NOT ENFORCED`, `RETURNING old/new`, `STORED` 없는 생성 열, 스키마 없는 `uuidv7()` | PG 17에서 동작하는 표현으로 바꿉니다. | 확장 기능의 버전, 목록에 없는 PG 18 기능, 프로젝트에 없는 `include` 파일(`not_checked`) |
-| `T02` | 일반 | `major` | 서버 전역의 `statement_timeout`·`lock_timeout`·`transaction_timeout`, `jit = on`, UTC가 아닌 시간대. `postgresql.conf`, `patroni.yml`, `ALTER SYSTEM`을 봅니다. | 시간 제한은 `ALTER ROLE ... SET`으로 나누고 `jit = off`, `timezone = 'UTC'`를 둡니다. | `ALTER DATABASE ... SET`, 명령줄 옵션. `jit`이 적혀 있지 않거나, `include`로 부르는 파일이 프로젝트에 없으면 `not_checked` |
+| `T02` | 일반 | `major` | 서버 전역의 `statement_timeout`·`lock_timeout`·`transaction_timeout`, `jit = on`, UTC가 아닌 시간대, `fsync = off`와 `full_page_writes = off`(전원이 끊기면 데이터를 잃거나 망가뜨립니다). `postgresql.conf`, `patroni.yml`, `ALTER SYSTEM`을 봅니다. | 시간 제한은 `ALTER ROLE ... SET`으로 나누고 `jit = off`, `timezone = 'UTC'`를 둡니다. `fsync`와 `full_page_writes`는 `on`으로 둡니다. 시험용 데이터베이스의 설정 파일이면 두 설정은 지적하지 않습니다. | `ALTER DATABASE ... SET`, 명령줄 옵션(`-c fsync=off` 포함). `jit`이 적혀 있지 않거나, `include`로 부르는 파일이 프로젝트에 없으면 `not_checked` |
 | `T03` | 일반 | `blocking` | 접속 규칙의 `trust`·`md5`·`password`, 모든 주소 허용(`0.0.0.0/0`, `::/0`, `all`), 암호화하지 않는 원격 `host`, `ssl = off`. `pg_hba.conf`, `patroni.yml`의 `pg_hba`, `POSTGRES_HOST_AUTH_METHOD`, 다른 YAML 안의 설정과 명령줄의 `-c`(아래 설명)를 봅니다. `reject` 줄은 지적하지 않습니다. | 사설 대역 `hostssl`과 `scram-sha-256`만 허용합니다. | `pg_hba.conf`가 `include`로 부르는 규칙 파일, `postgresql.conf`가 `include`로 부르지만 프로젝트에 없는 파일, 다른 YAML 안에서 별칭·템플릿으로 쓴 설정, `hba_file`이 가리키지만 프로젝트에 없는 파일(모두 `not_checked`), Ansible 모듈과 Terraform이 만드는 규칙, `initdb`의 `--auth`(`POSTGRES_INITDB_ARGS`), 방화벽 |
 | `T04` | 일반 | `major` | 같은 서버의 `postgres_exporter`가 쓸 `127.0.0.1` 규칙, `nobarrier` 마운트 옵션, HugePages 조회 명령 | `127.0.0.1/32` `hostssl` 규칙을 두고 `SHOW shared_memory_size_in_huge_pages`를 씁니다. | 다른 서버에서 도는 exporter의 접속 경로 |
 
