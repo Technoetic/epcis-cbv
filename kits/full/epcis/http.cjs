@@ -24,7 +24,8 @@ function send(res, status, value, headers = {}) {
     'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json',
     'Content-Length': Buffer.byteLength(body), ...headers });
   const { req } = res;
-  if (req.complete || !(Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])) return res.end(body);
+  // No more body will come: it is complete, the client has gone, or none was announced.
+  if (req.complete || req.destroyed || !(Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])) return res.end(body);
   if (body) res.write(body);
   else res.flushHeaders();
   endAfterBody(req, res);

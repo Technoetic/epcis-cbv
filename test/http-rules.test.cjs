@@ -223,6 +223,22 @@ test('a refused body that does not end is cut off after a time and an amount', a
   assert.equal(await status('/events'), 200);
 });
 
+test('a client that leaves before the answer leaves nothing behind', async t => {
+  const { base, server, status } = await service(t);
+  const waiting = () => process.getActiveResourcesInfo().filter(name => name === 'Timeout').length;
+  const before = waiting();
+  const gone = new Promise(resolve => server.once('connection', socket => socket.on('close', resolve)));
+  const socket = net.connect(Number(new URL(base).port), '127.0.0.1');
+  socket.write('POST /capture HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ' + WRITER +
+    '\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\nabc');
+  await new Promise(resolve => server.once('request', resolve));
+  socket.destroy();
+  await gone;
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.equal(waiting(), before); // no timer for a body that cannot come any more
+  assert.equal(await status('/events'), 200);
+});
+
 test('one event is created once, a changed one under the same ID is a conflict', async t => {
   const { store, request, status, base } = await service(t);
   const body = { '@context': PINNED, ...event(9) };
