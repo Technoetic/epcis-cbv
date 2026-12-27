@@ -53,15 +53,21 @@ function roles(event, ext, at, issue, strict) {
     else issue('DigitalLinkNotRead', path, 'Looks like a GS1 Digital Link on another domain and is read as a private address: ' + wrong.reason + '.', true);
     return !wrong.sure;
   }
-  function expect(value, expected, path) {
+  // open: the place may be named by an EPC URI of any scheme.
+  function expect(value, expected, path, open) {
     if (!readable(value, path)) return;
-    const actual = identityRole(full(value));
-    if (actual && actual !== expected) {
-      if (expected === 'party' && actual === 'place' && /^urn:epc:id:sgln:/i.test(full(value))) {
-        issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
-      } else {
-        issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
-      }
+    const id = full(value), actual = identityRole(id);
+    if (!actual || actual === expected) return;
+    if (expected === 'party' && actual === 'place' && describe(id).gs1) {
+      // CBV 2.0 sections 7.4 and 8.7.1 leave a location number for a party to
+      // the time of the change to party numbers, in every spelling.
+      issue('LegacyPartySGLN', path, 'Review the legacy party assignment. Never infer ownership from a place.', true);
+    } else if (open && /^urn:epc:id:/i.test(id)) {
+      // Section 8.4.1 advises against this in an EPC URI. Section 8.4.2
+      // forbids it in a GS1 Digital Link.
+      issue('PlaceInOtherScheme', path, 'CBV 2.0 allows this identifier for a place and advises against it. Use the location number (SGLN).', true);
+    } else {
+      issue('IdentifierRole', path, 'Expected ' + expected + ' identifier, received ' + actual + '.');
     }
   }
   for (const k of ['epcList', 'inputEPCList', 'outputEPCList', 'childEPCs']) {
@@ -76,7 +82,7 @@ function roles(event, ext, at, issue, strict) {
       expect(event.parentID, 'object', at('parentID'));
     }
   }
-  for (const k of ['readPoint', 'bizLocation']) if (event[k]) expect(event[k].id, 'place', at(k + '.id'));
+  for (const k of ['readPoint', 'bizLocation']) if (event[k]) expect(event[k].id, 'place', at(k + '.id'), true);
   for (const k of ['source', 'destination']) {
     event[k + 'List']?.forEach((row, i) => {
       const role = code(row.type), path = at(k + 'List') + '[' + i + '].' + k;

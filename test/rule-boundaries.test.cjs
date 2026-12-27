@@ -47,16 +47,29 @@ test('an identifier outside its field role is named by the role it does have', (
     [{ readPoint: { id: SSCC } }, ['IdentifierRole']], [{ readPoint: { id: ASSET } }, ['IdentifierRole']],
     // Every GS1 key is read the same in both spellings, with its check digit.
     [{ readPoint: { id: 'https://id.gs1.org/253/9520123000011DOC' } }, ['IdentifierRole']],
-    [{ readPoint: { id: 'urn:epc:id:gdti:9520123.00001.DOC' } }, ['IdentifierRole']],
+    // An EPC URI of another scheme is only advised against (CBV 2.0 section
+    // 8.4.1). Lots, patterns and tags are no EPC URI of a thing.
+    [{ readPoint: { id: 'urn:epc:id:gdti:9520123.00001.DOC' } }, ['PlaceInOtherScheme']],
+    [{ bizLocation: { id: 'urn:epc:id:giai:9520123.ASSET1' } }, ['PlaceInOtherScheme']],
+    [{ bizLocation: { id: 'urn:epc:id:pgln:9520123.00001' } }, ['PlaceInOtherScheme']],
+    [{ bizLocation: { id: ASSET } }, ['IdentifierRole']],
+    [{ readPoint: { id: 'urn:epc:class:lgtin:9520123.012345.L1' } }, ['IdentifierRole']],
+    [{ readPoint: { id: 'urn:epc:tag:sgtin-96:3.9520123.012345.7' } }, ['IdentifierRole']],
+    [{ destinationList: [{ type: 'location', destination: 'urn:epc:id:giai:9520123.ASSET1' }] }, ['IdentifierRole']],
     [{ readPoint: { id: 'https://id.gs1.org/253/9520123000019DOC' } }, ['IdentifierSyntax']],
     // A service relation number can stand for a person or a place.
     [{ readPoint: { id: 'https://id.gs1.org/8018/952012300000000015' } }, []],
-    // Only a party written as an SGLN is a legacy spelling. A place where an
-    // object belongs, or an object where a party belongs, is an error.
+    // A party with a location number is the legacy spelling, as an EPC URI and
+    // as a web address on every domain. A place where an object belongs, or an
+    // object or a coordinate where a party belongs, is an error.
     [{ epcList: ['urn:epc:id:sgln:0614141.00001.0'] }, ['IdentifierRole']],
     [{ destinationList: [{ type: 'owning_party', destination: SERIAL }] }, ['IdentifierRole']],
-    [{ destinationList: [{ type: 'owning_party', destination: PLACE }] }, ['IdentifierRole']],
-    [{ destinationList: [{ type: 'owning_party', destination: 'urn:epc:id:sgln:0614141.00001.0' }] }, ['LegacyPartySGLN']],
+    [{ destinationList: [{ type: 'owning_party', destination: 'geo:37.5,127.0' }] }, ['IdentifierRole']],
+    [{ destinationList: [{ type: 'owning_party', destination: PARTY }] }, []],
+    ...[PLACE, PLACE + '/254/7', 'https://example.com/sites/414/1234567890128', 'urn:epc:id:sgln:0614141.00001.0'].flatMap(id => [
+      [{ destinationList: [{ type: 'owning_party', destination: id }] }, ['LegacyPartySGLN']],
+      [{ sourceList: [{ type: 'possessing_party', source: id }] }, ['LegacyPartySGLN']],
+      [{ sourceList: [{ type: 'location', source: id }] }, []]]),
     // An empty reference is allowed for a location number only.
     [{ readPoint: { id: 'urn:epc:id:sgln:061414100001..0' } }, []],
     [{ epcList: ['urn:epc:id:sgtin:0614141012345..A'] }, ['IdentifierSyntax']],

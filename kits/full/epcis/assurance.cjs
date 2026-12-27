@@ -172,6 +172,10 @@ const CASES = [
       ev(doc).destinationList = [{ type: 'owning_party', destination: 'urn:epc:id:sgln:0614141.00001.0' }];
     },
     severity: 'warning' },
+  { id: 'place-in-other-scheme', rule: 'A place should not have an EPC of another scheme than SGLN',
+    expect: { code: 'PlaceInOtherScheme', pointer: EVENT + 'readPoint/id' },
+    mutate: doc => { ev(doc).readPoint = { id: 'urn:epc:id:giai:0614141.DOCK1' }; },
+    severity: 'warning' },
   { id: 'opaque-event-id', rule: 'An event ID is a UUID URN or a CBV event hash',
     expect: { code: 'EventIDShape', pointer: EVENT + 'eventID' },
     mutate: doc => { ev(doc).eventID = 'https://example.org/event/E1'; } },
@@ -333,6 +337,7 @@ const CASE_TIERS = {
   'transaction-gln-check-digit': 'standard-clause',
   'gs1-key-on-own-domain': 'synthetic-fixture',
   'party-named-by-sgln': 'synthetic-fixture',
+  'place-in-other-scheme': 'standard-clause',
   'opaque-event-id': 'standard-clause',
   'no-event-id': 'synthetic-fixture',
   'other-digest-event-id': 'external-reference',
