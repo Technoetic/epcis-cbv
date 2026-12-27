@@ -331,8 +331,9 @@ function readLink(address) {
   }
   let problem = null, near = null;
   for (let i = home ? 0 : segments.length - 2; i >= 0 && i + 1 < segments.length; i--) {
-    const ai = numberOf(segments[i]), rest = segments.slice(i + 2), ais = rest.filter((_, j) => j % 2 === 0).map(numberOf);
+    const ai = numberOf(segments[i]);
     if (!PRIMARY.includes(ai)) continue;
+    const rest = segments.slice(i + 2), ais = rest.filter((_, j) => j % 2 === 0).map(numberOf);
     const short = ai === '01' && /^(?:\d{8}|\d{12,13})$/.test(segments[i + 1]);
     const value = short ? segments[i + 1].padStart(14, '0') : segments[i + 1];
     const qualifiers = {};

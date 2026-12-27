@@ -239,6 +239,14 @@ test('every refusal of the hash says what to write instead', () => {
   assert.match(digit.reason, /check digit/);
 });
 
+// The time once grew with the square of the number of parts. A document of 4 MiB
+// with such names kept a server busy for minutes.
+test('an address of many parts is read about as fast as another one', () => {
+  const address = SHOP + '/' + 'a/'.repeat(40000) + 'x', start = process.hrtime.bigint();
+  assert.equal(keyOf(address), address);
+  assert.ok(Number(process.hrtime.bigint() - start) / 1e6 < 3000);
+});
+
 test('the command line shows the same', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-paths-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
