@@ -168,6 +168,14 @@ test('good sensors beside each other stay quiet, whatever their noise and their 
   }
 });
 
+test('loggers that were started some minutes apart agree about every defrost', () => {
+  const e = noise(1, 0.2), loggers = Array.from({ length: 10 }, (_, k) => ({ type: 'Temperature', component: null, uom: 'CEL', deviceID: 'logger' + k, points: [] }));
+  for (let i = 0; i < 1000; i++) loggers.forEach(({ points }, k) => points.push({ t: i * 10 + k, value: 4 + e() + (i % 12 >= 9 ? 2.3 : 0) }));
+  const { counts } = crossSensorCoherenceAudit(loggers).groups[0];
+  assert.equal(counts.single_device_drift, 0);
+  assert.equal(counts.corroborated_excursion, 45);
+});
+
 test('an offset, a slow drift and an excursion of one device are told with their size', () => {
   const e = noise(6);
   for (const [other, least] of [[() => 1.8, 1.5], [i => 3 * i / 35, 2.3], [at(12, 5), 3.8]]) {

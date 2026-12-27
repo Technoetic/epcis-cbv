@@ -660,7 +660,7 @@ function sideBySide(a, b, meets) {
     } else {
       if (!before || !next || toMinutes(next.t, before.t) > sparse.maxPause || !meets(p, before) || !meets(p, next)) return;
       other = before.value + (next.value - before.value) * toMinutes(p.t, before.t) / toMinutes(next.t, before.t);
-      const noise = Math.abs(next.value - before.value) <= 7 * sparse.noise;
+      const noise = Math.abs(next.value - before.value) <= 4 * sparse.noise;
       [low, high] = noise ? [other, other] : before.value < next.value ? [before.value, next.value] : [next.value, before.value];
       used.add(j - 1);
     }
