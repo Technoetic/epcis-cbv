@@ -225,19 +225,19 @@ const commands = {
     expectedEventCoverage: { does: 'Compare explicitly declared expected counts with attributed local EPCIS records.', guide: 'docs/expected-event-coverage.md', options: [
       ['manifest', 'coverage.json', 'declared sources, scopes and counts', 'required'], SOME_DOCS,
     ] },
-    partnerReconcile: { does: 'Compare two partners EPCIS document sets, separating explained differences from conflicts.', guide: 'docs/epcis.md#reconcile', options: [
+    partnerReconcile: { does: 'Compare the EPCIS documents of two partners, separating explained differences from conflicts. Exit 3 if one side holds no event.', guide: 'docs/epcis.md#reconcile', options: [
       ['left', 'document.json', 'left-hand partner EPCIS document, up to 16', 'required repeat'],
       ['right', 'document.json', 'right-hand partner EPCIS document, up to 16', 'required repeat'],
-      ['clock-skew-sec', 'N', 'accepted timestamp difference in seconds (default 60)'],
-      ['unit-tolerance', 'fraction', 'relative tolerance for unit-converted quantities and sensors (default 0.001)'],
+      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events (default 60)'],
+      ['unit-tolerance', 'fraction', 'accepted share of an amount or sensor value, from 0 to below 1; counts have to be equal (default 0.001)'],
       ['format', 'json|prov-json', 'export format (default: json)'],
       REVIEW,
     ] },
-    snapshotRevisit: { does: 'Compare an earlier EPCIS snapshot against a later one, flagging unexplained disappearances.', guide: 'docs/epcis.md#reconcile', options: [
+    snapshotRevisit: { does: 'Compare an earlier EPCIS snapshot with a later one, flagging unexplained disappearances. Exit 3 if one side holds no event.', guide: 'docs/epcis.md#reconcile', options: [
       ['before', 'document.json', 'earlier snapshot EPCIS document, up to 16', 'required repeat'],
       ['after', 'document.json', 'later snapshot EPCIS document, up to 16', 'required repeat'],
-      ['clock-skew-sec', 'N', 'accepted timestamp difference in seconds (default 60)'],
-      ['unit-tolerance', 'fraction', 'relative tolerance for unit-converted quantities and sensors (default 0.001)'],
+      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events (default 60)'],
+      ['unit-tolerance', 'fraction', 'accepted share of an amount or sensor value, from 0 to below 1; counts have to be equal (default 0.001)'],
       ['format', 'json|prov-json', 'export format (default: json)'],
       REVIEW,
     ] },
