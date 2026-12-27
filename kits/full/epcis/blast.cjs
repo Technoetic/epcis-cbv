@@ -19,7 +19,7 @@ const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
-const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, containerByName, things, met } = require('./joins.cjs');
+const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, containerByName, underGoods, things, met } = require('./joins.cjs');
 
 const RELATIONS = ['material', 'contents', 'container', 'co-packed'];
 const EXAMPLES = 5;
@@ -393,7 +393,9 @@ function review(r, more) {
 
   const parents = new Set(h.effective.filter(ev => ['AggregationEvent', 'AssociationEvent'].includes(ev.type) && ev.parentID).map(ev => keyOf(ev.parentID)));
   const unpacked = key => J.seen.has(key) && !J.inside.has(key);
-  const empty = key => unpacked(key) && (describe(key).holds === 'always' || describe(key).scheme === 'grai' || parents.has(key));
+  // A logger on a pallet says nothing about what the pallet holds.
+  const unfilled = key => J.seen.has(key) && !(J.inside.get(key) || []).some(m => m.kind === 'packed');
+  const empty = key => (describe(key).holds === 'always' || describe(key).scheme === 'grai' ? unfilled(key) : unpacked(key) && parents.has(key));
   // A case is often traced as one unit and nobody records what is in it. That
   // matters when somebody asks about the case itself.
   const grouping = key => unpacked(key) && !empty(key) && describe(key).item !== null && describe(key).holds === 'maybe';
@@ -434,10 +436,14 @@ function review(r, more) {
     if (key !== undefined && !split.has(key)) split.set(key, { id: key, other: id, why: twin ? 'same item inside, same lot number' : 'same item inside' });
   }
   // A pallet with a number of the company's own, which only its name gives away.
+  // One that went through a process, to be washed for example, was not made there.
+  const fresh = new Set([...J.processes.values()].flatMap(p => p.outputs.map(x => x.key).filter(key => !p.back.has(key) && !p.late.has(key))));
   const byName = containerByName({ parents: h.effective.filter(ev => ev.type === 'AggregationEvent' && ev.parentID).map(ev => keyOf(ev.parentID)),
-    goods: [...r.material.keys()].filter(key => key !== root), made: key => made.has(key) });
+    goods: [...r.material.keys()].filter(key => key !== root && !(carrier(J, key) && made.has(key) && !fresh.has(key))), made: key => fresh.has(key) });
+  const onPallet = underGoods(J, byName);
   // Asked about a case itself, its contents matter unless it was used as a case.
-  const asked = key => key === root && unpacked(key) && (grouping(key) ? !uses.has(key) && !split.has(key) : byName(key));
+  const asked = key => (key === root && grouping(key) ? !uses.has(key) && !split.has(key)
+    : unfilled(key) && byName(key) && (key === root || !onPallet(key, null)));
   alert('NO_KNOWN_CONTENTS', 'The documents never say what was inside this container or case, so goods may be missing from the list.',
     [...each(r.inner.map(x => x.key).filter(key => empty(key) || asked(key))), ...split.values(), ...cases]);
 
@@ -449,8 +455,8 @@ function review(r, more) {
     .map(key => [first.get(key) ?? EVER, from.get(key) ?? EVER].reduce((a, b) => (a > b ? a : b)));
   const since = starts.reduce((a, b) => (a !== null && a < b ? a : b), null);
   // Only its name says that this one is a container, so ask when they were there.
-  for (const p of J.processes.values()) for (const { key: id, eventID, serial, time } of p.inputs) {
-    if (serial && since !== null && time >= since && unpacked(id) && !excluded(id) && byName(id)) unknown.set(eventID + ' ' + id, { eventID, id });
+  for (const p of J.processes.values()) for (const { key: id, eventID, serial, time, container, again } of [...p.inputs, ...p.contents]) {
+    if (serial && !again && since !== null && time >= since && unfilled(id) && !excluded(id) && byName(id) && !(container && onPallet(id, time))) unknown.set(eventID + ' ' + id, { eventID, id });
   }
   alert('UNKNOWN_INPUT_CONTENTS', 'A container went into a process and nothing is known to be packed in it. Affected goods may have gone in with it.', [...unknown.values()]);
 
