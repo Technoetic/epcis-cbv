@@ -19,7 +19,8 @@
 const { PREDECLARED, ProfileError, check, instant, expand, sameContent } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { assertions, asWritten, isDerived, oneSpelling } = require('./eventid.cjs');
-const { describe, plain } = require('./identity.cjs');
+const { describe, keyOf, plain } = require('./identity.cjs');
+const { readLink } = require('./digitallink.cjs');
 const { preHash } = require('./hash.cjs');
 const { ignore } = require('./notes.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
@@ -59,10 +60,23 @@ const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const none = v => v === undefined || (v !== null && typeof v === 'object' && !Object.keys(v).length);
 const shown = v => { const text = v === undefined ? 'missing' : JSON.stringify(v); return text.length > 160 ? text.slice(0, 160) + '…' : text; };
 
-// The key of a unit leaves out the lot that its identifier may name, and a recall goes by the lot.
-function identity(id) {
-  const { key, lot, level } = describe(id);
-  return lot && level === 'instance' ? key + ' of ' + lot : key;
+// What a web address says beside the key of the thing: the lot or the variant
+// next to a serial number, and data behind the question mark such as an expiry
+// date. No key has it, and a recall goes by the lot.
+function beside(id) {
+  const { gs1, key, parts } = describe(id);
+  if (!gs1 || id === key || !/^https?:/i.test(id)) return {};
+  const { qualifiers, url } = readLink(id);
+  // 254 is in the key, or it is the 0 that stands for no extension.
+  return { ...Object.fromEntries(Object.entries(qualifiers).filter(([ai]) => ai !== '254' && !parts.some(([k]) => k === ai))), ...Object.fromEntries(url.searchParams) };
+}
+// Why two texts name the same thing. Nothing when they do not.
+function sameThing(x, y) {
+  if (x === y) return ['']; // one text
+  if (keyOf(x) !== keyOf(y)) return null;
+  const [p, q] = [beside(x), beside(y)], names = Object.keys({ ...p, ...q });
+  if (names.some(k => Object.hasOwn(p, k) && Object.hasOwn(q, k) && p[k] !== q[k])) return null;
+  return [names.every(k => Object.hasOwn(p, k) && Object.hasOwn(q, k)) ? 'IDENTIFIER_FORMAT_EQUIVALENT' : 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'];
 }
 const wordKey = (x, ext) => (x === undefined ? '' : lookup(x)?.entry.term ?? plain(expand(x, ext)));
 
@@ -104,7 +118,7 @@ function size(value, unit) {
   if (value === undefined || !unit) return value ?? -Infinity;
   try { return convertUnit(value, unit, unit).siValue; } catch (e) { if (!(e instanceof ProfileError)) throw e; return value; }
 }
-const dimension = unit => { try { return unit ? convertUnit(1, unit, unit).dimension : 'count'; } catch (e) { if (!(e instanceof ProfileError)) throw e; return unit; } };
+const dimension = unit => { try { return convertUnit(1, unit || 'C62', unit || 'C62').dimension; } catch (e) { if (!(e instanceof ProfileError)) throw e; return unit; } };
 function byOrder({ order: a }, { order: b }) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     if (a[i] !== b[i]) return a[i] === undefined || a[i] < b[i] ? -1 : 1;
@@ -122,7 +136,7 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
   const ext = [a.ext, b.ext], [here, there] = sides.map(x => WHERE[x]);
   const found = { reasons: new Map(), conflicts: [], more: 0, codes: new Set(), seconds: 0 };
   const top = at => /^[A-Za-z]+(?=[.[]|$)/.exec(at)?.[0] ?? at;
-  const say = (at, reason) => { if (!found.reasons.has(reason)) found.reasons.set(reason, new Set()); found.reasons.get(reason).add(top(at)); };
+  const say = (at, reason) => { if (!reason) return; if (!found.reasons.has(reason)) found.reasons.set(reason, new Set()); found.reasons.get(reason).add(top(at)); };
   const codeOf = at => (at === 'eventTime' ? 'CLOCK_SKEW_EXCEEDED' : /^(?:\w*[qQ]uantityList|sensorElementList)\b/.test(at) ? 'QUANTITY_OR_SENSOR_DISAGREEMENT'
     : at.startsWith('errorDeclaration') ? 'DECLARATION_CONFLICT' : 'EVENT_PAYLOAD_CONFLICT');
   const differ = (at, detail) => {
@@ -133,25 +147,28 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
   const unlike = (at, x, y) => differ(at, `${at} is ${shown(x)} ${here} and ${shown(y)} ${there}`);
 
   // A list in which the order says nothing. key() is the same for every
-  // spelling of a member, and parts are the texts that may be spelled in two ways.
-  function members(at, x, y, key, parts) {
-    const lists = [x, y].map(v => [].concat(v)), keys = lists.map((list, i) => list.map(m => key(m, ext[i])));
-    const only = [0, 1].map(i => {
-      const rest = new Map();
-      for (const k of keys[1 - i]) rest.set(k, (rest.get(k) || 0) + 1);
-      return lists[i].filter((m, n) => { const left = rest.get(keys[i][n]) || 0; rest.set(keys[i][n], left - 1); return left <= 0; });
-    });
+  // spelling of a member, and like() gives the reasons why two members with one
+  // key are the same, or nothing when they are not.
+  function members(at, x, y, key, like) {
+    const lists = [x, y].map((v, i) => [].concat(v).map((m, n) => ({ m, n, key: key(m, ext[i]), text: JSON.stringify(m) })));
+    const [p, q] = lists.map(list => [...list].sort((r, s) => compareText(r.key, s.key) || compareText(r.text, s.text)));
+    const only = [[], []], why = new Set();
+    for (let i = 0, j = 0; i < p.length || j < q.length;) {
+      const order = i === p.length ? 1 : j === q.length ? -1 : compareText(p[i].key, q[j].key), reasons = order ? null : like(p[i].m, q[j].m);
+      if (reasons) reasons.forEach(reason => why.add(reason));
+      if (reasons && p[i].n !== q[j].n) why.add('LIST_ORDER_EQUIVALENT');
+      if (!reasons && order <= 0) only[0].push(p[i]);
+      if (!reasons && order >= 0) only[1].push(q[j]);
+      if (order <= 0) i++;
+      if (order >= 0) j++;
+    }
     if (only[0].length || only[1].length) {
-      const some = list => (list.length ? list.slice(0, 3).map(shown).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '') : 'nothing');
+      const some = list => (list.length ? list.sort((r, s) => r.n - s.n).slice(0, 3).map(r => shown(r.m)).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '') : 'nothing');
       return differ(at, `${at} has ${some(only[0])} only ${here} and ${some(only[1])} only ${there}`);
     }
-    if (keys[0].some((k, n) => k !== keys[1][n])) say(at, 'LIST_ORDER_EQUIVALENT');
     // The standard takes one text as well as a list with one text in it.
-    if (Array.isArray(x) !== Array.isArray(y)) say(at, 'LIST_OF_ONE_EQUIVALENT');
-    for (const [part, reason] of parts) {
-      const [p, q] = lists.map(list => list.map(part).sort().join('\n'));
-      if (p !== q) say(at, reason);
-    }
+    if (Array.isArray(x) !== Array.isArray(y)) why.add('LIST_OF_ONE_EQUIVALENT');
+    why.forEach(reason => say(at, reason));
   }
 
   // Entries that are about the same thing are paired by time and size, so that
@@ -226,7 +243,7 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
   const reference = m => m.bizTransaction ?? m.source ?? m.destination;
   const by = {
     value: (at, x, y) => { if (!sameContent(x, y)) unlike(at, x, y); },
-    address: (at, x, y) => { if (x !== y) { if (identity(x) === identity(y)) say(at, 'IDENTIFIER_FORMAT_EQUIVALENT'); else unlike(at, x, y); } },
+    address: (at, x, y) => { const why = sameThing(x, y); if (why) say(at, why[0]); else unlike(at, x, y); },
     term: (at, x, y) => { if (wordKey(x, ext[0]) !== wordKey(y, ext[1])) unlike(at, x, y); else if (x !== y) say(at, 'VOCABULARY_FORMAT_EQUIVALENT'); },
     time: (at, x, y) => {
       if (x === y) return;
@@ -238,15 +255,19 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
     },
     // Both name the moment itself in full, so this is only the local time of the place.
     offset: (at, x, y) => { if (x !== y) say(at, 'TIMEZONE_OFFSET_REPRESENTATION'); },
-    addresses: (at, x, y) => members(at, x, y, identity, [[m => m, 'IDENTIFIER_FORMAT_EQUIVALENT']]),
-    terms: (at, x, y) => members(at, x, y, wordKey, [[m => m, 'VOCABULARY_FORMAT_EQUIVALENT']]),
-    typed: (at, x, y) => members(at, x, y, (m, prefixes) => wordKey(m.type, prefixes) + ' ' + identity(reference(m)),
-      [[m => m.type ?? '', 'VOCABULARY_FORMAT_EQUIVALENT'], [reference, 'IDENTIFIER_FORMAT_EQUIVALENT']]),
+    addresses: (at, x, y) => members(at, x, y, keyOf, sameThing),
+    terms: (at, x, y) => members(at, x, y, wordKey, (p, q) => [p !== q && 'VOCABULARY_FORMAT_EQUIVALENT']),
+    typed: (at, x, y) => members(at, x, y, (m, prefixes) => wordKey(m.type, prefixes) + ' ' + keyOf(reference(m)), (p, q) => {
+      const why = sameThing(reference(p), reference(q));
+      return why && [...why, p.type !== q.type && 'VOCABULARY_FORMAT_EQUIVALENT'];
+    }),
     parts: (at, x, y) => fields(at + '.', x, y),
-    // A number without a unit, or with the unit "one", counts pieces. One piece more is one piece more.
-    amounts: (at, x, y) => pairUp(at, x, y, q => identity(q.epcClass) + ' ' + (q.quantity === undefined ? '' : dimension(q.uom)), q => [size(q.quantity, q.uom)], (name, p, q) => {
+    // A number without a unit counts pieces, and so do C62 and units that the
+    // table does not have, such as boxes. One piece more is one piece more.
+    amounts: (at, x, y) => pairUp(at, x, y, q => keyOf(q.epcClass) + ' ' + (q.quantity === undefined ? '' : dimension(q.uom)), q => [size(q.quantity, q.uom)], (name, p, q) => {
       by.address(name + '.epcClass', p.epcClass, q.epcClass);
-      amount(name, p.quantity, p.uom, q.quantity, q.uom, { exact: !p.uom || p.uom === 'C62' });
+      if (p.quantity === q.quantity && p.uom !== q.uom && [p, q].every(z => (z.uom || 'C62') === 'C62')) say(name, 'UNIT_CONVERSION_EQUIVALENT');
+      else amount(name, p.quantity, p.uom, q.quantity, q.uom, { exact: p.uom === 'C62' || !canConvert(p.uom, p.uom) });
     }),
     elements: (at, x, y) => pairUp(at, x, y, aboutElement, orderOfElement, (name, p, q) => fields(name + '.', p, q)),
     reports: (at, x, y) => pairUp(at, x, y, aboutReport, orderOfReport, report),
@@ -255,7 +276,7 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
   // What an entry is about: everything but times and numbers.
   const about = (obj, prefixes, but) => Object.entries(obj).filter(([k, v]) => !but.includes(k) && !none(v)).map(([k, v]) => {
     const kind = KIND.get(k);
-    return k.includes(':') ? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? identity(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
+    return k.includes(':') ? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? keyOf(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
   }).sort().join('\n');
   const aboutReport = (r, prefixes) => about(r, prefixes, ['uom', ...TIMES, ...NUMBERS]) + '\n' + NUMBERS.filter(k => k in r);
   const aboutElement = (el, prefixes) => JSON.stringify([about(el.sensorMetadata || {}, prefixes, TIMES), about(el, prefixes, ['sensorMetadata', 'sensorReport']),

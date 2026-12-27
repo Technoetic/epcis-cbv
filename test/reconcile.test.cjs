@@ -300,12 +300,20 @@ test('one prefix with two addresses is not one field', () => {
   assert.match(report.unexplainedConflicts[0].detail, /https:\/\/ns\.example\.com\/epcis\/\w+.*https:\/\/other\.example\.com\/\w+/);
 });
 
-test('the lot beside a serial number is part of what it names', () => {
-  const at = id => doc(event(1, { epcList: [id] }));
-  const [a, b, none] = ['/10/LOTA/21/1', '/10/LOTB/21/1', '/21/1'].map(x => at('https://id.gs1.org/01/09520123456788' + x));
-  for (const [one, other] of [[a, b], [a, none], [none, b]]) {
-    assert.deepEqual(partner(one, other).unexplainedConflicts.map(x => [x.code, x.differences[0].field]), [['EVENT_PAYLOAD_CONFLICT', 'epcList']]);
+test('what a web address says beside its key is compared too', () => {
+  const at = id => doc(event(1, { epcList: ['https://id.gs1.org/01/09520123456788' + id] }));
+  // The lot, the variant and the expiry date beside one serial number.
+  for (const [one, other] of [['/10/LOTA/21/1', '/10/LOTB/21/1'], ['/22/V1/21/1', '/22/V2/21/1'], ['/21/1?17=261231', '/21/1?17=271231'], ['/10/LOTA/21/1?17=261231', '/10/LOTB/21/1']]) {
+    assert.deepEqual(partner(at(one), at(other)).unexplainedConflicts.map(x => [x.code, x.differences[0].field]), [['EVENT_PAYLOAD_CONFLICT', 'epcList']], one);
   }
+  // An EPC URN has no place for them, so this is no contradiction. It has a name of its own.
+  const urn = doc(event(1, { epcList: ['urn:epc:id:sgtin:9520123.045678.1'] }));
+  for (const more of ['/10/LOTA/21/1', '/21/1?17=261231']) {
+    for (const report of [partner(at(more), urn), partner(at('/21/1'), at(more))]) {
+      assert.deepEqual([report.counts.nUnexplained, report.explainedDifferences.map(x => [x.reasons, x.fields])], [0, [[['IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'], ['epcList']]]], more);
+    }
+  }
+  assert.deepEqual(partner(at('/21/1'), urn).explainedDifferences.map(x => x.reasons), [['IDENTIFIER_FORMAT_EQUIVALENT']]);
 });
 
 test('the unit tolerance is a share of the amount, and counts are equal or not', () => {
@@ -325,6 +333,9 @@ test('the unit tolerance is a share of the amount, and counts are equal or not',
   assert.equal(verdict([2, 'KGM'], [2000, 'GRM'], { unitTolerance: 0 }), CONVERTED);
   assert.equal(verdict([1000], [1001]), DIFFERENT);
   assert.equal(verdict([1000, 'C62'], [1001, 'C62']), DIFFERENT);
+  assert.equal(verdict([1000], [1000, 'C62']), CONVERTED);
+  assert.equal(verdict([1000], [1001, 'C62']), DIFFERENT);
+  assert.equal(verdict([1000, 'XBX'], [1001, 'XBX']), DIFFERENT, 'boxes');
   assert.equal(verdict([2, 'KGM'], [2, 'LTR']), DIFFERENT);
   assert.equal(verdict([2, 'KGM'], [2]), DIFFERENT);
 
