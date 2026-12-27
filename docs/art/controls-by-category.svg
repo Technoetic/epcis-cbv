@@ -16,7 +16,7 @@
   <rect x="276" y="154" width="394" height="26" rx="6" fill="#131621"/>
   <rect x="276" y="154" width="315" height="26" rx="6" fill="#C8FF00"/>
   <text x="682" y="172" fill="#C8FF00" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4건</text>
-  <text x="264" y="214" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">4. 엣지 Store-and-Forward·배치 (T13–T15)</text>
+  <text x="264" y="214" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">4. 현장 수집과 배치 적재 (T13–T15)</text>
   <rect x="276" y="196" width="394" height="26" rx="6" fill="#131621"/>
   <rect x="276" y="196" width="236" height="26" rx="6" fill="#FFBB54"/>
   <text x="682" y="214" fill="#FFBB54" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">3건</text>
