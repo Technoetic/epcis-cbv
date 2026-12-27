@@ -70,7 +70,7 @@ test('a psql file in the current folder is not run by a database command', t => 
 
 // ---------------------------------------------------------------- statements
 
-function recorder(answers) {
+function recorder(answers, user = DB) {
   const scripts = [];
   const transport = async script => {
     scripts.push(script);
@@ -78,7 +78,7 @@ function recorder(answers) {
     if (answer instanceof Error) throw answer;
     return JSON.stringify(answer);
   };
-  return { scripts, db: database({ db: DB, plant: '10', transport }) };
+  return { scripts, db: database({ db: user, plant: '10', transport }) };
 }
 const decoded = script => [...script.matchAll(/decode\('([^']*)'/g)].map(m => Buffer.from(m[1], 'base64').toString('utf8'));
 
@@ -149,6 +149,41 @@ test('a prefix that only the condition has is asked for, and the events are comp
   const { scripts, db } = recorder([queryDocument([PINNED], [event])]);
   assert.equal((await db.query({ EQ_source_location: ['https://example.com/id/dock'] })).epcisBody.queryResults.resultsBody.eventList.length, 1);
   assert.equal(scripts.length, 1);
+});
+
+test('an event that is stored without its prefix is no repetition of the one that has it', async () => {
+  const writer = answers => recorder(answers, DB.replace('qa_recall_ro', 'mes_app_rw'));
+  const EXT = { ext: 'https://example.com/id/' }, done = { inserted: 0, replayed: 1, declared: 0, rejected: 0, errors: [] };
+  const scan = (n, id, more) => ({ type: 'ObjectEvent', eventID: 'urn:uuid:00000000-0000-4000-8000-00000000000' + n, eventTime: '2026-12-01T00:00:00Z', eventTimeZoneOffset: '+09:00',
+    action: 'OBSERVE', epcList: [id], ...more });
+  const doc = (prefixes, ...eventList) => ({ '@context': prefixes ? [PINNED, prefixes] : [PINNED], type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2026-12-01T00:00:00Z', epcisBody: { eventList } });
+  // What the database has for it decides, and it is asked before anything is stored.
+  const late = writer([[[1, ['ext']]]]);
+  await assert.rejects(late.db.capture(doc(EXT, scan(1, 'ext:pump1'), scan(2, 'ext:pump2'))),
+    e => e.code === 'Conflict' && e.path === 'eventList[1]' && /without the prefix ext /.test(e.reason) && /errorDeclaration/.test(e.reason));
+  assert.equal(late.scripts.length, 1);
+  assert.match(late.scripts[0], /^BEGIN READ ONLY;[^]*plant_id = 10 AND effective/);
+  assert.deepEqual(JSON.parse(decoded(late.scripts[0])[0]), [1, 2].map(n => ({ i: n - 1, id: scan(n).eventID, used: ['ext'] })));
+  const same = writer([[], done]);
+  assert.deepEqual(await same.db.capture(doc(EXT, scan(1, 'ext:pump1'))), done);
+  assert.equal(same.scripts.length, 2);
+  // Nothing to ask: no prefix, one that no event uses, a full address, and a
+  // declaration that withdraws the stored event.
+  const gone = scan(1, 'ext:pump1', { errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z' } });
+  for (const d of [doc(null, scan(1, 'ext:pump1')), doc({ my: 'https://example.com/my/' }, scan(1, 'ext:pump1')), doc(EXT, scan(1, EXT.ext + 'pump1')),
+    doc({ 'ext:day': { '@type': 'xsd:date' }, ...EXT }, scan(1, 'urn:epc:id:sgtin:9521234.056789.1')), doc(EXT, scan(1, 'ext:pump1'), gone)]) {
+    const { scripts, db } = writer([done]);
+    await db.capture(d);
+    assert.equal(scripts.length, 1, JSON.stringify(d));
+    assert.match(scripts[0], /trace\.capture_epcis/);
+  }
+  // With proceed the others are stored, and every number is the one of the document.
+  const mixed = writer([[[0, ['ext']]], { inserted: 1, replayed: 0, declared: 0, rejected: 1, errors: [{ index: 1, sqlstate: '23505', message: 'x' }] }]);
+  const stats = await mixed.db.capture(doc(EXT, scan(1, 'ext:pump1'), scan(2, 'ext:pump2'), scan(3, 'ext:pump3')), 'proceed');
+  assert.deepEqual([stats.inserted, stats.rejected, stats.errors.map(e => [e.index, e.sqlstate, /ext/.test(e.reason)])], [1, 2, [[0, '23505', true], [2, '23505', false]]]);
+  assert.deepEqual(JSON.parse(decoded(mixed.scripts[1])[0]).epcisBody.eventList.map(e => e.epcList[0]), ['ext:pump2', 'ext:pump3']);
+  const none = writer([[[0, ['ext']]]]);
+  assert.deepEqual([(await none.db.capture(doc(EXT, scan(1, 'ext:pump1')), 'proceed')).rejected, none.scripts.length], [1, 1]);
 });
 
 test('the prefixes that each event declared itself are read by event ID, without error declarations', async () => {

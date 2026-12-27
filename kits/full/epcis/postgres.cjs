@@ -5,7 +5,7 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { PINNED, PREDECLARED, TERMS, check, instant, term, ProfileError } = require('./profile.cjs');
-const { compile, queryDocument } = require('./query.cjs');
+const { compile, queryDocument, values } = require('./query.cjs');
 const { parseJSON } = require('./input.cjs');
 const { findProgram } = require('./program-path.cjs');
 
@@ -159,6 +159,22 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
       "LATERAL (SELECT f.id UNION SELECT p.key || ':' || substr(f.id, length(p.base) + 1) FROM p WHERE starts_with(f.id, p.base) AND length(f.id) > length(p.base)) s WHERE trace.epcis_identifier(to_jsonb(s.id))), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
     : jsonValue(core));
 
+  // An event that is stored keeps the prefixes it came with. The SQL takes the
+  // same event with one more for a repetition and leaves the address out, so no
+  // later answer would have it, and nobody would know. A declaration that
+  // withdraws such an event is no repetition.
+  async function declaredLate(doc) {
+    const own = Object.entries(doc['@context'][1] || {}).filter(([k, v]) => typeof v === 'string' && k !== 'cbvmda').map(([k]) => k);
+    const events = doc.epcisBody.eventList, withdrawn = new Set(events.filter(ev => ev.errorDeclaration).map(ev => ev.eventID));
+    const using = own.length ? events.flatMap((ev, i) => {
+      const used = withdrawn.has(ev.eventID) ? [] : own.filter(k => values(ev).some(x => typeof x === 'string' && x.startsWith(k + ':')));
+      return used.length ? [{ i, id: ev.eventID, used }] : [];
+    }) : [];
+    return using.length ? execute("SELECT coalesce(json_agg(json_build_array(x.i, h.missing) ORDER BY x.i), '[]') FROM jsonb_to_recordset(" + jsonValue(using) +
+      ') x(i int, id text, used jsonb), LATERAL (SELECT (SELECT json_agg(k) FROM jsonb_array_elements_text(x.used) k WHERE NOT prefixes ? k) AS missing FROM ' +
+      history + ' AND effective AND event_id = x.id) h WHERE h.missing IS NOT NULL') : [];
+  }
+
   return {
     limit: EVENT_LIMIT,
     count,
@@ -201,13 +217,20 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
     },
     async capture(doc, policy = 'rollback') {
       check(['rollback', 'proceed'].includes(policy), 'policy', 'expected rollback or proceed');
-      const stats = await execute("SELECT row_to_json(r) FROM trace.capture_epcis(" + plantID + ',' + jsonValue(doc) + ",'" + policy + "') r", true)
+      const late = (await declaredLate(doc)).map(([index, names]) => ({ index, sqlstate: '23505', reason: 'This event is stored already, without the prefix ' + names.join(', ') +
+        ' that this document declares. A stored event does not change, so answers from the database would not have the address. ' +
+        'Withdraw the stored event with an errorDeclaration, and give this one a new eventID' }));
+      if (policy === 'rollback' && late.length) throw new ProfileError('eventList[' + late[0].index + ']', late[0].reason, 'Conflict');
+      const events = doc.epcisBody.eventList, places = events.map((_, i) => i).filter(i => !late.some(e => e.index === i));
+      if (!places.length) return { inserted: 0, replayed: 0, declared: 0, rejected: late.length, errors: late };
+      const sent = late.length ? { ...doc, epcisBody: { eventList: places.map(i => events[i]) } } : doc;
+      const stats = await execute("SELECT row_to_json(r) FROM trace.capture_epcis(" + plantID + ',' + jsonValue(sent) + ",'" + policy + "') r", true)
         .catch(async e => { throw await outdated(e); });
-      return { ...stats, errors: stats.errors.map(({ message, ...e }) => {
+      return { ...stats, rejected: stats.rejected + late.length, errors: [...late, ...stats.errors.map(({ message, ...e }) => {
         // Only the functions of an older kit send no message.
         const reason = message === undefined && /^22/.test(e.sqlstate) ? OUTDATED : reasonOf(e.sqlstate, message);
-        return reason ? { ...e, reason } : e;
-      }) };
+        return { ...e, index: places[e.index], ...(reason && { reason }) };
+      })] };
     },
     async query(filter, effective = false) {
       compile(filter); // refuses what the same query over a file refuses

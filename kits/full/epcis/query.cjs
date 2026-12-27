@@ -116,4 +116,7 @@ function parameters(params) {
   return query;
 }
 
-module.exports = { compile, parameters, queryDocument };
+// Every value in an event, however deep it stands.
+const values = x => (x !== null && typeof x === 'object' ? Object.values(x).flatMap(values) : [x]);
+
+module.exports = { compile, parameters, queryDocument, values };

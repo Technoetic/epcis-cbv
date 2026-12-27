@@ -16,7 +16,7 @@ const { PINNED, PREDECLARED, NAMES, TYPES, check, uri, expand, ProfileError } = 
 const { describe, keyOf, flaw } = require('./identity.cjs');
 const { inFull } = require('./eventid.cjs');
 const { things, processID, lotNumbers } = require('./joins.cjs');
-const { queryDocument } = require('./query.cjs');
+const { queryDocument, values } = require('./query.cjs');
 const { documentErrors } = require('./validate.cjs');
 const { history } = require('./history.cjs');
 
@@ -171,8 +171,7 @@ async function replacements(db, documents) {
 // it keeps what its own document declared. An event that needs a prefix from
 // another document gets a document of its own here, so that the reader says of
 // it what it says of the same files. A term of one's own can have a prefix too.
-const texts = value => (value !== null && typeof value === 'object' ? Object.values(value).flatMap(texts) : [value]);
-const uses = (ev, prefixes) => texts(ev).some(x => typeof x === 'string' && Object.hasOwn(prefixes, x.split(':', 1)[0]) && expand(x, prefixes) !== x);
+const uses = (ev, prefixes) => values(ev).some(x => typeof x === 'string' && Object.hasOwn(prefixes, x.split(':', 1)[0]) && expand(x, prefixes) !== x);
 async function byAuthor(db, documents) {
   const out = [];
   for (const doc of documents) {
