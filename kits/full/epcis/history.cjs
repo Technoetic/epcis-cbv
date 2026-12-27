@@ -1,7 +1,7 @@
 'use strict';
 
 const { check, byTime } = require('./profile.cjs');
-const { records } = require('./eventid.cjs');
+const { records, possibleCopies } = require('./eventid.cjs');
 const { notes } = require('./notes.cjs');
 
 // An eventID has one assertion and at most one error declaration. A filtered
@@ -36,6 +36,7 @@ function history(documents, { refused = new Set() } = {}) {
     }
   }
   check(ready.length === rows.size, 'correctiveEventIDs', 'cycle in corrections', 'Conflict');
+  possibleCopies(rows, effective);
   return note.addTo({
     raw: raw.sort(byTime), effective: effective.sort(byTime), replayed, absentOriginals,
     unresolved: [...unresolved], context,

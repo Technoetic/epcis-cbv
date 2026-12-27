@@ -3,7 +3,7 @@
 const { CONTEXT, PREDECLARED, TYPES, OFFSET, ProfileError, check, object, list, distinct, instant, uri, expand,
   classify, term, context } = require('./profile.cjs');
 const { ignore } = require('./notes.cjs');
-const { flaw, keyOf, namesMany } = require('./identity.cjs');
+const { flaw, keyOf, namesMany, namesOne } = require('./identity.cjs');
 
 const COMMON = 'type eventID eventTime eventTimeZoneOffset recordTime errorDeclaration certificationInfo bizStep disposition readPoint bizLocation bizTransactionList sourceList destinationList sensorElementList';
 const EXTRA = {
@@ -181,13 +181,17 @@ function uris(values, path, at, unique = false) {
   return repeated(unique ? distinct(all, path) : all, path, at);
 }
 
-function quantities(values, path, at) {
+function quantities(values, path, at, units) {
   if (values === undefined) return [];
   const keys = [];
   list(values, path).forEach((q, i) => {
     const p = path + '[' + i + ']';
     fields(q, 'epcClass quantity uom', p);
     keys.push(identifier(q.epcClass, p + '.epcClass', at));
+    if (namesOne(expand(q.epcClass, at.ext))) {
+      if ((q.quantity ?? 1) === 1) at.tell('notice', 'UNIT_IN_LIST_OF_AMOUNTS', 'a serial number or a pallet number stands in a list of amounts and is read as the one thing that it names. Write it in ' + units, p);
+      else at.tell('alert', 'UNIT_IN_LIST_OF_AMOUNTS', 'a serial number or a pallet number names one thing, and this line gives another amount. It is counted as one. Correct the number or the amount', p);
+    }
     if (q.quantity === undefined) {
       check(q.uom === undefined, p, 'a unit requires a quantity');
       return;
@@ -332,10 +336,15 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   const ids = (key, qty) => {
     const single = uris(ev[key], name(key), at, unique);
     single.forEach((id, i) => {
-      if (namesMany(expand(id, at.ext))) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot or an item number stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity', name(key) + '[' + i + ']');
+      if (namesMany(expand(id, at.ext))) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot, an item number or the number of a kind stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity, or give each unit its serial number', name(key) + '[' + i + ']');
     });
-    return [...single, ...quantities(ev[qty], name(qty), at)];
+    return [...single, ...quantities(ev[qty], name(qty), at, key)];
   };
+  // Cases or crates under one number: what is packed into one of them is
+  // packed into all of them.
+  if ('parentID' in ev && namesMany(expand(ev.parentID, at.ext))) {
+    at.tell('alert', 'CONTAINER_WITHOUT_SERIAL', 'the number of the container stands for a lot or a kind, so nobody can tell which of them is meant. Give each its own number: a serial number or an SSCC', name('parentID'));
+  }
   if (ev.type === 'TransformationEvent') {
     const input = ids('inputEPCList', 'inputQuantityList');
     const output = ids('outputEPCList', 'outputQuantityList');
@@ -347,8 +356,10 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
       check(objects || (ev.action === 'OBSERVE' && ev.sensorElementList?.length && ev.readPoint), path,
         'expected objects or a physical location observation with sensors and a readPoint');
     } else {
-      check(ev.bizTransactionList?.length && (objects || (ev.action === 'DELETE' && !ev.parentID)),
+      check(ev.bizTransactionList?.length && (objects || ev.action === 'DELETE'),
         path, 'transaction requires business transactions and objects, or DELETE all without parentID');
+      check(objects || !ev.parentID, path,
+        'a DELETE with a parentID and without objects. EPCIS 2.0.1 section 7.4.4 allows it, but says that all objects are meant only where parentID is left out too. Name the objects, or leave parentID out', 'Unsupported');
     }
   } else {
     const children = ids('childEPCs', 'childQuantityList');
@@ -453,4 +464,4 @@ function documentErrors(doc, allowQuery = false) {
   return errors;
 }
 
-module.exports = { validateDocument, validateEvent, envelope, documentErrors, LIMITS };
+module.exports = { validateDocument, validateEvent, envelope, documentErrors, LIMITS, SCHEMES };

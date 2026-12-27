@@ -47,7 +47,7 @@ node scripts/epcis.cjs contracts expectedEventCoverage --manifest coverage.json 
 
 공장, 사건 유형, 업무 단계, 번호와 시각이 모두 맞는 사건을 셉니다. 파일은 16개, `sources`는 64개, `expected`는 256개, 기록은 모두 50,000건까지입니다. 조건이 같고 시간이 겹치는 항목 둘은 거절합니다. 한 사건이 여러 항목에 들 수는 있습니다. 예를 들어 로트 둘을 쓴 공정은 두 로트에서 한 번씩 셉니다.
 
-**v0.17.0부터 번호와 업무 단계를 표기가 아니라 가리키는 대상으로 비교합니다.** `trace`와 같은 규칙입니다. `urn:epc:class:lgtin:…`, 어느 도메인의 GS1 Digital Link, 문서의 접두사로 줄인 번호가 같은 로트를 가리키면 같은 것으로 셉니다. `cbv:BizStep-shipping`은 `shipping`입니다. `eventID`가 없는 사건은 내용으로 알아보므로 두 파일에 든 같은 사건은 한 번만 셉니다. v0.16.0은 글자 그대로 비교해서 이런 사건을 빠졌다고 했습니다. 전에 한 점검은 다시 하세요.
+**v0.17.0부터 번호와 업무 단계를 표기가 아니라 가리키는 대상으로 비교합니다.** `trace`와 같은 규칙입니다. `urn:epc:class:lgtin:…`, 어느 도메인의 GS1 Digital Link, 문서의 접두사로 줄인 번호가 같은 로트를 가리키면 같은 것으로 셉니다. `cbv:BizStep-shipping`은 `shipping`입니다. `eventID`가 없는 사건은 내용으로 알아보므로 두 파일에 든 같은 사건은 한 번만 셉니다. v0.16.0은 글자 그대로 비교해서 이런 사건을 빠졌다고 했습니다. 전에 한 점검은 다시 하세요. 화면에는 같아 보이지만 글자 구성이 다른 두 이름(유니코드 NFC와 NFD)은 다른 이름으로 두고, 이때는 `incomplete`와 `identifier_not_read`로 답합니다.
 
 ## 결과 읽기
 
@@ -78,7 +78,7 @@ node scripts/epcis.cjs contracts expectedEventCoverage --manifest coverage.json 
 | `identifier_not_read` | 공장, 유형, 단계와 시각이 맞는 사건에 확실하게 읽지 못한 번호가 있습니다. 설명되지 않은 접두사, 틀린 검증 숫자, 다른 문서만 선언한 접두사입니다. 건수는 `identifiersNotRead`입니다. | `@context`에 접두사를 선언하거나 번호 고치기 |
 | `lot_of_scope_not_read` | 기대 건수 파일의 `lot`이 GS1 번호처럼 보이지만 맞지 않습니다. | 번호의 자릿수와 검증 숫자 |
 | `unknown_business_step` | 사건에 업무 단계가 없거나, 회사가 만든 단계를 찾는데 접두사가 설명되지 않은 단계가 적혀 있습니다. | 기록한 곳에 확인 |
-| `equal_events_without_id` | `eventID`가 없고 내용이 같은 사건이 여럿입니다. 한 번 있었던 일을 두 번 적었는지, 두 번 있었던 일인지 알 수 없습니다. | 사건마다 `eventID` 넣기 |
+| `equal_events_without_id` | `eventID`가 없고 내용이 같은 사건이 여럿입니다. 또는 `eventID`가 없는 사건이 다른 사건과 시각, 업무 단계, 동작, 물건이 같고 시간대 같은 다른 필드만 다릅니다. 한 번 있었던 일을 두 번 적었는지, 두 번 있었던 일인지 알 수 없습니다. 시각은 1000분의 1초까지 비교합니다. | 사건마다 `eventID` 넣기 |
 | `field_not_read` | 그 공장의 문서에 `eventList` 옆의 읽지 않는 필드가 있습니다. 건수는 `sources[].unreadFields`입니다. | 사건이 그 안에 들어 있는지 확인 |
 | `unknown_record_time` | `asOfRecordTime`을 적었는데 저장 시각이 없는 사건이 있습니다. | 저장소의 수신 시각 |
 | `declaration_without_original` | 잘못 적었다는 선언만 있고 원래 기록이 없습니다. | 빠진 파일 |

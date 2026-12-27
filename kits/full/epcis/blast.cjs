@@ -18,7 +18,7 @@
 const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
-const { passOn } = require('./notes.cjs');
+const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
 const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, things, met } = require('./joins.cjs');
 
 const RELATIONS = ['material', 'contents', 'container', 'co-packed'];
@@ -107,7 +107,7 @@ function reach(documents, options, report) {
     if (!verdicts.has(key)) {
       const texts = [key, ...(spellings.get(key) || [])];
       const hits = exclude.filter(prefix => texts.some(text => text.startsWith(full(prefix))) ||
-        (describe(prefix).gs1 && keyOf(prefix) === key));
+        (describe(prefix).gs1 ? keyOf(prefix) === key : key.startsWith(keyOf(full(prefix)))));
       hits.forEach(prefix => matched.add(prefix));
       verdicts.set(key, hits.length > 0);
     }
@@ -356,8 +356,9 @@ function entry(reason, detail, found, more = {}) {
 const names = (ev, wanted) => (ev.parentID && wanted.has(keyOf(ev.parentID))) ||
   ['epc', 'child', 'input', 'output'].some(role => things(ev, role).some(x => wanted.has(x.key)));
 
-// Say what the search could not know.
-function review(r) {
+// Say what the search could not know. more are rules for what the reader noticed
+// (see passOn): the weighted report adds amounts up, the plain one does not.
+function review(r, more) {
   const { h, J, root, observed, uses, excluded } = r;
   const alerts = [], notices = [];
   const alert = (reason, detail, found, more) => { if (found.length) alerts.push(entry(reason, detail, found, more)); };
@@ -567,7 +568,7 @@ function review(r) {
   }
 
   const inUse = new Map(h.effective.map(ev => [ev.eventID, ev])), shown = new Set([root, ...r.affected.map(x => x.id)]);
-  const noted = passOn(h, (id, gone) => { const ev = inUse.get(id) || gone; return ev ? names(ev, shown) : undefined; });
+  const noted = passOn(h, (id, gone) => { const ev = inUse.get(id) || gone; return ev ? names(ev, shown) : undefined; }, more);
   alerts.push(...noted.alerts);
   notices.push(...noted.notices);
 
@@ -592,7 +593,7 @@ function aliases(r, rows) {
 
 function blastRadius(documents, options = {}) {
   const r = reach(documents, { ...options, maxDepth: null }, 'blast radius');
-  const { alerts, notices, omitted } = review(r);
+  const { alerts, notices, omitted } = review(r, NOTHING_ADDED_UP);
   const affected = r.affected.slice(0, r.budget);
   return {
     schema: 'epcis/blast-radius/2.0',

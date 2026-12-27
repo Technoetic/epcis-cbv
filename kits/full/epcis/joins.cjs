@@ -8,7 +8,7 @@
 // which serials belong to a lot. Each used to decide this alone, and they
 // disagreed. They read it here instead.
 const { instant, term } = require('./profile.cjs');
-const { describe, flaw, keyOf, namesMany } = require('./identity.cjs');
+const { describe, flaw, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -36,25 +36,30 @@ const step = ev => (ev.bizStep ? name('BizStep', ev.bizStep) : null);
 
 // One entry per thing. A serial is one unit; a quantity entry keeps the amount
 // and unit that the document states, or null when it states none. Two lines of
-// one lot in one unit, for example from two pallets, are one amount.
+// one lot in one unit, for example from two pallets, are one amount. single
+// marks a lot or a kind that stands in a list of units.
 const FIELDS = { epc: ['epcList', 'quantityList'], child: ['childEPCs', 'childQuantityList'],
   input: ['inputEPCList', 'inputQuantityList'], output: ['outputEPCList', 'outputQuantityList'] };
 
 function things(ev, role) {
   const [serials, quantities] = FIELDS[role];
   const seen = new Set(), out = [], many = [], amounts = ev[quantities] || [];
-  for (const id of ev[serials] || []) {
+  const units = [...ev[serials] || [], ...amounts.map(q => q.epcClass).filter(namesOne)];
+  for (const id of units) {
     const key = keyOf(id);
     if (seen.has(key)) continue;
     seen.add(key);
-    // A lot among single units is a slip of the writer. How much was meant is not known.
+    // A pallet number or a serial is one thing, also where a system writes every
+    // line as an amount. A lot among single units is a slip of the writer: how
+    // much was meant is not known.
     if (!namesMany(id)) out.push({ key, id, serial: true, quantity: 1, uom: null });
-    else if (!amounts.some(q => keyOf(q.epcClass) === key)) many.push({ epcClass: id });
+    else if (!amounts.some(q => keyOf(q.epcClass) === key)) many.push({ epcClass: id, single: true });
   }
   const lines = new Map();
   for (const q of [...many, ...amounts]) {
+    if (namesOne(q.epcClass)) continue;
     const x = { key: keyOf(q.epcClass), id: q.epcClass, serial: false,
-      quantity: typeof q.quantity === 'number' ? q.quantity : null, uom: q.uom ?? null };
+      quantity: typeof q.quantity === 'number' ? q.quantity : null, uom: q.uom ?? null, ...(q.single && { single: true }) };
     const line = x.key + ' ' + x.uom + (x.quantity === null ? ' unknown' : ''), same = lines.get(line);
     if (same) {
       if (x.quantity !== null) same.quantity = Number(addUp([same.quantity, x.quantity]));
@@ -70,6 +75,15 @@ function things(ev, role) {
 // process: an input recorded in the first event contributes to an output
 // recorded in the last. Without an ID each event is its own process.
 const processID = ev => (ev.transformationID ? 'process:' + keyOf(ev.transformationID) : 'event:' + ev.eventID);
+
+// An order in all its spellings. Only a document number (GDTI) is a URN and a
+// Digital Link. In another address the query string may be the number.
+const orderID = id => (describe(id).scheme === 'gdti' ? keyOf(id) : plain(id));
+
+// Whether a report adds up the amount that an event states. Somebody who only
+// sees the goods, such as a sensor or an inspector, adds nothing.
+const ADDED_UP = new Set([...LEAVES, ...ARRIVES, ...BEFORE_LEAVING, ...SOLD, ...GATES, 'void_shipping']);
+const addsUp = ev => ev.action !== 'OBSERVE' || ADDED_UP.has(step(ev)) || (!ev.bizStep && !!(ev.sourceList || ev.destinationList || ev.bizTransactionList));
 
 // Lot numbers written as master data on the event that created the serials:
 // with a prefix of GS1 or of one's own, or under the full address. JSON-LD
@@ -182,7 +196,7 @@ function sitesOf(events) {
  * lotOf       Map serial key -> Set of lot keys
  * seen        every key that any event names
  * aliases     [{ from, to }] texts that differ from their key
- * problems    [{ id, reason, own }] texts that look like GS1 identifiers but cannot be read
+ * problems    [{ id, reason, own }] keys that look like GS1 identifiers but cannot be read
  *             own is true when a company put names of its own behind a valid key
  * siteOf      eventID -> one key for the site at which it happened, or null
  * lostSite    whether such a key may be any site: none was given, or none that
@@ -212,13 +226,15 @@ function read(events, options = {}) {
 
   // Everything inside a container right now, through any depth. A serial is one
   // thing, but two cases on one pallet can each hold an amount of the same lot.
+  // Cases without serial numbers are one container under one number.
   function contents(container, from = live) {
     const visited = new Set([container]), found = [], queue = [container];
     for (const at of queue) {
       for (const m of from.get(at)?.values() || []) {
-        if (m.serial && visited.has(m.member)) continue;
+        const again = visited.has(m.member);
+        if (m.serial && again) continue;
         found.push(m);
-        if (!m.serial) continue;
+        if (again) continue;
         visited.add(m.member);
         queue.push(m.member);
       }
@@ -384,7 +400,8 @@ function read(events, options = {}) {
             eventID: ev.eventID, time, container: input.key, addedBy: m.addedBy, membership: m, ...(again ? { again } : {}) });
           // What was used is no longer in the crate when the crate is filled
           // again. A container that comes out of the process keeps its contents.
-          if (again || returns.get(id).has(input.key)) continue;
+          // Of cases without serial numbers others may still be full.
+          if (again || returns.get(id).has(input.key) || namesMany(m.container)) continue;
           const slot = m.kind + ' ' + m.member;
           m.to = time;
           m.removedBy = ev.eventID;
@@ -414,13 +431,13 @@ function read(events, options = {}) {
     }
   }
 
-  const aliases = [], problems = [];
+  const aliases = [], problems = [], told = new Set();
   for (const id of [...named].sort(compareText)) {
     const d = describe(id), near = d.problem || d.gs1 ? null : flaw(id);
     if (d.problem) problems.push({ id, reason: d.problem });
     // An address of a company that was meant to be a GS1 Digital Link.
-    else if (near && !near.sure) problems.push({ id, reason: near.reason, own: near.own });
-    else if (d.key !== id) aliases.push({ from: id, to: d.key });
+    else if (near && !near.sure && !told.has(d.key)) { told.add(d.key); problems.push({ id: d.key, reason: near.reason, own: near.own }); }
+    if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
   return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite };
 }
@@ -584,4 +601,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };

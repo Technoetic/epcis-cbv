@@ -4,8 +4,8 @@ const { TERMS, check, uri, expand, instant, byTime } = require('./profile.cjs');
 const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf } = require('./identity.cjs');
-const { passOn } = require('./notes.cjs');
-const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, read, reaches, carrier, met, present, wasInside,
+const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
+const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, met, present, wasInside,
   quantityAt, addUp } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
@@ -14,10 +14,10 @@ const EXAMPLES = 5;
 // Alerts about how often something was counted, or by which way it went. They do
 // not question which things and processes the root reaches, so a report about
 // those does not repeat them.
-const ABOUT_THE_COUNT = new Set(['ARRIVED_WITHOUT_LEAVING', 'CLASS_MEMBERSHIP_NOT_SERIALIZED', 'GONE_BEFORE_SCAN', 'LATE_TRANSFORMATION_INPUT',
-  'LEFT_BEFORE_USE', 'LOT_AMOUNT_UNCERTAIN', 'LOT_LEFT_MORE_THAN_MADE', 'LOT_MAY_BE_COUNTED_TWICE', 'OBSERVED_WITHOUT_STEP', 'OLD_LOAD_MAY_REMAIN',
-  'OUTPUT_AFTER_SCAN', 'PACKED_AFTER_LEAVING', 'POSSIBLE_SHIPMENT', 'PREPARED_NOT_SHIPPED', 'REVIEW_VOID_SHIPPING',
-  'UNDECLARED_PREFIX', 'UNKNOWN_BUSINESS_STEP', 'UNSUPPORTED_SHIPMENT_OBSERVATION', 'USED_LOT_MAY_REMAIN']);
+const ABOUT_THE_COUNT = new Set(['ARRIVED_WITHOUT_LEAVING', 'CLASS_MEMBERSHIP_NOT_SERIALIZED', 'EQUAL_EVENTS_WITHOUT_ID', 'GONE_BEFORE_SCAN',
+  'LATE_TRANSFORMATION_INPUT', 'LEFT_BEFORE_USE', 'LOT_AMOUNT_UNCERTAIN', 'LOT_LEFT_MORE_THAN_MADE', 'LOT_MAY_BE_COUNTED_TWICE', 'OBSERVED_WITHOUT_STEP',
+  'OLD_LOAD_MAY_REMAIN', 'OUTPUT_AFTER_SCAN', 'PACKED_AFTER_LEAVING', 'POSSIBLE_COPY_OF_EVENT', 'POSSIBLE_SHIPMENT', 'PREPARED_NOT_SHIPPED',
+  'REVIEW_VOID_SHIPPING', 'UNDECLARED_PREFIX', 'UNKNOWN_BUSINESS_STEP', 'UNSUPPORTED_SHIPMENT_OBSERVATION', 'USED_LOT_MAY_REMAIN']);
 
 function compareText(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -124,10 +124,11 @@ function holders(reading, kind, scope) {
 // Business transactions link by explicit ADD and DELETE only.
 function ledger() {
   const map = new Map();
-  function apply(id, action, children, time) {
+  function apply(written, action, children, time) {
     const missing = [];
     if (action === 'OBSERVE') return missing;
-    if (!map.has(id)) map.set(id, { now: new Map(), ever: new Set() });
+    const id = orderID(written); // the first spelling is shown
+    if (!map.has(id)) map.set(id, { written, now: new Map(), ever: new Set() });
     const { now, ever } = map.get(id);
     // Clears what was there before that instant, as for a container.
     if (action === 'DELETE' && !children.length) for (const [child, since] of now) if (since < time) now.delete(child);
@@ -139,7 +140,7 @@ function ledger() {
     return missing;
   }
   const entries = scope => [...map].filter(([, { ever }]) => scope.some(id => ever.has(id)))
-    .sort(([a], [b]) => compareText(a, b)).map(([parent, { now }]) => ({ parent, members: [...now.keys()].sort() }));
+    .map(([, { written, now }]) => ({ parent: written, members: [...now.keys()].sort() })).sort((a, b) => compareText(a.parent, b.parent));
   return { apply, entries };
 }
 
@@ -431,7 +432,8 @@ function trace(h, root, at, options = {}) {
       if (hit(q.key)) lots.push({ ...amountOf(q.key, q.quantity, q.uom) });
       else if (!affected(q.key)) vague.add(q.key);
     }
-    for (const container of [...observed].sort()) {
+    // Cases without serial numbers are named with an amount and hold something too.
+    for (const container of [...new Set([...observed, ...amounts.map(q => q.key).filter(id => reading.inside.has(id))])].sort()) {
       const from = new Map([[container, null]]), queue = [container];
       const route = id => { const path = []; for (let m = from.get(id); m; m = from.get(m.container)) path.unshift(m); return path; };
       for (const holder of queue) {
@@ -440,6 +442,7 @@ function trace(h, root, at, options = {}) {
           .sort((a, b) => compareText(a.member, b.member));
         for (const m of inside) {
           if (!m.serial) {
+            if (reading.inside.has(m.member) && !from.has(m.member)) { from.set(m.member, m); queue.push(m.member); }
             if (counted.has(m)) continue;
             counted.add(m);
             if (!hit(m.member)) { if (!affected(m.member)) vague.add(m.member); continue; }
@@ -503,7 +506,7 @@ function trace(h, root, at, options = {}) {
 
   function scanOf(s) {
     const { ev, view } = s;
-    const support = explain(reading, view.affected, new Set(s.items), s.time, !s.leaving);
+    const support = explain(reading, view.affected, new Set([...s.items, ...s.amounts.map(q => q.key)]), s.time, !s.leaving);
     return { support, scan: { eventID: ev.eventID, eventTime: ev.eventTime, bizStep: s.kind,
       ...(plain(ev) ? {} : { eventType: ev.type, action: ev.action }), readPoint: ev.readPoint?.id ?? null,
       // Who got it, in the words of the event: the first question of a recall.
@@ -580,7 +583,7 @@ function trace(h, root, at, options = {}) {
       for (const m of reading.inside.get(holder) || []) {
         if (!present(m, time)) continue;
         lines.push(holder + ' ' + m.kind + ' ' + m.member + ' ' + (m.serial ? '' : quantityAt(m, time) + ' ' + m.uom));
-        if (m.serial) seen.add(m.member);
+        seen.add(m.member);
       }
     }
     return lines.sort().join('\n');
@@ -704,7 +707,9 @@ function trace(h, root, at, options = {}) {
     }
     // A packing event lists what is in its parent.
     const told = ['AggregationEvent', 'AssociationEvent'].includes(s.ev.type) && s.ev.parentID ? keyOf(s.ev.parentID) : null;
-    for (const [ids, nested] of [[s.items, false], [view.nested, true]]) {
+    // A kind of crate that stands in a list of units is asked about like a crate.
+    const crates = s.amounts.filter(q => q.single && !describe(q.key).item).map(q => q.key);
+    for (const [ids, nested] of [[[...s.items, ...crates], false], [view.nested, true]]) {
       for (const id of ids) {
         if (id === told) continue;
         const why = unseen(id, time, { nested, arriving: !leaving });
@@ -1373,7 +1378,7 @@ function trace(h, root, at, options = {}) {
     }
     const brought = new Set(p.contents.map(x => x.container));
     for (const x of p.inputs) {
-      if (x.serial && !brought.has(x.key) && unseen(x.key, x.time, { input: true }) === 'unknown') {
+      if ((x.serial || x.single) && !brought.has(x.key) && unseen(x.key, x.time, { input: true }) === 'unknown') {
         list(x).push({ eventID: x.eventID, id: x.key, reason: 'UNKNOWN_INPUT_CONTENTS' });
       }
     }
@@ -1605,7 +1610,7 @@ function trace(h, root, at, options = {}) {
         if (m.kind !== 'packed' || seen.has(m) || (outer && !met(m, outer))) continue;
         seen.add(m);
         if (!affected(m.member)) push(found, m.member, m);
-        if (m.serial) queue.push([m.member, m]);
+        queue.push([m.member, m]);
       }
     }
     if (found.size) inBoxes.set(id, found);
@@ -1748,11 +1753,11 @@ function trace(h, root, at, options = {}) {
 
   // An identifier that cannot be read may be another name of something here.
   const broken = new Map(reading.problems.map(x => [x.id, x.reason]));
-  if (describe(asked).problem) broken.set(asked, describe(asked).problem);
+  if (describe(root).problem) broken.set(root, describe(root).problem);
   // A company may name its goods below a GTIN, such as /units/17. A record that
   // does so throughout is complete, and only what is not seen leaving is asked about.
   const own = new Set(reading.problems.filter(x => x.own).map(x => x.id));
-  const linked = new Set((broken.has(asked) || affected(asked)) && !own.has(asked) ? [asked] : []);
+  const linked = new Set(own.has(root) ? [] : [root]);
   if (broken.size) {
     // While something affected is not seen leaving, a name that nobody can read
     // may be that thing, or what it is packed in, once it moved, was packed or
@@ -1853,7 +1858,7 @@ function roundMinutes(diff) { return Number((Number(diff) / 60000000).toFixed(6)
 
 // Alerts of a trace that can mean that a process is missing, although they are
 // not about the event of a process.
-const MAY_HIDE_A_PROCESS = new Set(['ROOT_NOT_OBSERVED', 'CLASS_ROOT_NOT_EXPANDED', 'UNRESOLVED_EPC_SCHEME', 'MISSING_ORIGINALS',
+const MAY_HIDE_A_PROCESS = new Set(['ROOT_NOT_OBSERVED', 'CLASS_ROOT_NOT_EXPANDED', 'CONTAINER_WITHOUT_SERIAL', 'UNRESOLVED_EPC_SCHEME', 'MISSING_ORIGINALS',
   'OBSERVED_NOT_PACKED', 'UNMATCHED_DELETE', 'UNMATCHED_DELETE_ALL', 'ORDER_AT_SAME_TIME_UNKNOWN', 'PACKING_CYCLE']);
 
 /**
@@ -1871,7 +1876,7 @@ function lineageLeadTime(input, root, options = {}) {
   const doubts = known ? trace(h, root, options.at ?? undefined).alerts.filter(x => !ABOUT_THE_COUNT.has(x.reason) &&
     (MAY_HIDE_A_PROCESS.has(x.reason) || process(x) || x.examples?.some(process) || x.count > EXAMPLES)) : [];
   const way = new Set(rest.criticalPath.map(x => x.node));
-  const noted = passOn(h, id => (events.has(id) ? way.has(processID(events.get(id))) : undefined));
+  const noted = passOn(h, id => (events.has(id) ? way.has(processID(events.get(id))) : undefined), NOTHING_ADDED_UP);
   const told = new Set([...rest.missing, ...noted.alerts].map(x => x.reason));
   const alerts = [...merge(rest.missing), ...doubts.filter(x => !told.has(x.reason)), ...noted.alerts];
   return { schema, root: key, complete, reviewRequired: alerts.length > 0, ...rest, alerts, notices: noted.notices };

@@ -86,7 +86,8 @@ function intake(p, reusable, unknown, shared) {
       if (attached) parts.add(c.key);
       else if (!reusable(c.key)) add(c, [...inside, x.key]);
       // Whatever is fitted to a product, or lies in one, is part of it.
-      if (c.serial) unpack(c, used, [...inside, x.key], attached || !reusable(c.key));
+      // Cases without serial numbers can be on record inside each other.
+      if (![...inside, x.key].includes(c.key)) unpack(c, used, [...inside, x.key], attached || !reusable(c.key));
     }
   }
   for (const x of p.inputs) { if (reusable(x.key)) containers.push(x); else add(x, []); }

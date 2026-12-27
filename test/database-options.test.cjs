@@ -194,6 +194,16 @@ test('--around follows processes, containers, corrections and other spellings, a
   assert.equal(ids(await readForTrace(db, { root: LOT, around: 'https://id.gs1.org/01/09520123456788/21/Z' })), '123455678');
 });
 
+test('--around finds an order and a correction in another spelling', async () => {
+  const PO = 'https://example.com/po/', order = (n, action, bizTransaction, more) => event(n, n + 20, { type: 'TransactionEvent', action, bizTransactionList: [{ type: 'po', bizTransaction }], ...more });
+  const old = { ...wrong, eventID: 'https://example.com/events/%ea%b0%80' }, fixed = { ...right, eventID: 'https://EXAMPLE.com/events/6' };
+  const gone = { ...old, eventID: 'https://example.com/events/\uAC00', errorDeclaration: { declarationTime: '2026-12-01T00:31:00Z', reason: 'incorrect_data', correctiveEventIDs: ['https://example.com/events/6'] } };
+  const db = memory([make, made, old, gone, { ...fixed, epcList: [serial('A')] }, order(21, 'ADD', PO + '%EA%B0%80', { epcList: [serial('B')] }), order(22, 'DELETE', PO + '\uAC00'), order(23, 'DELETE', PO + 'other')]);
+  const read = await readForTrace(db, { root: serial('B'), around: serial('B') }), near = result(read, LOT), all = result(await readForTrace(db, { root: LOT }), LOT);
+  for (const key of ['shipped', 'transactions', 'alerts']) assert.deepEqual(near[key], all[key], key);
+  assert.deepEqual([near.shipped, near.transactions, near.databaseRead.eventsRead], [[serial('A')], [{ parent: PO + '%EA%B0%80', members: [] }], 7]);
+});
+
 test('a window that leaves events out is an alert, a window that holds everything is not', async () => {
   const db = memory(plantEvents);
   const late = result(await readForTrace(db, { root: LOT, window: { ge: '2026-12-01T00:04:00Z' } }), LOT);

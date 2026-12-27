@@ -497,7 +497,7 @@ function lotCooccurrence(documents, options = {}) {
 
   // A source or destination of a type that nobody can read is not among the suppliers.
   const noted = notedAbout(h, events, {
-    IDENTIFIER_PREFIX_NOT_READ: near => near && 'alert',
+    IDENTIFIER_PREFIX_NOT_READ: near => near && 'alert', IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: near => near && 'alert',
     UNDECLARED_PREFIX: (near, where) => near && /\.(?:source|destination)List\[\d+\]\.type$/.test(where) && 'alert',
   }, scope?.alerts);
   const base = {
@@ -1761,7 +1761,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     UNKNOWN_SENSOR_TERM: sensor, SENSOR_TIME_AFTER_EVENT: sensor, OWN_SENSOR_TERM: near => near && 'notice',
     UNREADABLE_IDENTIFIER: (near, where) => named(where) && sensor(near), IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: sensor,
     IDENTIFIER_PREFIX_NOT_READ: (near, where) => (named(where) ? near : scope && near !== undefined &&
-      !/\.(?:sensorElementList|certificationInfo)\b/.test(where)) && 'alert',
+      !/\.(?:sensorElementList|certificationInfo|bizTransactionList|sourceList|destinationList)\b/.test(where)) && 'alert',
   }, scope?.alerts);
   const review = { alerts: [...strip(alerts), ...noted.alerts], notices: [...strip(notices), ...noted.notices] };
 
