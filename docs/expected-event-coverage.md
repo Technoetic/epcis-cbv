@@ -96,7 +96,7 @@ as missing, and it is no evidence for too many events.
 | `identifier_not_read` | An event of this plant, type, step and time has an identifier in its goods that is not known for sure: a prefix that nobody explains, a wrong check digit, or a prefix that only another document declares. `identifiersNotRead` counts such events. | Declare the prefix in `@context`, or correct the identifier. |
 | `lot_of_scope_not_read` | The `lot` in the manifest looks like a GS1 identifier and is not a valid one. | Correct the manifest. |
 | `unknown_business_step` | The event names no step, or one with a prefix that nobody explains while a step of your own is expected. | Ask whoever recorded it. |
-| `equal_events_without_id` | Events without `eventID` say the same. That is one event twice or two real events, and nobody can tell. | Give each event an `eventID`. |
+| `equal_events_without_id` | Events without `eventID` say the same, or an event without `eventID` has the time, step, action and goods of another one and differs in some other field, such as the time zone offset. That is one event twice or two real events, and nobody can tell. Times are compared to the millisecond. | Give each event an `eventID`. |
 | `field_not_read` | A document of this plant has a field beside `eventList` that this tool does not read. `sources[].unreadFields` counts them. | See whether events are in it. |
 
 A source that was refused has `code` and `path` of the first problem. `validate`

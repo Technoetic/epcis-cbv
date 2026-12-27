@@ -9,7 +9,7 @@
 // taken for an event that is not there.
 const { CONTEXT, TYPES, check, object, instant, uri, expand, classify, term } = require('./profile.cjs');
 const { describe, keyOf, flaw } = require('./identity.cjs');
-const { assertions, agree, hasAmount, fullTerm } = require('./eventid.cjs');
+const { assertions, nearlyEqual, agree, hasAmount, fullTerm } = require('./eventid.cjs');
 
 const VERSION = 'epcis-coverage-manifest/v1';
 const id = (value, path) => {
@@ -137,6 +137,10 @@ function together(rows, asOf) {
 function expectedEventCoverage(manifest, documents) {
   const { asOf, sources, expected } = normalize(manifest, documents);
   const { reads, rows, prefixes } = read(sources, documents);
+  // A copy without an ID that differs in some other field is counted as one more event.
+  const withdrawn = new Set(rows.filter(x => x.event.errorDeclaration).map(x => x.event.eventID));
+  const standing = rows.filter(x => !withdrawn.has(x.event.eventID) && (asOf === null || x.recorded === null || x.recorded <= asOf));
+  for (const some of Map.groupBy(standing, x => x.plant).values()) for (const { x } of nearlyEqual(some)) x.doubt = { ...x.doubt, equal: true };
   const events = together(rows, asOf), byKey = new Map(), doubtful = events.filter(x => x.doubtful);
   for (const x of events) for (const key of new Set(x.all.flatMap(y => [...y.keys]))) {
     if (!byKey.has(key)) byKey.set(key, []);

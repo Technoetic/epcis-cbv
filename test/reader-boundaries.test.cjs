@@ -265,7 +265,10 @@ table('every type of event names what it is about', [
   ['an order without a number', /^InvalidInput: .*requires business transactions/, sells({ bizTransactionList: [] })],
   ['an order for nothing', /^InvalidInput: .*requires business transactions/, sells({ epcList: undefined })],
   ['an order that ends for all of it', 'quiet', sells({ action: 'DELETE', epcList: undefined })],
-  ['the same with a parent', /^InvalidInput: .*requires business transactions/, sells({ action: 'DELETE', epcList: undefined, parentID: SSCC })],
+  ['the same with a parent, of which the standard does not say what it means', /^Unsupported: .*a DELETE with a parentID and without objects/, sells({ action: 'DELETE', epcList: undefined, parentID: SSCC })],
+  ['a parent and one object', 'quiet', sells({ action: 'DELETE', parentID: SSCC })],
+  ['a parent alone', /^InvalidInput: .*requires business transactions/, sells({ epcList: undefined, parentID: SSCC })],
+  ['an end without a number and with a parent', /^InvalidInput: .*requires business transactions/, sells({ action: 'DELETE', epcList: undefined, parentID: SSCC, bizTransactionList: [] })],
   ['input and output', 'quiet', makes({ inputEPCList: [CHILD] })],
   ['one side of a longer process', 'quiet', makes({ transformationID: 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab700002' })],
   ['one side alone', /^InvalidInput: .*expected input and output/, makes()],
@@ -277,6 +280,37 @@ table('every type of event names what it is about', [
   ['a pallet that is packed with nothing', /^InvalidInput: .*expected children or DELETE all/, packed(undefined)],
   ['a pallet in itself', /^InvalidInput: .*parent cannot contain itself/, packed([SERIAL, SSCC])],
 ]);
+
+const GRAI = 'https://id.gs1.org/8003/09520123456788', CASE = 'https://id.gs1.org/01/19520123456785', UNSURE = 'CONTAINER_WITHOUT_SERIAL', AMONG = 'UNIT_IN_LIST_OF_AMOUNTS';
+const CLASSES = [GRAI, CASE, CASE + '/10/K1', 'urn:epc:class:lgtin:9520123.145678.K1', 'https://id.gs1.org/253/9520123456788', 'https://id.gs1.org/255/9520123456788',
+  'https://id.gs1.org/8006/095201234567880102', 'https://id.gs1.org/8010/9520123ABC'];
+const SINGLES = [SSCC, GRAI + 'A1', CASE + '/21/C1', CASE + '/10/K1/21/C1', 'https://id.gs1.org/253/9520123456788A1', 'https://id.gs1.org/8004/9520123ABC', 'https://id.gs1.org/8010/9520123ABC/8011/1'];
+const counted = (epcClass, quantity, uom) => lots(clean({ epcClass, quantity, uom }));
+const kinds = doc => { const h = history([doc]); return [h.alerts, h.notices].map(list => list.map(x => x.reason).join(' ')); };
+table('a container has a number of its own, and so has every single unit', [
+  ...CLASSES.flatMap(id => [['packed into ' + id, UNSURE, packed([SERIAL], { parentID: id })], ['a unit called ' + id, 'LOT_IN_LIST_OF_UNITS', own({ epcList: [id] })], ['an amount of ' + id, 'quiet', counted(id, 5)]]),
+  ...[...SINGLES, PLACE, 'https://example.com/crate/7', 'urn:epc:id:bic:CSQU3054383'].flatMap(id => [['packed into ' + id, 'quiet', packed([SERIAL], { parentID: id })], ['a unit called ' + id, 'quiet', own({ epcList: [id] })]]),
+  ['a part that is fitted', UNSURE, packed([SERIAL], { type: 'AssociationEvent', bizStep: 'installing', parentID: GRAI })],
+  ['a container that is emptied', UNSURE, packed(undefined, { action: 'DELETE', parentID: GRAI })],
+  ['one that is seen', UNSURE, packed([SERIAL], { action: 'OBSERVE', parentID: GRAI })],
+  ['the goods of an order', UNSURE, sells({ parentID: GRAI })],
+  ['with a prefix of the document', UNSURE + ' IDENTIFIER_PREFIX_EXPANDED', own({ type: 'AggregationEvent', epcList: undefined, parentID: 'gs:8003/09520123456788', childEPCs: [SERIAL], bizStep: 'packing' }, [CONTEXT, { gs: 'https://id.gs1.org/' }])],
+]);
+test('a serial number or a pallet number among amounts is one thing', () => {
+  for (const id of SINGLES) {
+    assert.deepEqual([undefined, 1, 2].map(n => kinds(counted(id, n))), [['', AMONG], ['', AMONG], [AMONG, '']], id);
+    assert.deepEqual([kinds(counted(id, 1, 'KGM')), kinds(counted(id, 0.5, 'KGM'))], [['', AMONG], [AMONG, '']], id);
+  }
+  for (const id of ['https://example.com/crate/7', LOT, CASE, GRAI]) assert.deepEqual([undefined, 1, 2].map(n => kinds(counted(id, n))), [['', ''], ['', ''], ['', '']], id);
+  const advice = (key, doc) => { const [{ detail, examples }] = [...history([doc]).alerts, ...history([doc]).notices]; return [detail.includes('Write it in ' + key), examples[0].path]; }, line = [{ epcClass: SSCC }];
+  assert.deepEqual(advice('epcList', counted(SSCC)), [true, 'eventList[0].quantityList[0]']);
+  assert.deepEqual(advice('childEPCs', packed(undefined, { parentID: CASE + '/21/C1', childQuantityList: line })), [true, 'eventList[0].childQuantityList[0]']);
+  assert.deepEqual(advice('inputEPCList', makes({ inputQuantityList: line })), [true, 'eventList[0].inputQuantityList[0]']);
+  assert.deepEqual(advice('outputEPCList', makes({ inputEPCList: [CHILD], outputEPCList: undefined, outputQuantityList: line })), [true, 'eventList[0].outputQuantityList[0]']);
+  const gs = lots({ epcClass: 'gs:00/095201234567891235', quantity: 2 });
+  gs['@context'] = [CONTEXT, { gs: 'https://id.gs1.org/' }];
+  assert.deepEqual(kinds(gs), [AMONG, 'IDENTIFIER_PREFIX_EXPANDED']);
+});
 
 judged('a container is not in itself, however it is spelled', [
   ['another pallet', ...fine, packed(['https://id.gs1.org/00/195201234567891232'])],

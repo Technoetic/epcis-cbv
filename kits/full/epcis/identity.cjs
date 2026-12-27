@@ -11,7 +11,8 @@
 // The key is the constrained canonical Digital Link of CBV 2.0 section 8.9.2
 // rule 17: https://id.gs1.org, no query string, and only the most fine-grained
 // level of identification. Anything that is not a GS1 identifier keeps its
-// exact text as its key.
+// text, with one spelling for each address (see plain below). The Event Hash ID
+// covers the text that the author wrote, so it never uses such a key.
 //
 // Lengths, characters and check digits are those of digitallink.cjs.
 const { ORIGIN, toDigitalLink, readLink, dlEncode, validCheckDigit } = require('./digitallink.cjs');
@@ -39,7 +40,35 @@ const PRIMARY = {
 // only spelling. bic is a shipping container and imovn is a vessel.
 const URN_ONLY = { gid: 'maybe', usdod: 'maybe', adi: 'maybe', bic: 'always', imovn: 'always' };
 
-const other = (value, problem = null, more = {}) => ({ key: value, gs1: false, scheme: null, level: 'unknown',
+// Two spellings of one address are one name: RFC 3986 section 6.2.2 for the
+// letter case of the scheme, the host and the percent digits and for encoded
+// letters that need no encoding, RFC 3987 section 3.2 for letters outside
+// ASCII, RFC 9562 for a UUID. The readable spelling is the key. An encoded slash
+// or question mark is another character than the plain one and stays, and so
+// does a percent sign that was encoded itself. What cannot be seen on a screen
+// is always written encoded.
+const VISIBLE = /[\p{L}\p{M}\p{N}\p{P}\p{S}]/u;
+const encodedByte = n => '%' + n.toString(16).toUpperCase().padStart(2, '0');
+function decodeRun(run) {
+  const bytes = Buffer.from(run.replaceAll('%', ''), 'hex');
+  let out = '';
+  for (let i = 0; i < bytes.length;) {
+    const first = bytes[i], size = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4, part = bytes.subarray(i, i + size), text = part.toString();
+    // An invalid sequence does not come back as the same bytes.
+    const valid = Buffer.from(text).equals(part), next = i + (valid ? size : 1);
+    out += valid && (size === 1 ? /[\w\-.~{}|^`]/ : VISIBLE).test(text) ? text : [...bytes.subarray(i, next)].map(encodedByte).join('');
+    i = next;
+  }
+  return out;
+}
+function plain(value) {
+  if (/^urn:/i.test(value)) value = /^urn:uuid:/i.test(value) ? value.toLowerCase() : value.replace(/^urn:[^:]*/i, x => x.toLowerCase());
+  else value = value.replace(/^(https?:\/\/)([^/?#@]*@)?([^/?#]*)/i, (all, scheme, user = '', host) => scheme.toLowerCase() + user + host.toLowerCase());
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, decodeRun)
+    .replace(/[^\0-\x7f]/gu, c => (VISIBLE.test(c) ? c : [...Buffer.from(c)].map(encodedByte).join('')));
+}
+
+const other = (value, problem = null, more = {}) => ({ key: problem || more.scheme ? value : plain(value), gs1: false, scheme: null, level: 'unknown',
   item: null, lot: null, holds: 'maybe', parts: null, problem, ...more });
 
 function build(ai, value, qualifiers) {
@@ -91,7 +120,7 @@ function read(value) {
 const cache = new Map();
 
 /**
- * key     canonical Digital Link of a GS1 identifier, otherwise the text itself
+ * key     canonical Digital Link of a GS1 identifier, otherwise the text in its plain spelling
  * gs1     whether it was read as a GS1 identifier
  * scheme  sgtin, lgtin, gtin, sscc, grai, giai, sgln, pgln, ... or null
  * level   instance, lot, class, or unknown for an identifier that is not GS1
@@ -113,11 +142,12 @@ function describe(value) {
 
 const keyOf = value => describe(value).key;
 
-// An item number or a lot stands for many units, so it belongs in a list with quantities.
-function namesMany(value) {
-  const { scheme, level } = describe(value);
-  return level !== 'instance' && ['gtin', 'lgtin', 'itip', 'cpi'].includes(scheme);
-}
+// An item number, a lot, or the number of a kind of crate, document, coupon or
+// part without its serial stands for many, so it belongs in a list with
+// quantities. A pallet number or a serial is one thing and belongs in a list
+// of units. Of a name of one's own neither can be said.
+const namesMany = value => ['lot', 'class'].includes(describe(value).level);
+const namesOne = value => describe(value).level === 'instance';
 
 /**
  * Why an identifier is not the GS1 identifier that it looks like, or null.
@@ -146,4 +176,4 @@ function flaw(value) {
   return near ? { reason: near.reason, sure: false, own: near.own } : null;
 }
 
-module.exports = { describe, keyOf, namesMany, flaw, PRIMARY };
+module.exports = { describe, keyOf, namesMany, namesOne, flaw, PRIMARY };

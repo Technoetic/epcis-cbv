@@ -14,11 +14,11 @@
 // identifier that the author wrote as prefix:name. asWritten() gives back the
 // event of the author, and only that goes into documents.
 const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant, expand, context } = require('./profile.cjs');
-const { validateDocument } = require('./validate.cjs');
+const { validateDocument, SCHEMES } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
 const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { describe, keyOf, namesMany } = require('./identity.cjs');
-const { lotNumbers } = require('./joins.cjs');
+const { describe, keyOf, namesMany, namesOne } = require('./identity.cjs');
+const { lotNumbers, things } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
 const DERIVED = 'urn:epcis-cbv:';
@@ -122,8 +122,58 @@ const sameCase = id => (/^(?:urn:uuid:|ni:\/\/\/sha-256;[0-9a-f]{64}(?:\?|$))/i.
 
 // A quantity list, or a lot among single units: two such events may be two
 // parts of one amount, while a single unit does one thing at a time.
-const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'].some(k => ev[k]?.length) ||
+const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'].some(k => ev[k]?.some(q => !namesOne(q.epcClass))) ||
   ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList'].some(k => ev[k]?.some(namesMany));
+
+// Every identifier in the fields of the standard, with its place. The kinds are
+// those that one report compares with each other: an order number that ends like
+// a serial number is no other name of that serial.
+const COMPARED = new Map(Object.entries({
+  thing: 'parentID epcList childEPCs inputEPCList outputEPCList epcClass', place: 'id source destination', event: 'eventID correctiveEventIDs',
+}).flatMap(([kind, names]) => names.split(' ').map(name => [name, kind])));
+function identifiers(value, path, found = [], key = '') {
+  if (Array.isArray(value)) value.forEach((x, i) => identifiers(x, path + '[' + i + ']', found, key));
+  else if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) if (!k.includes(':')) identifiers(v, path + '.' + k, found, k);
+  } else if (typeof value === 'string' && KIND.get(key) === 'address') found.push({ id: value, path, kind: COMPARED.get(key) || key });
+  return found;
+}
+
+// A name such as pump:7 is one of a company's own, or the short form of an
+// address whose prefix nobody declared. It may be the latter when the input has
+// an address or a URN that ends in the same text. validate.cjs has said it
+// already where a context was not read. Of a GS1 number the whole number has to
+// be in it: tote:7 is no short form of the unit with the serial number 7.
+function shortForms(rows) {
+  const whole = (text, end) => {
+    const { gs1, key } = describe(text);
+    if (!gs1) return true;
+    // Before the number of urn:epc:id:sgtin:… there are four names.
+    return /^urn:/i.test(text) ? /^(?:[^:]*:){1,4}$/.test(text.slice(0, -end.length)) : keyOf('https://example.com/' + end) === key;
+  };
+  const open = [], wanted = new Map(), full = [];
+  for (const x of rows) for (const y of identifiers(x.event, x.path)) {
+    const colon = y.id.indexOf(':'), prefix = y.id.slice(0, colon);
+    if (/^(?:https?|urn)$/i.test(prefix)) full.push(y);
+    else if (!SCHEMES.test(prefix) && !y.id.startsWith('//', colon + 1) && !x.ext[CONTEXT]?.remote.length) open.push({ ...y, x, ends: [y.id.slice(colon + 1), keyOf(y.id).slice(colon + 1)] });
+  }
+  if (!open.length) return;
+  for (const { kind, ends } of open) for (const end of ends) wanted.set(kind + ' ' + end, null);
+  for (const { id, kind } of full) for (const text of new Set([id, keyOf(id)])) {
+    for (const { index } of text.matchAll(/[/#:=]/g)) {
+      const end = text.slice(index + 1), at = kind + ' ' + end;
+      if (wanted.get(at) === null && whole(text, end)) wanted.set(at, id);
+    }
+  }
+  for (const { x, id, path, kind, ends } of open) {
+    const other = ends.map(end => wanted.get(kind + ' ' + end)).find(Boolean);
+    if (other) x.tell('alert', 'IDENTIFIER_PREFIX_NOT_READ', 'an identifier has a prefix that no document declares, and another one ends in the same text, so both may name one thing. ' +
+      'They are compared as plain text. Declare the prefix in @context, or write the whole address', { path, other });
+  }
+}
+
+// The Event Hash rounds the time to milliseconds.
+const moment = ({ event }) => event.type + ' ' + (instant(event.eventTime) + 500n) / 1000n;
 
 /**
  * rows     [{ event, ext, document, path, tell, derived, otherCase }], events with
@@ -177,6 +227,7 @@ function assertions(documents, note, apart) {
     }
     x.event = full;
   }
+  shortForms(rows);
 
   // One spelling for each ID, the first one.
   const first = new Map(), one = id => { const key = sameCase(id); if (!first.has(key)) first.set(key, id); return first.get(key); };
@@ -192,9 +243,7 @@ function assertions(documents, note, apart) {
 
   const without = rows.filter(x => !Object.hasOwn(x.event, 'eventID'));
   if (without.length) {
-    // The same event may also be here with its ID, from another source. The
-    // Event Hash rounds the time to milliseconds.
-    const moment = x => x.event.type + ' ' + (instant(x.event.eventTime) + 500n) / 1000n;
+    // The same event may also be here with its ID, from another source.
     const moments = new Set(without.map(moment)), known = new Map(), made = new Map();
     for (const x of rows) {
       if (!Object.hasOwn(x.event, 'eventID') || !moments.has(moment(x))) continue;
@@ -206,12 +255,12 @@ function assertions(documents, note, apart) {
       const event = { eventID: name, ...x.event };
       written.set(event, asWritten(x.event));
       Object.assign(x, { event, derived: true });
-      if (id) x.tell('notice', 'EVENT_ID_FROM_SAME_CONTENT', 'an event without eventID has the same content as one with an ID and is counted as that event', { eventID: id, path: x.path });
+      if (id) x.tell('notice', 'EVENT_ID_FROM_SAME_CONTENT', 'an event without eventID has the same content as one with an ID, with the time compared to the millisecond, and is counted as that event', { eventID: id, path: x.path });
       else {
         for (const key of keys) made.set(key, name);
         x.tell('notice', 'DERIVED_EVENT_ID', 'eventID is optional in EPCIS. These events have none, so an ID was made from their content for this report', { eventID: name, path: x.path });
         if (ids.size && hasAmount(event)) {
-          x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'an event without eventID says the same as several events with one, and is counted beside them. If it repeats one of them, leave it out', { eventID: name, path: x.path });
+          x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'an event without eventID says the same as several events with one, with times compared to the millisecond, and is counted beside them. If it repeats one of them, leave it out', { eventID: name, path: x.path });
         }
       }
     }
@@ -226,6 +275,40 @@ function firstDifference(a, b) {
   const [x, y] = [a, b].map(({ event, ext }) => new Map(Object.entries(content(event)).map(([k, v]) => [fullName(k, ext), [k, canonicalJson(usual({ [k]: v }, ext))]])));
   const at = [...x.keys(), ...y.keys()].find(k => x.get(k)?.[1] !== y.get(k)?.[1]);
   return at && (x.get(at) || y.get(at))[0];
+}
+
+/**
+ * Events without an ID of their author that say almost the same as another one:
+ * one moment, step, action and goods with the same amounts, and something else
+ * in another field. The other one has an ID or comes first. Two containers, two
+ * processes or two orders with a number each are two. Returns [{ x, other, field }].
+ */
+function nearlyEqual(rows) {
+  const made = rows.filter(x => isDerived(x.event.eventID)), moments = new Set(made.map(moment)), found = [];
+  if (!made.length) return found;
+  const said = ({ event, ext }) => canonicalJson([event.type, event.action ?? null, event.bizStep === undefined ? null : fullTerm(event.bizStep, ext),
+    ...['epc', 'child', 'input', 'output'].map(role => things(event, role).map(x => canonicalJson([x.key, x.quantity, x.uom])).sort())]);
+  const number = ({ event, ext }, k) => event[k] && canonicalJson(usual({ [k]: event[k] }, ext));
+  const two = (a, b) => ['parentID', 'transformationID', ...(a.event.type === 'TransactionEvent' ? ['bizTransactionList'] : [])]
+    .some(k => number(a, k) && number(b, k) && number(a, k) !== number(b, k));
+  for (const all of Map.groupBy(rows.filter(x => moments.has(moment(x))), x => moment(x) + said(x)).values()) {
+    const [named, others] = [false, true].map(derived => all.filter(x => isDerived(x.event.eventID) === derived));
+    others.forEach((x, i) => {
+      for (const other of [...named, ...others.slice(0, i)]) {
+        const field = x.event.eventID === other.event.eventID || two(x, other) ? null : firstDifference(x, other);
+        if (field) { found.push({ x, other, field }); break; }
+      }
+    });
+  }
+  return found;
+}
+
+/** Say it where an amount is counted twice if the two are one event. */
+function possibleCopies(rows, events) {
+  for (const { x, other, field } of nearlyEqual(events.map(ev => rows.get(ev.eventID).seen.original[0]).filter(x => hasAmount(x.event)))) {
+    x.tell('alert', 'POSSIBLE_COPY_OF_EVENT', 'an event without eventID has the same time, business step, action, goods and amounts as another event and differs in some other field, ' +
+      'so both are counted. If it is a copy of that event, leave it out or give both the same eventID', { eventID: x.event.eventID, path: x.path, otherEventID: other.event.eventID, field });
+  }
 }
 
 // A trace goes by the lot, and the Event Hash does not see all of it: it names a
@@ -315,7 +398,7 @@ function records(documents, note = ignore) {
     if (x.otherCase) respelled ||= 'eventID';
     if (respelled) {
       x.tell('notice', 'EVENT_IN_TWO_SPELLINGS', 'one eventID is here in two spellings and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
-        'which leaves out certificationInfo and comments and reads 01 as 1', { eventID, path: x.path, field: respelled });
+        'whatever the spelling of an address. It compares times to the millisecond, leaves out certificationInfo and comments and reads 01 as 1', { eventID, path: x.path, field: respelled });
     }
 
     if (before) {
@@ -324,11 +407,11 @@ function records(documents, note = ignore) {
       if (x.derived && slot === 'original' && hasAmount(x.event) && beside.length) {
         // The question came up with the second copy that was recorded.
         const least = beside.map(y => y.at).reduce((a, b) => (a < b ? a : b)), since = x.at > least ? x.at : least;
-        x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount, and are counted once. ' +
+        x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount and with times compared to the millisecond, and are counted once. ' +
           'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event, since);
       } else if (x.derived) {
         note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
-          'which leaves out certificationInfo and comments and reads 01 as 1', { eventID });
+          'whatever the spelling of an address. It compares times to the millisecond, leaves out certificationInfo and comments and reads 01 as 1', { eventID });
       }
       if (at !== null && (row[slot + 'RecordTime'] === null || at < row[slot + 'RecordTime'])) row[slot + 'RecordTime'] = at;
     } else {
@@ -341,4 +424,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, assertions, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived };
+module.exports = { records, assertions, possibleCopies, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived };

@@ -79,21 +79,27 @@ test('an event without an ID beside its copies that have one', () => {
   assert.deepEqual(read(doc([{ ...units, eventID: id(1) }, { ...units, eventID: id(2) }]), doc([units])), [[], []]);
 });
 
-test('every report says that an amount may be missing, when it is about these goods', () => {
+// How each report passes a reason on: as an alert, as a notice, or not at all.
+const reports = (reason, documents, root = LOT) => Object.fromEntries(Object.entries({ trace: trace(history(documents), root), leadTime: lineageLeadTime(history(documents), root),
+  fold: trace(foldState(documents, { eventTime: '2026-12-02T00:00:00Z' }), root), basis: statusBasis(documents, { root }), blast: blastRadius(documents, { root }),
+  weighted: weightedBlastRadius(documents, { root }), judgment: judge(documents, { root }) }).map(([name, r]) => {
+  assert.equal(r.reviewRequired, r.alerts.length > 0);
+  return [name, ['alerts', 'notices'].find(list => r[list]?.some(x => x.reason === reason)) ?? null];
+}));
+const all = (value, unlessAdded = value) => ({ trace: value, leadTime: unlessAdded, fold: value, basis: value, blast: unlessAdded, weighted: value, judgment: value });
+
+test('every report that adds amounts up says that one may be missing, when it is about these goods', () => {
   const run = event(9, { type: 'TransformationEvent', inputQuantityList: [some(LOT, 5)], outputQuantityList: [some(PART, 5)] });
-  const reports = (events, root = LOT) => { const d = [doc(events)]; return Object.fromEntries(Object.entries({ trace: trace(history(d), root), leadTime: lineageLeadTime(history(d), root),
-    fold: trace(foldState(d, { eventTime: '2026-12-02T00:00:00Z' }), root), basis: statusBasis(d, { root }), blast: blastRadius(d, { root }), weighted: weightedBlastRadius(d, { root }), judgment: judge(d, { root }) })
-    .map(([name, r]) => { assert.equal(r.reviewRequired, r.alerts.length > 0); return [name, r.alerts.some(x => x.reason === 'EQUAL_EVENTS_WITHOUT_ID')]; })); };
-  const all = value => ({ trace: value, leadTime: value, fold: value, basis: value, blast: value, weighted: value, judgment: value });
-  assert.deepEqual(reports([made, run, run]), all(true));
-  assert.deepEqual(reports([made, run]), all(false));
+  const equal = events => reports('EQUAL_EVENTS_WITHOUT_ID', [doc(events)]);
+  assert.deepEqual(equal([made, run, run]), all('alerts', 'notices'));
+  assert.deepEqual(equal([made, run]), all(null));
   const other = event(9, { bizStep: 'shipping', quantityList: [some(LOT + 'X', 5)] });
-  assert.deepEqual(reports([made, run, other, other]), all(false));
+  assert.deepEqual(equal([made, run, other, other]), all(null));
   // One of the two was declared wrong. The other one is gone from the answer as well.
   const gone = { ...ship, errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'did_not_occur' } };
   const asked = (events, at) => trace(history([doc(events)]), LOT, at).alerts.some(x => x.reason === 'EQUAL_EVENTS_WITHOUT_ID');
   assert.deepEqual([asked([made, ship, ship, gone]), asked([made, ship, gone]), asked([made, ship, ship, gone], '2026-12-01T09:00:00Z')], [true, false, false]);
-  assert.deepEqual([[ship, ship, gone], [ship, gone]].map(x => blastRadius([doc([made, run, ...x])], { root: LOT }).alerts.length), [1, 0]);
+  assert.deepEqual([[ship, ship, gone], [ship, gone]].map(x => equal([made, run, ...x]).blast), ['notices', null]);
   assert.deepEqual(read(doc([ship, gone, gone])), ONCE);
 });
 
@@ -267,8 +273,9 @@ test('a prefix that only another document declares is read, and somebody is aske
   }
   const { alerts: [{ count, examples }] } = history([doc([run], EXT), doc([out])]);
   assert.deepEqual([count, examples], [2, ['epcList', 'readPoint'].map(field => ({ document: 1, eventID: id(2), path: 'eventList[0].' + field }))]);
-  // Goods that have nothing to do with it, declared prefixes, and one text in all documents are no question.
-  assert.deepEqual(answers([doc([run, out], EXT), doc([desk])]).flatMap(r => r.alerts), []);
+  // A wrong address makes an event look far away from the goods, so each one in use counts.
+  assert.deepEqual(answers([doc([run, out], EXT), doc([desk])]).flatMap(r => r.alerts.map(x => x.reason)), [FROM, FROM, FROM, FROM]);
+  // Declared prefixes, and one text in all documents, are no question.
   assert.deepEqual(answers([doc([run], EXT), doc([out], EXT)]).flatMap(r => r.alerts), []);
   assert.deepEqual([trace(history([doc([run]), doc([out])]), 'ext:steel').shipped, read(doc([run]), doc([out]))], [['ext:pump'], [[], []]]);
   // Events that name an ID, and readings of a device, are asked about in the reports that go by them.

@@ -19,7 +19,7 @@ function excludedAtCutoff(state, id) { return excludedRecords.get(state)?.get(id
 // never modified and missing replacements are never fabricated.
 const { createHash } = require('node:crypto');
 const { check, byTime, instant } = require('./profile.cjs');
-const { records, asWritten, withID } = require('./eventid.cjs');
+const { records, possibleCopies, asWritten, withID } = require('./eventid.cjs');
 const { notes } = require('./notes.cjs');
 const { contentKey } = require('./hash.cjs');
 
@@ -139,6 +139,7 @@ function foldState(documents, options = {}) {
     }
   }
   check(ready.length === rows.size, 'correctiveEventIDs', 'cycle in corrections', 'Conflict');
+  possibleCopies(rows, effective);
 
   const order = contentKeyOrder ? byTimeContent : byTime;
   raw.sort(order);

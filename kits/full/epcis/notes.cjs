@@ -49,20 +49,26 @@ const ignore = () => {};
 // that cannot be read, an unknown business step, input without these goods.
 // near is true for an event that names something of the answer, false for any
 // other event in use, and undefined for one that is hidden or was withdrawn.
-const named = near => near && 'notice';
+const named = near => near && 'notice', asked = near => near && 'alert';
+// A name that may have been read wrong can hide any event that uses it. Not in
+// a field that these reports do not go by: the number of an order counts only
+// where the event is about the order.
+const shortForm = (near, path, { type }) => near !== undefined && !/\.(?:sensorElementList|certificationInfo|sourceList|destinationList)\b/.test(path) &&
+  (!/\.bizTransactionList\b/.test(path) || type() === 'TransactionEvent') && 'alert';
 const GOODS = {
   UNREAD_FIELD: () => 'alert',
   // Names that such a context may define are refused or have an alert of their
   // own where they occur, so the address alone is a normal fact.
   CONTEXT_NOT_READ: () => 'notice',
-  IDENTIFIER_PREFIX_NOT_READ: (near, path) => near !== undefined && !/\.(?:sensorElementList|certificationInfo)\b/.test(path) && 'alert',
-  LOT_IN_LIST_OF_UNITS: near => near && 'alert',
+  IDENTIFIER_PREFIX_NOT_READ: shortForm, IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: shortForm,
+  LOT_IN_LIST_OF_UNITS: asked, CONTAINER_WITHOUT_SERIAL: asked, UNIT_IN_LIST_OF_AMOUNTS: (near, path, { kind }) => near && kind,
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
-  // A guess joined this event to others.
-  IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, path) => near && !/\.(?:sensorElementList|certificationInfo)$/.test(path) && 'alert',
-  // An amount that is counted once and may have been there twice.
-  EQUAL_EVENTS_WITHOUT_ID: near => near && 'alert',
+  // An amount that is counted once and may have been there twice, or the other way round.
+  EQUAL_EVENTS_WITHOUT_ID: asked, POSSIBLE_COPY_OF_EVENT: asked,
 };
+// Such events reach the same things, whether they are one or two. For a report
+// that adds no amounts up that is a normal fact.
+const NOTHING_ADDED_UP = { EQUAL_EVENTS_WITHOUT_ID: named, POSSIBLE_COPY_OF_EVENT: named };
 
 // Reports have one entry per reason. Where the details differ, each example has its own.
 const perReason = list => Object.values(Object.groupBy(list, x => x.reason)).map(all => (all.length === 1 ? all[0]
@@ -73,19 +79,22 @@ const perReason = list => Object.values(Object.groupBy(list, x => x.reason)).map
  * The findings of the reader that can matter to one report: { alerts, notices }.
  * near  (eventID, event) -> true, false or undefined, as above. event is there
  *       for a finding that counts although its event was withdrawn
- * more  rules of this report: { REASON: (near, path) => 'alert', 'notice' or nothing }
+ * more  rules of this report: { REASON: (near, path, { kind, type }) => 'alert', 'notice' or nothing }
+ *       kind is what the reader said, and type() is the type of the event
  */
 function passOn(state, near, more = {}) {
   const rules = { ...GOODS, ...more };
   // A copy of a history has the merged lists only: past the examples nobody can
   // tell which events are meant, so they count as other events in use.
-  const all = findings.get(state) || [...state.alerts || [], ...state.notices || []]
-    .flatMap(({ reason, detail, count = 1, examples = [] }) => Array.from({ length: count }, (_, i) => ({ reason, detail, example: examples[i] })));
-  const { alerts, notices } = merged(all.map(({ reason, detail, example, event }) => {
+  const all = findings.get(state) || ['alert', 'notice'].flatMap(kind => (state[kind + 's'] || [])
+    .flatMap(({ reason, detail, count = 1, examples = [] }) => Array.from({ length: count }, (_, i) => ({ kind, reason, detail, example: examples[i] }))));
+  let types;
+  const typeOf = eventID => (types ||= new Map((state.raw || state.effective || []).map(ev => [ev.eventID, ev.type]))).get(eventID);
+  const { alerts, notices } = merged(all.map(({ kind, reason, detail, example, event }) => {
     const { eventID, path } = example || {}, close = eventID !== undefined ? near(eventID, event) : example ? undefined : false;
-    return { reason, detail, example, kind: Object.hasOwn(rules, reason) && rules[reason](close, path) };
+    return { reason, detail, example, kind: Object.hasOwn(rules, reason) && rules[reason](close, path, { kind, type: () => typeOf(eventID) }) };
   }));
   return { alerts: perReason(alerts), notices: perReason(notices) };
 }
 
-module.exports = { notes, ignore, passOn };
+module.exports = { notes, ignore, passOn, NOTHING_ADDED_UP };
