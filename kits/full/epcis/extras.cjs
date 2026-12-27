@@ -11,7 +11,7 @@ const {
   toDigitalLink, toUrn, translate, inspectIdentifier, schemes,
 } = require('./digitallink.cjs');
 const { wrapDte, verifyDte, maskEvents, verifyConnectivity, isEmpty } = require('./dte.cjs');
-const { sdSignDte, sdDisclose, sdVerifyDte } = require('./sdjwt.cjs');
+const { issueSdJwt, presentSdJwt, sdVerifyDte } = require('./sdjwt.cjs');
 const { partnerReconcile, snapshotRevisit } = require('./reconcile.cjs');
 const { toProvJson } = require('./prov.cjs');
 const { readSecretFile, writeSecretFile } = require('./masking.cjs');
@@ -255,6 +255,9 @@ function verifyKeyOptions(opts) {
   };
 }
 
+// The file is for others, so this line has to name what the alerts are about.
+const reviewNamed = ({ alerts, reviewRequired }) => reviewLine({ reviewRequired, alerts: alerts.map(({ reason, examples }) => ({ reason: reason + (examples ? ' (' + examples.join(', ') + ')' : '') })) });
+
 function maskOptions(opts) {
   return {
     ...(opts['secret-file'] !== undefined ? { secret: readSecretFile(opts['secret-file']) } : {}),
@@ -347,7 +350,7 @@ function runDte(args) {
     check(opts['verification-method'], 'verification-method', 'supply --verification-method <URI>', 'InvalidInput');
     const files = readFiles(reps.file);
     const decoys = numberOpt(opts, 'decoys');
-    const sdJwt = sdSignDte(files.map(x => x.doc), {
+    const report = issueSdJwt(files.map(x => x.doc), {
       id: opts.id,
       issuer: opts.issuer,
       issuerName: opts['issuer-name'],
@@ -362,19 +365,27 @@ function runDte(args) {
       ...(opts['disclose-all'] ? { discloseAll: true } : {}),
       ...(decoys !== undefined ? { decoys } : {}),
     });
-    outputFile(sdJwt, 'sd-jwt');
+    outputFile(report.file, 'sd-jwt');
     reviewEmpty(files);
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-disclose') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
     check(opts.file, 'file', 'supply --file <sdjwt.json>', 'InvalidInput');
     const input = readSdJwtInput(opts.file);
-    const derived = sdDisclose(input, {
+    const report = presentSdJwt(input, {
       ...(reps.reveal && reps.reveal.length ? { reveal: reps.reveal } : {}),
       ...(reps.hide && reps.hide.length ? { hide: reps.hide } : {}),
     });
-    outputFile(derived, 'sd-jwt');
+    outputFile(report.file, 'sd-jwt');
+    // The file is for the partner, so what is hidden is said here only. A name
+    // from the file of somebody else must not move the cursor.
+    const count = new Map(), plain = name => name.replace(/[^\x21-\x7e\xa1-\uffff]/g, '?');
+    for (const { claim } of report.hidden) count.set(claim, (count.get(claim) || 0) + 1);
+    console.error('epcis: hidden — ' + ([...count].map(([claim, n]) => plain(claim) + ' (' + n + ')').join(', ') || 'nothing') + '. The receiver can read ' + report.shown.map(plain).join(', ') +
+      (report.declared.length ? '. Of the hidden fields @context still has the names ' + report.declared.map(plain).join(', ') : ''));
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-verify') {
@@ -390,6 +401,7 @@ function runDte(args) {
       ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
       ...(opts['key-owner'] !== undefined ? { keyOwner: opts['key-owner'] } : {}),
       ...(opts['verification-method'] !== undefined ? { expectedVerificationMethod: opts['verification-method'] } : {}),
+      ...(opts['status-checked'] ? { statusChecked: true } : {}),
     });
     output(report);
     reviewLine(report);

@@ -17,7 +17,7 @@ const { spawnSync } = require('node:child_process');
 
 const { createEd25519KeyPair } = require('../kits/full/epcis/signing.cjs');
 const {
-  sdSignDte, sdDisclose, sdVerifyDte, encodeDisclosure, hashDisclosure, SD_JWT_TYPE,
+  sdSignDte, sdDisclose, presentSdJwt, sdVerifyDte, encodeDisclosure, hashDisclosure, SD_JWT_TYPE,
 } = require('../kits/full/epcis/sdjwt.cjs');
 const {
   baluevFap, multiInstrumentGlsPower, analyzePeriodicDefrost, pdrsLinearDetect,
@@ -85,10 +85,11 @@ test('P0: SD-JWT signs, selectively discloses without private key, and verifies 
   // Decoys remain undisclosed in redactedCount
   assert.equal(fullVerify.redactedCount, issued.summary.decoys);
 
-  // Intermediary redacts bizLocation & sourceList WITHOUT private key
-  const redacted = sdDisclose(issued, { hide: ['bizLocation', 'sourceList'] });
-  assert.ok(redacted.summary.redactedCount > 0);
-  assert.equal(redacted.summary.retainedCount + redacted.summary.redactedCount, issued.disclosures.length);
+  // Intermediary redacts bizLocation & bizTransactionList WITHOUT private key.
+  // What is hidden is said to the caller, not in the file for the partner.
+  const { file: redacted, hidden } = presentSdJwt(issued, { hide: ['bizLocation', 'bizTransactionList'] });
+  assert.ok(hidden.length > 0);
+  assert.equal(redacted.summary.retainedCount + hidden.length, issued.disclosures.length);
   // Issuer JWS is byte-for-byte identical
   assert.equal(redacted.compact.split('~')[0], issued.compact.split('~')[0]);
 
@@ -105,7 +106,7 @@ test('P0: SD-JWT signs, selectively discloses without private key, and verifies 
   assert.ok(partialVerify.sourceComparison.redactedFieldCount > 0);
   for (const ev of partialVerify.reconstructed.credentialSubject) {
     assert.equal(Object.hasOwn(ev, 'bizLocation'), false);
-    assert.equal(Object.hasOwn(ev, 'sourceList'), false);
+    assert.equal(Object.hasOwn(ev, 'bizTransactionList'), false);
   }
 
   // Reveal-only selector keeps only readPoint

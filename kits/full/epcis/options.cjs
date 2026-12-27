@@ -292,14 +292,14 @@ const commands = {
       ['sign-key', 'key.pem', 'sign with this Ed25519 private key (PEM or JWK)', 'required'],
       ['verification-method', 'URI', 'key identifier (kid), for example did:web:example.org#key-1', 'required'],
       ['created', 'instant', 'issuance time to write down (default: now)'],
-      ['disclose-field', 'name', 'event field name to make selectively disclosable (default: sensitive fields + extensions)', 'repeat'],
-      ['disclose-all', null, 'make every non-structural event field selectively disclosable'],
+      ['disclose-field', 'name', 'make this event field hideable, and only the fields named so (default: places, parties, business documents, sensor data, certificates, ilmd and every field with a prefix)', 'repeat'],
+      ['disclose-all', null, 'make every event field hideable except type, eventID, eventTime, eventTimeZoneOffset, action and errorDeclaration'],
       ['decoys', 'N', 'number of decoy _sd digests to add per event (0..16, default 0)'],
     ] },
     'sd-disclose': { does: 'Derive a redacted SD-JWT keeping only chosen claims without breaking the issuer signature.', guide: 'docs/signing.md#sd-jwt', options: [
       ['file', 'sdjwt.json', 'issued SD-JWT file (JSON artifact or compact text)', 'required'],
-      ['reveal', 'claim', 'claim name or event[i].claim to reveal (* for all)', 'repeat'],
-      ['hide', 'claim', 'claim name or event[i].claim to redact (mutually exclusive with --reveal)', 'repeat'],
+      ['reveal', 'claim', 'claim name or event[i].claim to reveal, i from 0 (* for all, *ext for those with a prefix); the rest is hidden', 'repeat'],
+      ['hide', 'claim', 'claim name or event[i].claim to redact (mutually exclusive with --reveal); refused when it hides nothing or was signed in the clear', 'repeat'],
     ] },
     'sd-verify': { does: 'Verify an offline RFC 9901 SD-JWT signature, validity window, disclosures and optional source match.', guide: 'docs/signing.md#sd-jwt', options: [
       ['file', 'sdjwt.json', 'SD-JWT file (JSON artifact or compact text)', 'required'],
@@ -309,6 +309,7 @@ const commands = {
       ['at', 'instant', 'check as of this moment (default: now)'],
       ['verification-method', 'URI', 'accept only a header kid matching this URI'],
       ['require-authenticated', null, 'exit 2 unless the signer is authenticated'],
+      STATUS,
     ] },
   },
 
