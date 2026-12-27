@@ -224,7 +224,7 @@ function typed(id) {
   const [start, host, scheme] = /^(?:https?:\/\/(?:www\.)?([^/?#]*)|(urn:[^:]*:|[^:]*:))/i.exec(link) || ['', ''];
   // The serial number of a crate or a document has no sign in front of it.
   const text = link.slice(start.length).replace(/\/+$/, '').replace(/^(\/8003\/\d{14}|\/25[35]\/\d{13})(?=.)/, '$1/');
-  const said = decoded(text.replace(/(?<=\?.*)\+/g, ' ').replace(/%2F/gi, '-')).normalize('NFKC').replace(UNSEEN, '').replace(SPACE, '-')
+  const said = decoded(text.replace(/\?.*$/s, query => query.replaceAll('+', ' ')).replace(/%2F/gi, '-')).normalize('NFKC').replace(UNSEEN, '').replace(SPACE, '-')
     .replace(QUOTED, '$2').replace(QUOTE, '').replace(WHOLE, '$1').toLowerCase();
   const all = said.replace(DATE, (date, y, sign, m, d) => y + m.padStart(2, '0') + d.padStart(2, '0'))
     .replace(/[-.]+/g, (run, at, whole) => (/\d/.test(whole[at - 1]) && /\d/.test(whole[at + run.length]) ? '~' : '-'));
