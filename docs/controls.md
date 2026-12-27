@@ -152,8 +152,15 @@ SQL은 줄이 아니라 문장 단위로 읽습니다. 주석과 문자열 안�
 | ID | 범위 | 심각도 | 무엇을 찾나 | 고치는 기준 | 보지 못하는 것 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `T13` | 일반 | `blocking` | 매개변수를 준 `SET LOCAL app.plant_id = %s`(구문 오류. 값을 직접 끼워 넣는 `psycopg2`에서는 맞는 문장이라 지적하지 않습니다), 세션 전체에 공장을 남기는 `set_config(..., false)` | `SELECT set_config('app.plant_id', %s, true)`를 씁니다. | 정책이 공장 값을 요구하는데 `set_config`가 보이지 않는 수집기, Python·JavaScript가 아닌 코드(`not_checked`) |
-| `T14` | 일반 | `major` | Python `sqlite3` 버퍼의 WAL, `busy_timeout`(또는 `timeout=`), `BEGIN IMMEDIATE`, 폴더 만들기 | 네 가지를 모두 둡니다. | `aiosqlite`, JavaScript의 SQLite(`not_checked`), 전원 차단 시험 |
+| `T14` | 일반 | `major` | Python `sqlite3` 버퍼의 WAL, 연결마다 둔 대기 시간(`timeout=` 또는 `PRAGMA busy_timeout`), `BEGIN IMMEDIATE`, 폴더 만들기 | 네 가지를 모두 둡니다. 대기 시간은 연결마다 0보다 크게 줍니다. | 어느 연결의 것인지 알 수 없는 `PRAGMA busy_timeout`(아래 설명), `aiosqlite`, JavaScript의 SQLite(모두 `not_checked`), 전원 차단 시험 |
 | `T15` | 일반 | `blocking` | `connect_timeout` 없는 `psycopg.connect()`, 파일에 적힌 비밀번호, `COPY` 재전송의 `ON CONFLICT`와 본문 대조 | 접속 제한 시간을 두고, 비밀번호는 환경 변수나 비밀 저장소로 옮깁니다. | 커넥션 풀·SQLAlchemy·JavaScript 드라이버에 제한 시간이 보이지 않으면 `not_checked`. PostgreSQL이나 드라이버의 이름이 없는 코드 파일의 비밀번호, `password`가 아닌 이름의 비밀 |
+
+**`T14`의 대기 시간**: 대기 시간은 연결 하나에만 적용됩니다. 그래서 한 파일에서 여러 번 연결하면 연결마다 따로 판정하고, 대기 시간이 없는 연결의 줄을 알려 줍니다. WAL, `BEGIN IMMEDIATE`, 폴더 만들기는 파일에 한 번 있으면 됩니다.
+
+- **있다고 보는 것**: `sqlite3.connect()`의 `timeout=`이나 둘째 인수, 그리고 같은 함수에서 연결한 뒤 그 변수나 커서로 실행한 `PRAGMA busy_timeout`입니다. 호출을 여러 줄로 써도 됩니다. `self.db = ...`, `with closing(...) as c`도 따라갑니다. 조건문 안의 `PRAGMA`는 실행한 것으로 봅니다.
+- **없다고 보는 것**: 0이나 음수입니다. 연결한 뒤 `PRAGMA busy_timeout = 0`을 실행하면 `timeout=30`이 있어도 지적합니다. 변수로 준 값은 있다고 봅니다. 같은 파일에서 그 변수에 0만 넣었을 때는 없다고 봅니다.
+- **알 수 없는 것(`not_checked`)**: `PRAGMA`가 연결을 인수로 받는 함수, 함수가 돌려준 연결, 다른 메서드, 반복문에 있으면 어느 연결의 것인지 알 수 없습니다. 이때 대기 시간이 따로 없는 연결은 판정하지 않습니다. 파일에 연결이 하나뿐이면 그 연결의 것으로 봅니다. 설정을 `**options`로 주거나 `sqlite3.connect`를 부르지 않고 다른 함수에 넘겨도 판정하지 않습니다. `connect()`에 `timeout=`을 직접 적으면 판정할 수 있습니다.
+- **판정하지 않는 연결**: `:memory:`와 `mode=ro`입니다. 조회만 하는 파일도 보지 않습니다.
 
 `T15`가 비밀번호로 보는 것은 다음과 같습니다.
 
