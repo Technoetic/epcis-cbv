@@ -236,7 +236,7 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 | `readPoint`, `bizLocation`, `sourceList`, `destinationList`, `bizTransactionList`, `ilmd`, `sensorElementList`, `certificationInfo`, 접두사가 있는 확장 필드 | 따로 정하지 않아도 가릴 수 있습니다. |
 | 제품·상자 번호(`epcList`, `childEPCs` 등), 수량, `bizStep`, `disposition`, 그 밖의 필드 | `sd-sign` 때 `--disclose-field epcList`처럼 적어야 가릴 수 있습니다. |
 
-`--disclose-field`를 하나라도 적으면 **적은 필드만** 가릴 수 있습니다. 둘째 줄의 필드도 함께 가리려면 모두 적으세요. `--disclose-all`은 언제나 보이는 것을 뺀 모든 필드를 가릴 수 있게 합니다. 사건의 수, `eventID`, 확장 필드에 쓴 접두사와 그 주소는 가릴 수 없습니다. `--decoys 2`는 사건마다 뜻 없는 해시를 둘씩 더 넣어, 받는 쪽이 해시 개수로 가린 필드 수를 짐작하기 어렵게 합니다.
+`--disclose-field`를 하나라도 적으면 **적은 필드만** 가릴 수 있습니다. 둘째 줄의 필드도 함께 가리려면 모두 적으세요. `--disclose-all`은 언제나 보이는 것을 뺀 모든 필드를 가릴 수 있게 합니다. 사건의 수, `eventID`, 확장 필드에 쓴 접두사와 그 주소는 가릴 수 없습니다. `@context`에 `ext:recipe`처럼 이름째로 정의한 필드는 값을 가려도 이름이 남습니다. `--decoys 2`는 사건마다 뜻 없는 해시를 둘씩 더 넣어, 받는 쪽이 해시 개수로 가린 필드 수를 짐작하기 어렵게 합니다.
 
 ### 넘기는 쪽이 볼 것
 
@@ -245,8 +245,8 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 | 상황 | 결과 |
 |---|---|
 | `--hide`가 아무것도 가리지 못함(오타, 대소문자, 없는 사건 번호) | 파일을 만들지 않고 종료 코드 1 |
-| `--hide`로 적은 필드가 가릴 수 없게 서명되어 있음 | 파일을 만들지 않고 종료 코드 1. 가리려면 `--disclose-field`를 넣어 다시 서명해야 합니다. |
-| 가린 번호가 다른 필드에 그대로 있음 | `HIDDEN_VALUE_STILL_SHOWN`, 종료 코드 0. `bizLocation`을 가려도 `readPoint`에 같은 장소가 있으면 읽힙니다. 그 필드도 가리세요. |
+| `--hide`로 적은 필드가 가릴 수 없게 서명되어 있음 | 파일을 만들지 않고 종료 코드 1. 가리려면 `--disclose-field`를 넣어 다시 서명해야 합니다. `--hide "*"`만 가릴 수 있는 것을 가리고 나머지를 화면에 적습니다. |
+| 가린 번호를 다른 필드에서 읽을 수 있음 | `HIDDEN_VALUE_STILL_SHOWN`, 종료 코드 0. `bizLocation`을 가려도 `readPoint`에 같은 장소가 있으면 읽힙니다. 그 필드도 가리세요. URN과 웹 주소처럼 표기가 다르거나, 그 장소의 문 번호만 보여도 알립니다. **번호만 비교하므로** `ilmd`에 글로 적은 로트가 제품 번호 안에도 있는 것은 알리지 못합니다. |
 | `eventID`가 사건 내용의 해시(`ni:///sha-256;…`)임 | `HIDDEN_VALUE_GUESSABLE`, 종료 코드 0. 장소나 짧은 번호는 하나씩 넣어 보는 방법으로 알아낼 수 있습니다. 그러면 곤란한 사건에는 `eventID`로 UUID를 적어 서명하세요. |
 | `--reveal`로 적은 필드가 어느 사건에도 없음 | `NOTHING_TO_REVEAL`, 종료 코드 0 |
 
@@ -261,6 +261,7 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 | `FIELDS_REDACTED` | 해시만 오고 값은 오지 않은 필드의 수입니다. 서명한 쪽이 더 넣은 뜻 없는 해시도 함께 셉니다. |
 | `RULES_NOT_CHECKED` | 가렸을 수 있는 필드가 있어야 판단할 수 있는 규칙과 그 사건입니다. 보이는 부분은 그대로 검사합니다. |
 | `content: partial`과 `SELECTIVE_SUBSET` | `--source`로 준 원본의 필드 일부가 가려졌습니다. 어느 사건의 어느 필드인지는 `sourceComparison.redactedByEvent`에 있습니다. |
+| `DIGESTS_BEYOND_SOURCE` | 원본의 필드로 설명되지 않는 해시의 수입니다. `--decoys`로 넣은 것이거나, 원본에 없는 필드를 서명하고 가린 것입니다. |
 | `SOURCE_SUBSET` | 원본의 사건 일부가 통째로 빠졌습니다. 검토 필요로 알립니다. |
 | `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | 보이는 필드가 원본과 다름, 원본에 없는 사건, 접두사가 가리키는 주소가 다름. 종료 코드 2입니다. |
 | `HIDDEN_OUTSIDE_EVENTS` | 사건 밖의 값이 가려져 있습니다. 유효 기간의 끝이나 폐지 목록 주소일 수 있으므로 `authenticated`는 `false`입니다. 보낸 쪽에 그 값을 달라고 하세요. 이 도구의 `sd-sign`은 그런 파일을 만들지 않습니다. |
@@ -268,8 +269,8 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 ### 알아 둘 것
 
 - 한 번 서명한 파일에서 만든 두 결과는 서명이 같습니다. 두 거래처가 서로 견주면 같은 원본에서 나온 것을 알 수 있습니다.
-- 목록의 원소 하나만 가린 파일과 받는 사람의 키로 묶은 파일(`kb+jwt`)은 읽지 못하고 종료 코드 2로 거절합니다. 발행자의 DID 문서와 폐지 목록도 찾지 않습니다.
+- 목록의 원소 하나만 가린 파일과 받는 사람의 키로 묶은 파일(`kb+jwt`)은 읽지 못하고 종료 코드 2로 거절합니다. 발행자의 DID 문서와 폐지 목록도 찾지 않습니다. 폐지 목록을 직접 확인했으면 `dte verify`처럼 `--status-checked`를 주세요.
 - 증명서 하나에 사건은 1,000개, 가릴 수 있는 필드는 100,000개, 파일은 64 MiB까지입니다.
-- v0.17.0에서 `sd-disclose`로 만든 파일을 이미 보냈다면 [이 판의 안내](releases/v0.18.0.md)를 읽으세요. 가린 필드의 이름과 개수가 파일에 적혀 있었습니다.
+- v0.17.0에서 `sd-disclose`로 만든 파일을 이미 보냈다면 [이 판의 안내](releases/v0.18.0.md#v0170-options)를 읽으세요. 가린 필드의 이름과 개수가 파일에 적혀 있었습니다.
 
 쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0170)에 있습니다.

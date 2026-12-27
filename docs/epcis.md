@@ -458,8 +458,12 @@ GS1이 공개한 JSON Schema와 SHACL 파일로 따로 검사하는 [파이썬 �
 
 거래처와 우리가 함께 가진 기록이나, 어제와 오늘 저장소에서 내보낸 기록을 사건 하나하나 견줍니다. 적는 방법만 다른 것과 내용이 다른 것을 갈라 보여 줍니다.
 
+<!-- verify-docs: skip needs the documents of two partners -->
 ```sh
 node scripts/epcis.cjs contracts partnerReconcile --left partner-a.json --right partner-b.json --fail-on-review
+```
+
+```sh
 node scripts/epcis.cjs contracts snapshotRevisit --before kits/full/examples/epcis/r7.json --after kits/full/examples/epcis/r7.json --after kits/full/examples/epcis/r7-correction.json --fail-on-review
 ```
 
