@@ -491,10 +491,25 @@ test('a hidden place that also stands in another field is named', async () => {
   assert.deepEqual(presentSdJwt(words, { hide: ['persistentDisposition'] }).alerts, []);
 });
 
+test('a hidden place is found in every spelling, and in the number of its door', () => {
+  const urn = 'urn:epc:id:sgln:9521321.00001.', own = 'https://example.org/id/plant-1';
+  const cases = [[urn + '0', PLACE, true], [PLACE, urn + '0', true], [urn + '12', PLACE, true], [PLACE + '/254/12', urn + '0', true], ['https://maker.example/414/9521321000018', PLACE, true],
+    ['ex:plant-1', own, true], [own, 'ex:plant-1', true], ['https://EXAMPLE.org/id/plant-1', own, true],
+    // The number of the building does not say which door, and another one says nothing.
+    [PLACE, urn + '12', false], [urn + '13', urn + '12', false], ['urn:epc:id:sgln:9521321.00002.0', PLACE, false], ['ex:plant-2', own, false]];
+  for (const [shown, hidden, told] of cases) {
+    const issued = sign(documentOf(event({ readPoint: { id: shown }, bizLocation: { id: hidden } }), { ex: 'https://example.org/id/' }));
+    assert.deepEqual(reasons(presentSdJwt(issued, { hide: ['bizLocation'] }).alerts), told ? ['HIDDEN_VALUE_STILL_SHOWN'] : [], shown + ' ' + hidden);
+  }
+});
+
 test('an ID that is a hash of the event lets a hidden value be guessed, and the sender is told', () => {
   const issued = sign(r7), hashed = r7.epcisBody.eventList.findIndex(ev => /^ni:/.test(ev.eventID || '') && ev.readPoint);
   assert.ok(hashed >= 0);
-  assert.deepEqual(reasons(presentSdJwt(issued, { hide: [`event[${hashed}].readPoint`] }).alerts), ['HIDDEN_VALUE_GUESSABLE']);
+  assert.deepEqual(reasons(presentSdJwt(issued, { hide: ['readPoint', 'bizLocation'] }).alerts), ['HIDDEN_VALUE_GUESSABLE']);
+  // Another event was read at a door of the same building.
+  assert.deepEqual(presentSdJwt(issued, { hide: [`event[${hashed}].readPoint`] }).alerts.map(a => [a.reason, a.examples]),
+    [['HIDDEN_VALUE_STILL_SHOWN', [`event[${hashed}].readPoint is in event[0].readPoint`]], ['HIDDEN_VALUE_GUESSABLE', [`event[${hashed}].readPoint`]]]);
   assert.deepEqual(presentSdJwt(sign(documentOf(event({ readPoint: { id: PLACE } }))), { hide: ['readPoint'] }).alerts, []);
   // The hash covers no comment.
   const comment = sign(documentOf(event({ eventID: 'ni:///sha-256;' + 'a'.repeat(64) + '?ver=CBV2.0', 'rdfs:comment': 'checked by hand', 'ext:note': 'x' }), { ext: 'https://example.org/ext/' }));

@@ -16,7 +16,8 @@
 //   issuer JWS signature and are therefore linkable by a verifier holding both.
 
 const crypto = require('node:crypto');
-const { check, ProfileError, uri } = require('./profile.cjs');
+const { check, ProfileError, uri, expand } = require('./profile.cjs');
+const { describe } = require('./identity.cjs');
 const { validateDocument, validateEvent, SCHEMES } = require('./validate.cjs');
 const { parseJSON, MAX_RECEIPT_BYTES } = require('./input.cjs');
 const { wrapDte, verifyDte, credentialContext, canonicalJson } = require('./dte.cjs');
@@ -388,7 +389,7 @@ function restore(payload, byDigest, err) {
 const TERM_FIELDS = ['bizStep', 'disposition', 'persistentDisposition'];
 const VOCABULARY = /^(?:https?:\/\/(?:ref\.gs1\.org\/(?:cbv|voc)|(?:www\.)?gs1\.org\/voc)\/|urn:epcglobal:cbv:(?:bizstep|disp|btt|sdt|er|comp):)/i;
 const identifiersIn = (claim, value, prefixes) => (TERM_FIELDS.includes(claim) ? [] : [...JSON.stringify(value).matchAll(/(?<!"(?:@?type|exception|component)":)"(([^"\s:]+):[^"\s]+)"(?!:)/g)]
-  .filter(m => (SCHEMES.test(m[2]) || prefixes.has(m[2])) && !VOCABULARY.test(m[1])).map(m => m[1]));
+  .filter(m => SCHEMES.test(m[2]) || Object.hasOwn(prefixes, m[2])).map(m => expand(m[1], prefixes)).filter(id => !VOCABULARY.test(id)).map(id => describe(id)));
 
 // The Event Hash ID of CBV 2.0 covers every field but these.
 const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certificationInfo', 'rdfs:comment'];
@@ -477,14 +478,20 @@ function presentSdJwt(sdJwtInput, options = {}) {
     alerts.push(entry('NOTHING_TO_REVEAL', 'no event shows these fields, so nothing was revealed for them. Check the spelling, the case and the number of the event, which starts at 0', { count: idle.length, examples: idle.slice(0, 5) }));
   }
   const at = d => (d.eventIndex === null ? d.claim : `event[${d.eventIndex}].${d.claim}`);
-  // The place of an event often stands in two fields.
-  const readable = new Map(), declared = new Set([].concat(payload.dte?.['@context'] ?? []).flatMap(c => (isPlainObject(c) ? Object.keys(c) : [])));
-  const read = (d, value) => { for (const id of identifiersIn(d.claim, value, declared)) if (!readable.has(id)) readable.set(id, at(d)); };
+  const prefixes = Object.fromEntries([].concat(payload.dte?.['@context'] ?? []).filter(isPlainObject).flatMap(c => Object.entries(c))
+    .map(([name, x]) => [name, [x?.['@id'], x].find(address => typeof address === 'string')]));
+  // The place of an event often stands in two fields, also in two spellings. And
+  // the number of a door has that of the building in it, a serial that of the item.
+  const readable = new Map(), read = (d, value) => {
+    for (const { key, lot, gs1 } of identifiersIn(d.claim, value, prefixes)) {
+      for (const part of [key, lot, gs1 && key.split('/', 5).join('/')]) if (part && !readable.has(part)) readable.set(part, at(d));
+    }
+  };
   events.forEach((ev, eventIndex) => {
     for (const [claim, value] of Object.entries(isPlainObject(ev) ? ev : {})) if (claim !== '_sd') read({ eventIndex, claim }, value);
   });
   for (const d of kept) read(d, d.claimValue);
-  const elsewhere = hidden.map(d => [d, identifiersIn(d.claim, d.claimValue, declared).find(id => readable.has(id))]).filter(x => x[1] !== undefined);
+  const elsewhere = hidden.map(d => [d, identifiersIn(d.claim, d.claimValue, prefixes).find(id => readable.has(id.key))?.key]).filter(x => x[1] !== undefined);
   if (elsewhere.length) {
     alerts.push(entry('HIDDEN_VALUE_STILL_SHOWN', 'an identifier in these hidden fields also stands in a field that the receiver can read. Where it has to stay secret, hide that field too',
       { count: elsewhere.length, examples: elsewhere.slice(0, 5).map(([d, id]) => at(d) + ' is in ' + readable.get(id)) }));
@@ -512,7 +519,7 @@ function presentSdJwt(sdJwtInput, options = {}) {
   };
   const shown = new Set([...events.flatMap(ev => Object.keys(isPlainObject(ev) ? ev : {})), ...kept.map(d => d.claim)]);
   shown.delete('_sd');
-  return { file, hidden: hidden.map(item), shown: [...shown], declared: [...new Set(hidden.map(d => d.claim))].filter(claim => declared.has(claim)), alerts, reviewRequired: alerts.length > 0 };
+  return { file, hidden: hidden.map(item), shown: [...shown], declared: [...new Set(hidden.map(d => d.claim))].filter(claim => Object.hasOwn(prefixes, claim)), alerts, reviewRequired: alerts.length > 0 };
 }
 
 /** The file of presentSdJwt alone, which is all that a partner may get. */
