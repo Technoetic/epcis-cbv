@@ -321,6 +321,27 @@ test('what a web address says beside its key is compared too', () => {
   assert.deepEqual(partner(at('/21/1'), urn).explainedDifferences.map(x => x.reasons), [['IDENTIFIER_FORMAT_EQUIVALENT']]);
 });
 
+test('the event hash does not hide another lot in an own field', () => {
+  const own = more => ({ ...clone(COLD), epcisBody: { eventList: [clone(event(1, more))] } }), unit = 'https://id.gs1.org/01/09520123456788';
+  const element = (metadata, more) => ({ sensorElementList: [{ sensorMetadata: { time: '2026-03-01T09:00:00Z', ...metadata }, sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL', ...more }] }] });
+  for (const [field, put] of Object.entries({
+    'ext:unit': v => ({ 'ext:unit': v }),
+    'readPoint.ext:unit': v => ({ readPoint: { id: 'https://id.gs1.org/414/9520123456788', 'ext:unit': v } }),
+    'ilmd.ext:rows': v => ({ action: 'ADD', ilmd: { 'ext:rows': [{ 'ext:unit': v }] } }),
+    'sensorElementList[0].sensorMetadata.ext:unit': v => element({ 'ext:unit': v }),
+    'sensorElementList[0].sensorReport[0].ext:unit': v => element({}, { 'ext:unit': v }),
+  })) {
+    const at = v => own(put(v)), why = (one, other) => { const x = partner(at(one), at(other)); return [x.counts.nUnexplained, x.explainedDifferences.flatMap(y => y.reasons)]; };
+    for (const [one, other] of [['/10/LOTA/21/1', '/10/LOTB/21/1'], ['/21/1?17=261231', '/21/1?17=271231']]) {
+      assert.deepEqual(partner(at(unit + one), at(unit + other)).unexplainedConflicts.map(x => x.differences.map(y => y.field)), [[field]], one);
+    }
+    assert.deepEqual(why(unit + '/10/LOTA/21/1', 'urn:epc:id:sgtin:9520123.045678.1'), [0, ['EQUAL_BY_EVENT_HASH', 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY']], field);
+    // What the hash reads alike stays explained, also in a sensor report.
+    for (const [one, other] of [[5, '5'], [['a', 'b'], ['b', 'a']], [unit + '/21/1', 'urn:epc:id:sgtin:9520123.045678.1']]) assert.deepEqual(why(one, other), [0, ['EQUAL_BY_EVENT_HASH']], field);
+  }
+  assert.deepEqual(partner(own(element()), own(element({}, { 'rdfs:comment': 'checked' }))).alerts, []);
+});
+
 test('the unit tolerance is a share of the amount, and counts are equal or not', () => {
   const verdict = (a, b, options) => {
     const report = partner(doc(quantity(1, ...a)), doc(quantity(1, ...b)), options);

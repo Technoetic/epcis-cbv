@@ -70,13 +70,29 @@ function beside(id) {
   // 254 is in the key, or it is the 0 that stands for no extension.
   return { ...Object.fromEntries(Object.entries(qualifiers).filter(([ai]) => ai !== '254' && !parts.some(([k]) => k === ai))), ...Object.fromEntries(url.searchParams) };
 }
+// The same for all identifiers inside a value of one's own.
+function besideWithin(value) {
+  const found = new Map();
+  (function read(x) {
+    if (x !== null && typeof x === 'object') return Object.values(x).forEach(read);
+    if (typeof x !== 'string') return;
+    const id = x.trim();
+    for (const [k, v] of Object.entries(beside(id))) {
+      const at = keyOf(id) + ' ' + k;
+      if (found.has(at)) found.get(at).push(v); else found.set(at, [v]);
+    }
+  })(value);
+  return Object.fromEntries([...found].map(([at, list]) => [at, list.sort().join('\n')]));
+}
+function sameBeside(p, q) {
+  const names = Object.keys({ ...p, ...q });
+  if (names.some(k => Object.hasOwn(p, k) && Object.hasOwn(q, k) && p[k] !== q[k])) return null;
+  return [names.every(k => Object.hasOwn(p, k) && Object.hasOwn(q, k)) ? 'IDENTIFIER_FORMAT_EQUIVALENT' : 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'];
+}
 // Why two texts name the same thing. Nothing when they do not.
 function sameThing(x, y) {
   if (x === y) return ['']; // one text
-  if (keyOf(x) !== keyOf(y)) return null;
-  const [p, q] = [beside(x), beside(y)], names = Object.keys({ ...p, ...q });
-  if (names.some(k => Object.hasOwn(p, k) && Object.hasOwn(q, k) && p[k] !== q[k])) return null;
-  return [names.every(k => Object.hasOwn(p, k) && Object.hasOwn(q, k)) ? 'IDENTIFIER_FORMAT_EQUIVALENT' : 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'];
+  return keyOf(x) === keyOf(y) ? sameBeside(beside(x), beside(y)) : null;
 }
 const wordKey = (x, ext) => (x === undefined ? '' : lookup(x)?.entry.term ?? plain(expand(x, ext)));
 
@@ -106,7 +122,7 @@ function hashText([name, value], ext) {
   const respelled = new Set();
   try {
     const text = preHash({ ilmd: name === undefined ? {} : { [name]: value } }, ext, respelled);
-    return respelled.size ? null : text;
+    return respelled.size ? null : text.slice('ilmd'.length);
   } catch (e) {
     if (!(e instanceof ProfileError)) throw e;
     return null;
@@ -233,9 +249,11 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
       if (one.length && other.length && ownText(one[1], ext[0]) === ownText(other[1], ext[1])) {
         if (one[0] !== other[0] || ownText(one[1], {}) !== ownText(other[1], {})) say(name, 'PREFIX_NAME_EQUIVALENT');
       } else {
-        const text = hashText(one, ext[0]);
-        if (text !== null && text === hashText(other, ext[1])) say(name, 'EQUAL_BY_EVENT_HASH');
-        else unlike(name, one[1], other[1]);
+        // The hash reads a serial number without the lot beside it.
+        const text = hashText(one, ext[0]), why = text !== null && text === hashText(other, ext[1]) && sameBeside(besideWithin(one[1]), besideWithin(other[1]));
+        if (!why) { unlike(name, one[1], other[1]); continue; }
+        say(name, 'EQUAL_BY_EVENT_HASH');
+        if (why[0] === 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY') say(name, why[0]);
       }
     }
   }
@@ -276,8 +294,8 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
   // What an entry is about: everything but times and numbers.
   const about = (obj, prefixes, but) => Object.entries(obj).filter(([k, v]) => !but.includes(k) && !none(v)).map(([k, v]) => {
     const kind = KIND.get(k);
-    return k.includes(':') ? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? keyOf(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
-  }).sort().join('\n');
+    return k.includes(':') ? hashText([k, v], prefixes) ?? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? keyOf(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
+  }).filter(Boolean).sort().join('\n');
   const aboutReport = (r, prefixes) => about(r, prefixes, ['uom', ...TIMES, ...NUMBERS]) + '\n' + NUMBERS.filter(k => k in r);
   const aboutElement = (el, prefixes) => JSON.stringify([about(el.sensorMetadata || {}, prefixes, TIMES), about(el, prefixes, ['sensorMetadata', 'sensorReport']),
     el.sensorReport.map(r => aboutReport(r, prefixes)).sort()]);
