@@ -131,6 +131,16 @@ test('complete, equal documents raise nothing', () => {
   }
   const both = partner([R7, CORRECTION], [CORRECTION, R7]);
   assert.deepEqual([both.alerts, both.catalogRelationship, both.withdrawnOnBoth.length], [[], 'equal', 1]);
+
+  // An address in @context that no name of the document needs. Every report has to say it, but nothing is missing.
+  const linked = { ...clone(R7), '@context': [...R7['@context'], 'https://example.org/context.jsonld'] };
+  const report = partner(linked, linked);
+  assert.deepEqual([report.alerts, report.notices.map(x => [x.reason, x.side])], [[], [['CONTEXT_NOT_READ', 'left'], ['CONTEXT_NOT_READ', 'right']]]);
+  linked['@context'][2] = { lane: 'https://ns.example.com/lane/' };
+  events(linked)[0]['lane:no'] = 'A1';
+  assert.deepEqual(partner(linked, linked).alerts, []);
+  linked['@context'].pop();
+  assert.deepEqual(partner(linked, linked).alerts.map(x => [x.reason, x.side]), [['UNDECLARED_PREFIX', 'left'], ['UNDECLARED_PREFIX', 'right']]);
 });
 
 test('a withdrawal is compared like everything else', () => {
@@ -324,6 +334,27 @@ test('what a web address says beside its key is compared too', () => {
   assert.deepEqual(partner(at('/21/1'), urn).explainedDifferences.map(x => x.reasons), [['IDENTIFIER_FORMAT_EQUIVALENT']]);
 });
 
+test('the event hash does not hide another lot in an own field', () => {
+  const own = more => ({ ...clone(COLD), epcisBody: { eventList: [clone(event(1, more))] } }), unit = 'https://id.gs1.org/01/09520123456788';
+  const element = (metadata, more) => ({ sensorElementList: [{ sensorMetadata: { time: '2026-03-01T09:00:00Z', ...metadata }, sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL', ...more }] }] });
+  for (const [field, put] of Object.entries({
+    'ext:unit': v => ({ 'ext:unit': v }),
+    'readPoint.ext:unit': v => ({ readPoint: { id: 'https://id.gs1.org/414/9520123456788', 'ext:unit': v } }),
+    'ilmd.ext:rows': v => ({ action: 'ADD', ilmd: { 'ext:rows': [{ 'ext:unit': v }] } }),
+    'sensorElementList[0].sensorMetadata.ext:unit': v => element({ 'ext:unit': v }),
+    'sensorElementList[0].sensorReport[0].ext:unit': v => element({}, { 'ext:unit': v }),
+  })) {
+    const at = v => own(put(v)), why = (one, other) => { const x = partner(at(one), at(other)); return [x.counts.nUnexplained, x.explainedDifferences.flatMap(y => y.reasons)]; };
+    for (const [one, other] of [['/10/LOTA/21/1', '/10/LOTB/21/1'], ['/21/1?17=261231', '/21/1?17=271231']]) {
+      assert.deepEqual(partner(at(unit + one), at(unit + other)).unexplainedConflicts.map(x => x.differences.map(y => y.field)), [[field]], one);
+    }
+    assert.deepEqual(why(unit + '/10/LOTA/21/1', 'urn:epc:id:sgtin:9520123.045678.1'), [0, ['EQUAL_BY_EVENT_HASH', 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY']], field);
+    // What the hash reads alike stays explained, also in a sensor report.
+    for (const [one, other] of [[5, '5'], [['a', 'b'], ['b', 'a']], [unit + '/21/1', 'urn:epc:id:sgtin:9520123.045678.1']]) assert.deepEqual(why(one, other), [0, ['EQUAL_BY_EVENT_HASH']], field);
+  }
+  assert.deepEqual(partner(own(element()), own(element({}, { 'rdfs:comment': 'checked' }))).alerts, []);
+});
+
 test('the unit tolerance is a share of the amount, and counts are equal or not', () => {
   const verdict = (a, b, options) => {
     const report = partner(doc(quantity(1, ...a)), doc(quantity(1, ...b)), options);
@@ -374,6 +405,19 @@ test('the clock tolerance hides neither the order of events nor a wrong date', (
   const apart = clone(turned); Object.assign(events(apart)[1], { parentID: 'https://id.gs1.org/00/095201234567891242', childEPCs: ['https://id.gs1.org/01/09520123456788/21/8'] });
   const apartOne = clone(one); Object.assign(events(apartOne)[1], { parentID: 'https://id.gs1.org/00/095201234567891242', childEPCs: ['https://id.gs1.org/01/09520123456788/21/8'] });
   assert.deepEqual(partner(apartOne, apart).alerts, []);
+  // The unit and its lot, which only one side writes beside the serial number.
+  const lot = 'https://id.gs1.org/01/09520123456788/10/LOTA', sent = event(4, { eventTime: '2026-03-01T10:00:20Z', epcList: undefined, quantityList: [{ epcClass: lot, quantity: 5 }] });
+  const made = (id, eventTime) => doc(event(3, { action: 'ADD', bizStep: 'commissioning', disposition: 'active', eventTime, epcList: [id] }), sent);
+  const [link, urn] = [made(lot + '/21/7', '2026-03-01T10:00:00Z'), made('urn:epc:id:sgtin:9520123.045678.7', '2026-03-01T10:00:40Z')];
+  for (const sides of [[link, urn], [urn, link]]) assert.deepEqual(partner(...sides).unexplainedConflicts.map(z => z.code), ['EVENT_ORDER_EXCHANGED']);
+  // Two readings of a cold room name no goods. Two devices have two clocks.
+  const room = (first, second, ...devices) => doc(...[[first, 4], [second, 9]].map(([time, value], i) => event(5 + i, { epcList: undefined, eventTime: `2026-03-01T10:00:${time}Z`, bizStep: 'sensor_reporting',
+    disposition: undefined, sensorElementList: [{ ...(devices[i] ? { sensorMetadata: { deviceID: 'https://id.gs1.org/8004/9520123456788' + devices[i] } } : {}), sensorReport: [{ type: 'Temperature', value, uom: 'CEL' }] }] })));
+  for (const devices of [[], ['D1', 'D1']]) {
+    assert.deepEqual(partner(room('00', '30', ...devices), room('30', '00', ...devices)).unexplainedConflicts.map(z => z.code), ['EVENT_ORDER_EXCHANGED', 'EVENT_ORDER_EXCHANGED']);
+    assert.deepEqual(partner(room('00', '30', ...devices), room('20', '50', ...devices)).alerts, []);
+  }
+  assert.deepEqual(partner(room('00', '30', 'D1', 'D2'), room('30', '00', 'D1', 'D2')).alerts, []);
 
   const [x, y] = [doc(event(1)), doc(event(1, { eventTime: '2026-03-02T10:00:00Z' }))];
   assert.deepEqual(partner(x, y).unexplainedConflicts.map(z => z.code), ['CLOCK_SKEW_EXCEEDED']);
@@ -390,6 +434,22 @@ test('readings that changed places are found, although the order of the list say
   assert.equal(partner(one, series([['20', 5], ['00', 4], ['10', 9]])).counts.nUnexplained, 0);
   assert.equal(partner(one, series([['00', 9], ['10', 4], ['20', 5]])).counts.nUnexplained, 1);
   assert.equal(partner(one, series([['00', 4], ['10', 9]])).counts.nUnexplained, 1);
+
+  // Within the tolerance, and told apart by a state instead of a number.
+  const states = (...list) => doc(event(1, { sensorElementList: list.map(([second, more, device]) => ({
+    sensorMetadata: { time: `2026-03-01T09:00:${second}Z`, ...(device ? { deviceID: 'https://id.gs1.org/8004/9520123456788' + device } : {}) }, sensorReport: [{ type: 'Temperature', ...more }] })) }));
+  for (const [first, last] of [[{ stringValue: 'open' }, { stringValue: 'closed' }], [{ booleanValue: true }, { booleanValue: false }],
+    [{ value: 4, uom: 'CEL' }, { value: 9, uom: 'CEL', exception: 'ALARM_CONDITION' }]]) {
+    const before = states(['00', first], ['30', last]);
+    for (const [left, right] of [[before, states(['00', last], ['30', first])], [states(['10', last], ['40', first]), before]]) {
+      const [found, ...more] = partner(left, right).unexplainedConflicts;
+      assert.deepEqual([found.code, more], ['QUANTITY_OR_SENSOR_DISAGREEMENT', []]);
+      assert.match(found.detail, /is after sensorElementList\[\d\].* on the left and before it on the right/);
+    }
+    // The clock was off, or two devices have two clocks.
+    assert.deepEqual(partner(before, states(['50', last], ['20', first])).alerts, []);
+    assert.deepEqual(partner(states(['00', first, 'D1'], ['30', last, 'D2']), states(['40', first, 'D1'], ['30', last, 'D2'])).alerts, []);
+  }
 });
 
 test('all differences of one event are named, and the worst one gives the code', () => {

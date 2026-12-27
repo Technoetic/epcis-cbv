@@ -70,13 +70,29 @@ function beside(id) {
   // 254 is in the key, or it is the 0 that stands for no extension.
   return { ...Object.fromEntries(Object.entries(qualifiers).filter(([ai]) => ai !== '254' && !parts.some(([k]) => k === ai))), ...Object.fromEntries(url.searchParams) };
 }
+// The same for all identifiers inside a value of one's own.
+function besideWithin(value) {
+  const found = new Map();
+  (function read(x) {
+    if (x !== null && typeof x === 'object') return Object.values(x).forEach(read);
+    if (typeof x !== 'string') return;
+    const id = x.trim();
+    for (const [k, v] of Object.entries(beside(id))) {
+      const at = keyOf(id) + ' ' + k;
+      if (found.has(at)) found.get(at).push(v); else found.set(at, [v]);
+    }
+  })(value);
+  return Object.fromEntries([...found].map(([at, list]) => [at, list.sort().join('\n')]));
+}
+function sameBeside(p, q) {
+  const names = Object.keys({ ...p, ...q });
+  if (names.some(k => Object.hasOwn(p, k) && Object.hasOwn(q, k) && p[k] !== q[k])) return null;
+  return [names.every(k => Object.hasOwn(p, k) && Object.hasOwn(q, k)) ? 'IDENTIFIER_FORMAT_EQUIVALENT' : 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'];
+}
 // Why two texts name the same thing. Nothing when they do not.
 function sameThing(x, y) {
   if (x === y) return ['']; // one text
-  if (keyOf(x) !== keyOf(y)) return null;
-  const [p, q] = [beside(x), beside(y)], names = Object.keys({ ...p, ...q });
-  if (names.some(k => Object.hasOwn(p, k) && Object.hasOwn(q, k) && p[k] !== q[k])) return null;
-  return [names.every(k => Object.hasOwn(p, k) && Object.hasOwn(q, k)) ? 'IDENTIFIER_FORMAT_EQUIVALENT' : 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY'];
+  return keyOf(x) === keyOf(y) ? sameBeside(beside(x), beside(y)) : null;
 }
 const wordKey = (x, ext) => (x === undefined ? '' : lookup(x)?.entry.term ?? plain(expand(x, ext)));
 
@@ -106,7 +122,7 @@ function hashText([name, value], ext) {
   const respelled = new Set();
   try {
     const text = preHash({ ilmd: name === undefined ? {} : { [name]: value } }, ext, respelled);
-    return respelled.size ? null : text;
+    return respelled.size ? null : text.slice('ilmd'.length);
   } catch (e) {
     if (!(e instanceof ProfileError)) throw e;
     return null;
@@ -233,9 +249,11 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
       if (one.length && other.length && ownText(one[1], ext[0]) === ownText(other[1], ext[1])) {
         if (one[0] !== other[0] || ownText(one[1], {}) !== ownText(other[1], {})) say(name, 'PREFIX_NAME_EQUIVALENT');
       } else {
-        const text = hashText(one, ext[0]);
-        if (text !== null && text === hashText(other, ext[1])) say(name, 'EQUAL_BY_EVENT_HASH');
-        else unlike(name, one[1], other[1]);
+        // The hash reads a serial number without the lot beside it.
+        const text = hashText(one, ext[0]), why = text !== null && text === hashText(other, ext[1]) && sameBeside(besideWithin(one[1]), besideWithin(other[1]));
+        if (!why) { unlike(name, one[1], other[1]); continue; }
+        say(name, 'EQUAL_BY_EVENT_HASH');
+        if (why[0] === 'IDENTIFIER_DETAIL_ON_ONE_SIDE_ONLY') say(name, why[0]);
       }
     }
   }
@@ -269,15 +287,32 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
       if (p.quantity === q.quantity && p.uom !== q.uom && [p, q].every(z => (z.uom || 'C62') === 'C62')) say(name, 'UNIT_CONVERSION_EQUIVALENT');
       else amount(name, p.quantity, p.uom, q.quantity, q.uom, { exact: p.uom === 'C62' || !canConvert(p.uom, p.uom) });
     }),
-    elements: (at, x, y) => pairUp(at, x, y, aboutElement, orderOfElement, (name, p, q) => fields(name + '.', p, q)),
+    elements: (at, x, y) => {
+      pairUp(at, x, y, aboutElement, orderOfElement, (name, p, q) => { around = [p, q].map(el => el.sensorMetadata); fields(name + '.', p, q); });
+      // A clock that is off moves all readings of a device alike, so their order says which state came last.
+      for (const list of readings.values()) {
+        const i = list.sort(byOrder).findIndex(({ order }, k) => k && order[1] < list[k - 1].order[1]);
+        if (i > 0) differ(list[i].at, `${list[i].at} is after ${list[i - 1].at} ${here} and before it ${there}`);
+      }
+    },
     reports: (at, x, y) => pairUp(at, x, y, aboutReport, orderOfReport, report),
   };
+  // What one device said about one property: the two times of each reading.
+  const readings = new Map();
+  let around = [];
+  function reading(at, ...reports) {
+    const [p, q] = reports.map((r, i) => ({ ...around[i], ...r })), order = [p, q].map(r => r.time ?? r.endTime ?? r.startTime);
+    if (order.includes(undefined)) return;
+    const series = JSON.stringify([...['deviceID', 'microorganism', 'chemicalSubstance'].map(k => p[k] && keyOf(p[k])), ...['type', 'component'].map(k => wordKey(p[k], ext[0]))]);
+    if (!readings.has(series)) readings.set(series, []);
+    readings.get(series).push({ at, order: order.map(instant) });
+  }
 
   // What an entry is about: everything but times and numbers.
   const about = (obj, prefixes, but) => Object.entries(obj).filter(([k, v]) => !but.includes(k) && !none(v)).map(([k, v]) => {
     const kind = KIND.get(k);
-    return k.includes(':') ? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? keyOf(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
-  }).sort().join('\n');
+    return k.includes(':') ? hashText([k, v], prefixes) ?? fullName(k, prefixes) + '=' + ownText(v, prefixes) : k + '=' + (kind === 'address' ? keyOf(v) : kind === 'term' ? wordKey(v, prefixes) : JSON.stringify(v));
+  }).filter(Boolean).sort().join('\n');
   const aboutReport = (r, prefixes) => about(r, prefixes, ['uom', ...TIMES, ...NUMBERS]) + '\n' + NUMBERS.filter(k => k in r);
   const aboutElement = (el, prefixes) => JSON.stringify([about(el.sensorMetadata || {}, prefixes, TIMES), about(el, prefixes, ['sensorMetadata', 'sensorReport']),
     el.sensorReport.map(r => aboutReport(r, prefixes)).sort()]);
@@ -291,6 +326,7 @@ function compare(a, b, { clockSkewSec, unitTolerance, sides, moved }) {
     const type = lookup(x.type)?.entry.term, numbers = NUMBERS.filter(k => k in x || k in y);
     for (const k of numbers) amount(at + '.' + k, x[k], x.uom, y[k], y.uom, { measurement: type, exact: type === 'Count', spread: k === 'sDev' });
     if (!numbers.length && x.uom !== y.uom) unlike(at + '.uom', x.uom, y.uom);
+    reading(at, x, y);
   }
 
   const written = [a, b].map(({ event }) => asWritten(event));
@@ -336,9 +372,14 @@ function readSides(documents, sides) {
 }
 
 // The goods, containers and process of an event. The number of a kind of goods names none of them.
+// A reading without goods is about its device, or about the place when it names none.
 function goodsOf(ev) {
-  const ids = [ev.parentID, ev.transformationID, ...UNITS.flatMap(k => ev[k] || []), ...AMOUNTS.flatMap(k => (ev[k] || []).map(q => q.epcClass))];
-  return new Set(ids.filter(Boolean).flatMap(id => { const { key, lot, level } = describe(id); return level === 'class' ? [] : lot ? [key, lot] : [key]; }));
+  let ids = [ev.parentID, ev.transformationID, ...UNITS.flatMap(k => ev[k] || []), ...AMOUNTS.flatMap(k => (ev[k] || []).map(q => q.epcClass))].filter(Boolean);
+  if (!ids.length && ev.sensorElementList) {
+    ids = ev.sensorElementList.flatMap(el => [el.sensorMetadata, ...el.sensorReport]).flatMap(x => x?.deviceID ?? []);
+    if (!ids.length && ev.readPoint) ids = [ev.readPoint.id];
+  }
+  return new Set(ids.flatMap(id => { const { key, lot, level } = describe(id); return level === 'class' ? [] : lot ? [key, lot] : [key]; }));
 }
 
 // Within the tolerance two events about the same goods may stand in another
@@ -349,7 +390,8 @@ function exchanged(pairs) {
   if (!pairs.some(x => x.found.seconds)) return found;
   for (const x of pairs) {
     x.at = [x.left, x.right].map(({ event }) => instant(event.eventTime));
-    for (const key of goodsOf(x.left.event)) if (about.has(key)) about.get(key).push(x); else about.set(key, [x]);
+    // Only one of the two sides may name the lot.
+    for (const key of new Set([x.left, x.right].flatMap(({ event }) => [...goodsOf(event)]))) if (about.has(key)) about.get(key).push(x); else about.set(key, [x]);
   }
   for (const [key, list] of about) {
     if (list.length < 2 || !list.some(x => x.found.seconds)) continue;
@@ -459,8 +501,10 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
     else if (!effective[i].size) alerts.push({ reason: 'NO_EVENT_IN_USE', detail: 'every event of this side was withdrawn, so only the withdrawals were compared', side });
     alert('MISSING_ORIGINALS', 'these events are here with their errorDeclaration only, so what they said is known from the declaration alone', state.absentOriginals, { side });
     alert('UNRESOLVED_CORRECTIONS', 'an errorDeclaration names these events as replacements, and this side does not have them', state.unresolved, { side });
-    alerts.push(...state.alerts.filter(x => x.reason !== 'NO_EVENTS').map(own));
-    notices.push(...state.notices.map(own));
+    // A name that such a context may define has an alert of its own where it occurs.
+    const address = x => x.reason === 'CONTEXT_NOT_READ';
+    alerts.push(...state.alerts.filter(x => x.reason !== 'NO_EVENTS' && !address(x)).map(own));
+    notices.push(...[...state.alerts.filter(address), ...state.notices].map(own));
   });
   const read = alerts.length;
   alert('UNEXPLAINED_CONFLICTS', `${nUnexplained} event conflict(s) could not be reconciled within stated tolerances`, unexplainedConflicts.map(c => c.eventID));
@@ -478,7 +522,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const declared = [left, right].some(({ rows }) => [...rows.values()].some(x => x.declaration)), quarrels = unexplainedConflicts.filter(x => x.withdrawnOn === 'both').length;
   const checked = [
     { check: 'input_reading', status: read ? 'incomplete' : 'passed', count: read,
-      detail: read ? 'what the reader could not read or found odd is in alerts, with its side' : 'both sides were read in full' },
+      detail: read ? 'what the reader could not read or found odd is in alerts, with its side' : 'the events of both sides were read in full' },
     { check: 'event_id_alignment', status: status((mode === 'partner' ? lone : gone) + resurrected, 0, ids.length), count: ids.length,
       detail: `${inUse.length} shared, ${appeared.length} appeared, ${vanished.length} vanished` },
     { check: 'error_declaration_lineage', status: status(resurrected + quarrels, retracted, declared), count: retracted + resurrected + quarrels,
@@ -488,7 +532,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
     { check: 'clock_skew_tolerance', status: status(late, skewed), count: skewed + late,
       detail: `tolerance=${clockSkewSec}s; ${skewed} within tolerance, ${late} exceeded` },
     { check: 'event_order', status: status(turned.size, 0, inUse.length), count: turned.size,
-      detail: `${turned.size} event(s) changed places with another one about the same goods` },
+      detail: `${turned.size} event(s) changed places with another one about the same goods, device or place` },
     { check: 'unit_conversion_equivalence', status: status(unlike, converted, measured), count: measured,
       detail: measured ? `tolerance=${unitTolerance}; ${converted} equal after conversion or within tolerance, ${unlike} disagreement(s)` : 'no shared events contained quantity lists or sensor reports' },
     { check: 'payload_integrity', status: status(payload, 0), count: payload,
