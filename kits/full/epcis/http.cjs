@@ -14,6 +14,8 @@ const { modeName } = require('./cbv/review.cjs');
 const VERSIONS = { 'GS1-EPCIS-Version': '2.0.1', 'GS1-CBV-Version': '2.0.0' };
 const LIMITS = { 'GS1-EPCIS-Capture-Limit': 1000, 'GS1-EPCIS-Capture-File-Size-Limit': MAX_BYTES,
   'GS1-Capture-Error-Behaviour': 'all' };
+// How much of a refused body is read and thrown away. A file sent by mistake is rarely larger.
+const DISCARD_BYTES = 16 * MAX_BYTES;
 const digest = token => createHash('sha256').update('Bearer ' + token).digest();
 
 function send(res, status, value, headers = {}) {
@@ -21,7 +23,32 @@ function send(res, status, value, headers = {}) {
   res.writeHead(status, { ...VERSIONS, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json',
     'Content-Length': Buffer.byteLength(body), ...headers });
-  res.end(body);
+  const { req } = res;
+  // No more body will come: it is complete, the client has gone, or none was announced.
+  if (req.complete || req.destroyed || !(Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])) return res.end(body);
+  if (body) res.write(body);
+  else res.flushHeaders();
+  endAfterBody(req, res);
+}
+
+// With Connection: close the end of the answer closes the connection. What the client is still sending
+// then meets a closed socket, and the reset makes it lose the answer. So the answer is sent at once, but
+// ends only when the body has been read. More than DISCARD_BYTES, or a body that takes as long as a whole
+// request may take, is cut off.
+function endAfterBody(req, res) {
+  let left = DISCARD_BYTES;
+  const count = chunk => { left -= chunk.length; if (left < 0) cut(); };
+  const cut = () => {
+    clearTimeout(timer);
+    req.off('data', count);
+    res.end();
+    req.socket.destroySoon();
+  };
+  const timer = setTimeout(cut, res.bodyTimeout);
+  req.on('data', count);
+  req.on('end', () => { clearTimeout(timer); res.end(); });
+  req.on('close', () => clearTimeout(timer));
+  req.resume();
 }
 
 function problem(status, title, detail) {
@@ -219,6 +246,7 @@ function serverFor(store, { token, readToken, cbv, now = Date.now, pageTTL = 600
   }
 
   const server = http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
+    res.bodyTimeout = server.requestTimeout;
     if (busy >= 8) return fail(res, 503);
     busy++;
     try {

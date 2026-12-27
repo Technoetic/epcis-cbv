@@ -19,6 +19,7 @@ Commands:
 
 A row the server can never accept does not stop the rows behind it. It is moved
 to the local table "rejected" with the reason and the time, and is never deleted.
+The same holds for rows that an earlier version of this worker left in the queue.
 
 "status", "rejected" and "requeue" name the store they read. They never create one:
 without a store they end with exit code 3 instead of answering 0 rows.
@@ -31,6 +32,7 @@ import contextlib
 import hashlib
 import ipaddress
 import json
+import numbers
 import os
 import random
 import re
@@ -55,6 +57,14 @@ RETRY_MAX_SECONDS = 60.0
 # SQLSTATE classes that name the row: data exception, integrity constraint,
 # program limit and an exception raised by a trigger.
 ROW_FAULT_CLASSES = ("22", "23", "54", "P0")
+# What reading or checking the values of one row can raise.
+ROW_ERRORS = (ArithmeticError, KeyError, RecursionError, TypeError, ValueError)
+
+# str() makes a text such as "b'T1'" of these, which nobody meant.
+NO_TEXT = (bytes, bytearray, memoryview, set, frozenset, list, tuple, dict)
+
+COLUMNS = ("meas_id", "plant_id", "exec_id", "unit_id", "test_step_code",
+           "spec_version", "overall_pass", "measurements", "measured_at")
 
 
 def generate_uuidv7() -> str:
@@ -77,6 +87,8 @@ def init_sqlite_buffer(db_path: str | None = None) -> sqlite3.Connection:
         os.makedirs(parent, mode=0o700, exist_ok=True)
         os.close(os.open(target, os.O_CREAT | os.O_RDWR, 0o600))
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
+    # Text that is not UTF-8 would raise while the rows are read, and one such row would stop them all.
+    conn.text_factory = lambda value: value.decode("utf-8", "surrogateescape")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.execute("PRAGMA synchronous = FULL;")
@@ -170,10 +182,17 @@ def _transaction(conn: sqlite3.Connection):
 
 
 def _instant(value: str) -> str:
-    t = datetime.fromisoformat(value)
+    try:
+        t = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"measured_at is not a readable time: {value[:60]!r}") from None
     if t.utcoffset() is None:
-        raise ValueError("measured_at requires an explicit UTC offset")
-    return t.astimezone(timezone.utc).isoformat()
+        raise ValueError("measured_at requires an explicit UTC offset such as +09:00. It is not guessed: "
+                         "add it to the row, then requeue the row")
+    try:
+        return t.astimezone(timezone.utc).isoformat()
+    except OverflowError:
+        raise ValueError("measured_at is a date before year 1 or after year 9999 in UTC") from None
 
 
 def _canonical(value: object) -> str:
@@ -181,9 +200,7 @@ def _canonical(value: object) -> str:
 
 
 def _evidence(row: tuple) -> str:
-    keys = ("meas_id", "plant_id", "exec_id", "unit_id", "test_step_code",
-            "spec_version", "overall_pass", "measurements", "measured_at")
-    fields = dict(zip(keys, row, strict=True))
+    fields = dict(zip(COLUMNS, row, strict=True))
     fields["measurements"] = json.loads(fields["measurements"])
     return _canonical(fields)
 
@@ -215,52 +232,158 @@ def _whole(value: object) -> int:
         number = int(value)
     except (ArithmeticError, TypeError, ValueError):
         number = None
-    if number is None or isinstance(value, bool) or (isinstance(value, float) and number != value):
+    if number is None or isinstance(value, bool) or (isinstance(value, numbers.Number) and number != value):
         raise ValueError("plant_id must be a whole number")
     return number
 
 
 def _text(payload: dict, name: str) -> str:
-    if payload[name] is None:
+    value = payload[name]
+    if value is None:
         raise ValueError(f"{name} is required")
-    return str(payload[name])
+    if isinstance(value, NO_TEXT):
+        raise ValueError(f"{name} holds {type(value).__name__} instead of text")
+    return str(value)
 
 
-def _row(payload: dict, meas_id: str, timestamp: object) -> tuple:
+def _uuid(payload: dict, name: str) -> str:
+    try:
+        return str(uuid.UUID(str(payload[name])))
+    except ValueError:
+        raise ValueError(f"{name} is not a UUID") from None
+
+
+def _row(payload: dict) -> tuple:
     if not isinstance(payload["overall_pass"], bool):
         raise ValueError("overall_pass must be a boolean")
-    ids = []
-    for name in ("exec_id", "unit_id"):
-        try:
-            ids.append(str(uuid.UUID(str(payload[name]))))
-        except ValueError:
-            raise ValueError(f"{name} is not a UUID") from None
+    meas_id, exec_id, unit_id = (_uuid(payload, name) for name in ("meas_id", "exec_id", "unit_id"))
+    measurements = payload["measurements"]
+    try:
+        measurements = _canonical(measurements)
+    except (RecursionError, TypeError, ValueError) as exc:
+        raise ValueError(f"measurements cannot be written as JSON: {exc}") from None
     row = (
-        meas_id, _whole(payload["plant_id"]), *ids, _text(payload, "test_step_code"),
+        meas_id, _whole(payload["plant_id"]), exec_id, unit_id, _text(payload, "test_step_code"),
         _text(payload, "spec_version"), int(payload["overall_pass"]),
-        _canonical(payload["measurements"]), _instant(str(timestamp)),
+        measurements, _instant(_text(payload, "measured_at")),
     )
     _check_columns(row)
     return row
 
 
-def _reject(conn: sqlite3.Connection, payload: object, refused_by: str, reason: str,
+def _once(pairs: list) -> dict:
+    """json.loads keeps the last of two equal names. v0.1.0 wrote two for {1: "a", "1": "b"}."""
+    found = dict(pairs)
+    if len(found) < len(pairs):
+        for name, value in pairs:
+            if json.dumps(value, sort_keys=True) != json.dumps(found[name], sort_keys=True):
+                raise MeasurementRejected(f"measurements holds two different values for {name[:60]!r}")
+    return found
+
+
+def _double(text: str) -> float:
+    value = float(text)
+    if value in (float("inf"), float("-inf")):
+        raise MeasurementRejected(f"measurements holds the number {text[:60]}, which is too large to be read")
+    return value
+
+
+def _payload(row: tuple) -> dict:
+    """The payload that a stored row came from. Raise ValueError when a column cannot be read."""
+    fields = dict(zip(COLUMNS, row, strict=True))
+    for name, value in fields.items():
+        if isinstance(value, bytes):  # str() would make another text of it
+            raise ValueError(f"{name} holds bytes instead of text")
+        if isinstance(value, str) and not value.isascii() and re.search("[\udc80-\udcff]", value):
+            raise ValueError(f"{name} holds bytes that are not UTF-8 text")
+    try:
+        fields["measurements"] = json.loads(fields["measurements"], object_pairs_hook=_once, parse_float=_double)
+    except MeasurementRejected:
+        raise
+    except (RecursionError, TypeError, ValueError):
+        raise ValueError("measurements is not readable JSON") from None
+    if fields["overall_pass"] in (0, 1):
+        fields["overall_pass"] = bool(fields["overall_pass"])
+    return fields
+
+
+def _checked(row: tuple) -> tuple:
+    """A stored row after the checks of enqueue_local, which v0.1.0 did not have."""
+    return _row(_payload(row))
+
+
+def _refusal(exc: Exception) -> str:
+    return f"missing field {exc}" if isinstance(exc, KeyError) else str(exc) or type(exc).__name__
+
+
+def _plain(name: str, value: object) -> object:
+    """A column value that JSON can hold, in the same text that _row makes of it."""
+    if name in COLUMNS and isinstance(value, NO_TEXT):  # requeue would take str(value) for the value
+        raise TypeError(name)
+    if value is None or type(value) in (bool, int, float, str) or isinstance(value, (list, tuple, dict)):
+        return value
+    if name == "plant_id":
+        with contextlib.suppress(ValueError):
+            return _whole(value)
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+def _as_json(payload: dict) -> str:
+    """The row as JSON that requeue can read back. Raise one of ROW_ERRORS when that is not possible."""
+    fields = {name: value if name == "measurements" else _plain(name, value) for name, value in payload.items()}
+    try:
+        json.dumps(fields.get("measurements"))
+    except TypeError:
+        # An object that JSON does not have, such as Decimal. A person has to decide whether
+        # it becomes a number or a text, so requeue must not take the text below for the value.
+        fields = {"unreadable": fields}
+    return json.dumps(fields, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def _shown(value: object, depth: int = 0) -> str:
+    """repr() that does not fail. It cannot write an integer above 4,300 digits or a very deep list."""
+    with contextlib.suppress(Exception):
+        return repr(value)
+    with contextlib.suppress(Exception):
+        if isinstance(value, int):
+            return hex(value)
+        if depth < 20 and isinstance(value, dict):
+            return "{" + ", ".join(f"{_shown(k, depth + 1)}: {_shown(v, depth + 1)}" for k, v in value.items()) + "}"
+        if depth < 20 and isinstance(value, (list, tuple, set, frozenset)):
+            return "[" + ", ".join(_shown(v, depth + 1) for v in value) + "]"
+    return f"<{type(value).__name__} that cannot be written>"
+
+
+def _reject(conn: sqlite3.Connection, meas_id: object, attempted: str, refused_by: str, reason: str,
             sqlstate: str | None = None) -> None:
     """Keep a refused row word for word. Repeats of the same row only raise its counter."""
     try:
-        attempted = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-    except (TypeError, ValueError, RecursionError):
-        attempted = json.dumps({"unreadable": repr(payload)})
-    meas_id = payload.get("meas_id") if isinstance(payload, dict) else None
+        ident = None if meas_id is None else ascii(str(meas_id))[1:-1]
+    except Exception:  # an integer above 4,300 digits or an object without text. It stands in "attempted".
+        ident = None
     now = _now()
     conn.execute(
         """INSERT INTO rejected (rejected_at, last_at, refused_by, sqlstate, reason, meas_id, attempted, fingerprint)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (fingerprint) DO UPDATE SET times = times + 1, last_at = excluded.last_at,
              refused_by = excluded.refused_by, sqlstate = excluded.sqlstate, reason = excluded.reason""",
-        (now, now, refused_by, sqlstate, reason, None if meas_id is None else ascii(str(meas_id))[1:-1],
-         attempted, hashlib.sha256(attempted.encode()).hexdigest()),
+        (now, now, refused_by, sqlstate, reason, ident, attempted, hashlib.sha256(attempted.encode()).hexdigest()),
     )
+
+
+def _set_aside(conn: sqlite3.Connection, seq_id: int, refused_by: str, reason: str, sqlstate: str | None = None) -> int:
+    """Move a waiting row to "rejected" in the open transaction, whatever it holds. Return the number of rows."""
+    row = conn.execute(
+        f"SELECT {', '.join(COLUMNS)} FROM pending_measurements WHERE seq_id = ?", (seq_id,)).fetchone()
+    if row is None:  # Another worker has already acknowledged it.
+        return 0
+    conn.execute("DELETE FROM pending_measurements WHERE seq_id = ?", (seq_id,))
+    try:
+        attempted = _as_json(_payload(row))
+    except ROW_ERRORS:  # keep the stored columns as they are
+        attempted = json.dumps({"unreadable": dict(zip(COLUMNS, row, strict=True))}, default=str)
+    _reject(conn, row[0], attempted, refused_by, reason, sqlstate)
+    return 1
 
 
 def _quarantine(conn: sqlite3.Connection, row: tuple, reason: str, original: tuple | None = None) -> None:
@@ -280,79 +403,115 @@ def enqueue_local(sqlite_conn: sqlite3.Connection, payload: dict) -> str:
     A row the server could not store is kept in the table "rejected", and
     MeasurementRejected tells the producer why.
     """
+    kept = dict(payload)
     with _transaction(sqlite_conn):
-        result = _enqueue(sqlite_conn, payload)
+        result = _enqueue(sqlite_conn, kept)
+        if isinstance(result, MeasurementRejected):
+            kept.setdefault("measured_at", _now())
+            try:
+                attempted = _as_json(kept)
+            except Exception:  # also what the objects of the producer raise
+                attempted = json.dumps({"unreadable": _shown(kept)})
+            _reject(sqlite_conn, kept.get("meas_id"), attempted, "worker", str(result))
+    if isinstance(result, MeasurementRejected):
+        raise MeasurementRejected(f'{result}. The row is kept in the table "rejected".')
     if isinstance(result, ValueError):
         raise result
     return result
 
 
-def _enqueue(sqlite_conn: sqlite3.Connection, payload: dict) -> str | ValueError:
-    """Store the row in the open transaction. Return its ID, or the error for the caller."""
-    kept = dict(payload)
+def _enqueue(sqlite_conn: sqlite3.Connection, kept: dict) -> str | ValueError:
+    """Store the row in the open transaction. Return its ID, or the error for the caller.
+
+    A missing meas_id and measured_at are added to "kept".
+    """
     try:
-        if "meas_id" in payload:
-            try:
-                meas_id = str(uuid.UUID(str(payload["meas_id"])))
-            except ValueError:
-                raise ValueError("meas_id is not a UUID") from None
-        else:
-            meas_id = kept["meas_id"] = generate_uuidv7()
+        if "meas_id" not in kept:
+            kept["meas_id"] = generate_uuidv7()
+        meas_id = _uuid(kept, "meas_id")
         prior = sqlite_conn.execute(
-            """SELECT meas_id, plant_id, exec_id, unit_id, test_step_code,
-                      spec_version, overall_pass, measurements, measured_at
-               FROM pending_measurements WHERE meas_id = ?""", (meas_id,)
+            f"SELECT seq_id, {', '.join(COLUMNS)} FROM pending_measurements WHERE meas_id = ?", (meas_id,)
         ).fetchone()
-        timestamp = kept.setdefault("measured_at", prior[-1] if prior else _now())
-        row = _row(payload, meas_id, timestamp)
-    except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError) as exc:
-        kept.setdefault("measured_at", _now())
-        reason = f"missing field {exc}" if isinstance(exc, KeyError) else str(exc) or type(exc).__name__
-        _reject(sqlite_conn, kept, "worker", reason)
-        return MeasurementRejected(f'{reason}. The row is kept in the table "rejected".')
-    if not prior:
-        sqlite_conn.execute(
-            """INSERT INTO pending_measurements
-                   (meas_id, plant_id, exec_id, unit_id, test_step_code, spec_version,
-                    overall_pass, measurements, measured_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", row,
-        )
-    elif row != (*prior[:7], _canonical(json.loads(prior[7])), _instant(prior[8])):
-        _quarantine(sqlite_conn, row, "LOCAL_ID_CONFLICT", prior)
-        return MeasurementConflict("Pending measurement differs. See measurement_conflicts.")
+        kept.setdefault("measured_at", prior[-1] if prior else _now())
+        row = _row(kept)
+    except (MemoryError, sqlite3.Error):  # not the fault of the row
+        raise
+    except ROW_ERRORS as exc:
+        return MeasurementRejected(_refusal(exc))
+    except Exception as exc:  # raised by an object of the producer
+        return MeasurementRejected(f"a value of the row cannot be read ({type(exc).__name__})")
+    if prior:
+        try:
+            if row == _checked(prior[1:]):
+                return meas_id
+        except ROW_ERRORS as exc:
+            # Left by an earlier version and impossible to send. This row takes its place.
+            _set_aside(sqlite_conn, prior[0], "worker", _refusal(exc))
+        else:
+            _quarantine(sqlite_conn, row, "LOCAL_ID_CONFLICT", prior[1:])
+            return MeasurementConflict("Pending measurement differs. See measurement_conflicts.")
+    sqlite_conn.execute(
+        """INSERT INTO pending_measurements
+               (meas_id, plant_id, exec_id, unit_id, test_step_code, spec_version,
+                overall_pass, measurements, measured_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", row,
+    )
     return meas_id
+
+
+def _read_back(attempted: str) -> dict | None:
+    """The refused row for _enqueue, or None when it was kept as text that only a person can read."""
+    try:
+        payload = json.loads(attempted)
+    except (RecursionError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) and set(payload) != {"unreadable"} else None
 
 
 def requeue_rejected(sqlite_conn: sqlite3.Connection, ids: list[int] | None = None) -> dict:
     """Put rejected rows back in the queue, for example after a missing plant was added.
 
-    A row that still breaks a column rule stays in "rejected" with a higher counter.
+    A row that still breaks a rule stays in "rejected" with a higher counter. "examples"
+    names up to five of them with the reason, the table holds the reason of each.
     """
-    rows = sqlite_conn.execute("SELECT rejected_id, attempted FROM rejected ORDER BY rejected_id").fetchall()
+    known = [row[0] for row in sqlite_conn.execute("SELECT rejected_id FROM rejected ORDER BY rejected_id")]
     if ids is not None:
-        missing = set(ids) - {row[0] for row in rows}
+        missing = set(ids) - set(known)
         if missing:
             raise ValueError("no rejected row with id " + ", ".join(map(str, sorted(missing))))
-        rows = [row for row in rows if row[0] in set(ids)]
-    done = {"requeued": 0, "stillRejected": 0, "conflicts": 0}
-    for rejected_id, attempted in rows:
+        known = [ident for ident in known if ident in set(ids)]
+    done = {"requeued": 0, "stillRejected": 0, "conflicts": 0, "examples": []}
+    for rejected_id in known:
         with _transaction(sqlite_conn):
-            # Another process may have moved it since the list was read.
-            if sqlite_conn.execute("SELECT 1 FROM rejected WHERE rejected_id = ?", (rejected_id,)).fetchone():
-                payload = json.loads(attempted)
-                result = None if set(payload) == {"unreadable"} else _enqueue(sqlite_conn, payload)
-                if result is None or isinstance(result, MeasurementRejected):
-                    done["stillRejected"] += 1
-                else:
-                    sqlite_conn.execute("DELETE FROM rejected WHERE rejected_id = ?", (rejected_id,))
-                    done["conflicts" if isinstance(result, MeasurementConflict) else "requeued"] += 1
+            found = sqlite_conn.execute(
+                "SELECT attempted, reason FROM rejected WHERE rejected_id = ?", (rejected_id,)).fetchone()
+            if not found:  # Another process has moved it since the list was read.
+                continue
+            payload = _read_back(found[0])
+            result = _enqueue(sqlite_conn, payload) if payload is not None else MeasurementRejected(found[1])
+            if isinstance(result, MeasurementRejected):
+                sqlite_conn.execute(
+                    """UPDATE rejected SET times = times + 1, last_at = ?, refused_by = 'worker', sqlstate = NULL,
+                         reason = ? WHERE rejected_id = ?""", (_now(), str(result), rejected_id))
+                done["stillRejected"] += 1
+                if len(done["examples"]) < 5:
+                    done["examples"].append({"id": rejected_id, "reason": str(result) if payload is not None else
+                                             f"The row could only be kept as text and is not read back. {result}"})
+            else:
+                sqlite_conn.execute("DELETE FROM rejected WHERE rejected_id = ?", (rejected_id,))
+                done["conflicts" if isinstance(result, MeasurementConflict) else "requeued"] += 1
     return done
 
 
 def queue_status(sqlite_conn: sqlite3.Connection) -> dict:
     """Rows that wait, rows that were refused, and rows with an ID conflict."""
+    utc = "measured_at GLOB '????-??-??T*+00:00'"
     pending, oldest = sqlite_conn.execute(
-        "SELECT count(*), min(measured_at) FROM pending_measurements").fetchone()
+        f"SELECT count(*), min(CASE WHEN {utc} THEN measured_at END) FROM pending_measurements").fetchone()
+    # v0.1.0 kept other spellings and offsets, which do not sort as text.
+    for text, in sqlite_conn.execute(f"SELECT measured_at FROM pending_measurements WHERE NOT {utc}"):
+        with contextlib.suppress(*ROW_ERRORS):
+            oldest = min(filter(None, (oldest, _instant(text))))
     return {"pending": pending, "oldestPending": oldest, **_refused_counts(sqlite_conn)}
 
 
@@ -467,7 +626,8 @@ def _merge(cur, rows, plant):
         "spec_version, overall_pass, measurements, measured_at) FROM STDIN"
     ) as copy:
         for r in rows:
-            copy.write_row((*r[1:7], bool(r[7]), r[8], _instant(r[9])))
+            row = _checked(r[1:])
+            copy.write_row((*row[:6], bool(row[6]), r[8], row[8]))
 
     # The server also enforces uniqueness across partitions on direct INSERT.
     cur.execute(
@@ -553,14 +713,7 @@ def _acknowledge(sqlite_conn, rows, inserted, statuses) -> FlushResult:
 
 def _reject_pending(sqlite_conn, row, refused_by, reason, sqlstate=None) -> FlushResult:
     with _transaction(sqlite_conn):
-        deleted = sqlite_conn.execute(
-            "DELETE FROM pending_measurements WHERE seq_id = ? AND meas_id = ?", row[:2]
-        )
-        if deleted.rowcount:
-            payload = json.loads(_evidence(row[1:]))
-            payload["overall_pass"] = bool(payload["overall_pass"])
-            _reject(sqlite_conn, payload, refused_by, reason, sqlstate)
-    return FlushResult(0, 0, 0, deleted.rowcount)
+        return FlushResult(0, 0, 0, _set_aside(sqlite_conn, row[0], refused_by, reason, sqlstate))
 
 
 def _deliver(sqlite_conn, pg_conn, rows, data_error) -> FlushResult:
@@ -608,19 +761,20 @@ def flush_batch_report(
         SELECT seq_id, meas_id, plant_id, exec_id, unit_id, test_step_code,
                spec_version, overall_pass, measurements, measured_at
         FROM pending_measurements
-        WHERE plant_id = coalesce(?, (SELECT plant_id FROM pending_measurements ORDER BY seq_id LIMIT 1))
+        WHERE plant_id IS coalesce(?, (SELECT plant_id FROM pending_measurements ORDER BY seq_id LIMIT 1))
         ORDER BY seq_id LIMIT ?
         """,
         (plant_id, batch_size),
     ).fetchall()
 
-    # Queues written by an earlier version were not checked when the row came in.
+    # Queues written by an earlier version were not checked when the row came in. One row that
+    # raises while it is sent would hold up its whole plant, so every check of the entry runs here.
     sendable, total = [], FlushResult(0, 0, 0)
     for row in rows:
         try:
-            _check_columns(row[1:])
-        except ValueError as exc:
-            refused = _reject_pending(sqlite_conn, row, "worker", str(exc))
+            _checked(row[1:])
+        except ROW_ERRORS as exc:
+            refused = _reject_pending(sqlite_conn, row, "worker", _refusal(exc))
             total = FlushResult(*map(sum, zip(total, refused)))
         else:
             sendable.append(row)
@@ -673,6 +827,19 @@ def run_once(sqlite_conn: sqlite3.Connection, **options) -> tuple[FlushResult, l
             if state[:2] in ("08", "53", "57") if state else not isinstance(exc, RuntimeError):
                 break  # The server cannot be reached or is not ready: no use asking for the next plant.
     return total, errors
+
+
+def _listed(attempted: str) -> object:
+    """The refused row for the output, which has to be JSON: NaN and Infinity are shown as text.
+
+    json.dumps with an indent does not go as deep as json.loads. One such row must not hide the others.
+    """
+    try:
+        shown = json.loads(attempted, parse_constant=str)
+        json.dumps({"rows": [{"row": shown}]}, indent=2, allow_nan=False)
+        return shown
+    except (RecursionError, ValueError):
+        return attempted
 
 
 def _store_problem(path: str) -> str | None:
@@ -776,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
                    FROM rejected ORDER BY rejected_id LIMIT ?""", (max(args.limit, 0),)).fetchall()
             answer = {**queue_status(conn), "rows": [
                 {"id": r[0], "rejectedAt": r[1], "lastAt": r[2], "times": r[3], "refusedBy": r[4],
-                 "sqlstate": r[5], "reason": r[6], "row": json.loads(r[7])} for r in rows]}
+                 "sqlstate": r[5], "reason": r[6], "row": _listed(r[7])} for r in rows]}
         else:
             try:
                 answer = requeue_rejected(conn, None if args.all else args.id)
