@@ -196,6 +196,10 @@ PREDECLARED = {
     "rdfs": "http://www.w3.org/2000/01/rdf-schema#", "owl": "http://www.w3.org/2002/07/owl#",
     "xsd": "http://www.w3.org/2001/XMLSchema#", "dcterms": "http://purl.org/dc/terms/",
 }
+# The context of EPCIS 2.0 under every address where GS1 published it.
+GS1_CONTEXT = re.compile(r"https?://(?:ref\.gs1\.org/standards/epcis/(?:2\.0\.[01]/)?|gs1\.github\.io/EPCIS/)epcis-context\.jsonld")
+# What stands in front of a colon and is no prefix.
+SCHEMES_OF_ADDRESSES = re.compile(r"https?|urn|ni|geo|did|tag|info|mailto|tel", re.I)
 # What the text in a field of the standard is. Own fields have a colon in their
 # name, and nobody here knows what theirs is.
 ADDRESSES = frozenset(
@@ -370,7 +374,26 @@ def _extract_extension_prefixes(document):
                 val = val.get("@id") if isinstance(val, dict) else val
                 if not key.startswith("@") and ":" not in key and isinstance(val, str):
                     prefixes[key] = val
-    return prefixes
+    return {key: _expand(val, prefixes) for key, val in prefixes.items()}
+
+
+def _context_addresses(document):
+    ctx = document.get("@context") if isinstance(document, dict) else None
+    return [x for x in (ctx if isinstance(ctx, list) else [ctx]) if isinstance(x, str)]
+
+
+def _short_names(value, key=""):
+    """Each text that may be prefix:name, and whether it is the name of a field."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if ":" in k:
+                yield k, True
+            yield from _short_names(v, key if ":" in key else k)
+    elif isinstance(value, list):
+        for x in value:
+            yield from _short_names(x, key)
+    elif isinstance(value, str) and ":" in value and (key in ADDRESSES or key in TERMS):
+        yield value, False
 
 
 def _events(document):
@@ -458,11 +481,20 @@ def inspect_dataset(documents, ref=None, names=None):
         if example and len(entry["examples"]) < 5:
             entry["examples"].append(example)
 
+    contexts = [(_extract_extension_prefixes(doc), [x for x in _context_addresses(doc) if not GS1_CONTEXT.fullmatch(x)]) for doc in documents]
+    one_context = len({tuple(others) for _, others in contexts}) == 1
+    for idx, (own, _) in enumerate(contexts):
+        for prefix, address in own.items():
+            if prefix not in PREDECLARED:
+                bindings.setdefault(prefix, {}).setdefault(address, []).append(f"urn:epcis:dataset:graph:{idx}")
+
     for idx, doc in enumerate(documents):
         graph_iri = f"urn:epcis:dataset:graph:{idx}"
         source = names[idx] if names and idx < len(names) else f"doc-{idx}"
         sha = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        events, prefixes = _events(doc), _extract_extension_prefixes(doc)
+        events, (own, others) = _events(doc), contexts[idx]
+        # A document can forget a prefix that another one declares. It is read as it was surely meant, and somebody has to look.
+        prefixes = {**{prefix: next(iter(addresses)) for prefix, addresses in bindings.items() if len(addresses) == 1}, **own}
         if any(sha == g["sha256"] for g in graphs):
             note("notice", "SAME_DOCUMENT_TWICE", "this file has the same content as another one, so comparing the two says nothing", graph=graph_iri, source=source)
         entry = {"graph": graph_iri, "source": source, "sha256": sha,
@@ -474,9 +506,8 @@ def inspect_dataset(documents, ref=None, names=None):
             note("alert", "DOCUMENT_NOT_READ", "this file is no EPCISDocument or EPCISQueryDocument with an eventList, so nothing in it was checked", graph=graph_iri, source=source)
         elif not events:
             note("alert", "NO_EVENTS", "there is no event in this file, so nothing in it was checked", graph=graph_iri, source=source)
-        for prefix, address in prefixes.items():
-            if prefix not in PREDECLARED:
-                bindings.setdefault(prefix, {}).setdefault(address, []).append(graph_iri)
+        elif len(others) == len(_context_addresses(doc)):
+            note("alert", "CONTEXT_NOT_READ", "@context does not name the context of EPCIS 2.0, so the names in this file may mean something else", graph=graph_iri, source=source)
 
         for place, event in enumerate(events or []):
             at = {"graph": graph_iri, "source": source, "path": f"eventList[{place}]"}
@@ -494,12 +525,25 @@ def inspect_dataset(documents, ref=None, names=None):
                 declaration = None
             if "@context" in event:
                 note("alert", "EVENT_NOT_READ", "the event has a context of its own, which is not read here, so its short names may mean something else", **at)
+            for name, is_field in _short_names(event) if others or bindings.keys() - own.keys() else ():
+                prefix, _, rest = name.partition(":")
+                if prefix in own or prefix in PREDECLARED or rest.startswith("//") or SCHEMES_OF_ADDRESSES.fullmatch(prefix):
+                    continue
+                if prefix in bindings:
+                    note("alert", "IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT", "a name has a prefix that its document does not declare and another document does. "
+                         "It is read with the address from there if there is just one. Declare the prefix in each document", **at, name=name)
+                elif others and not (is_field and one_context):
+                    note("alert", "UNDECLARED_PREFIX" if is_field else "IDENTIFIER_PREFIX_NOT_READ", "a name may be written with a prefix from the other context address. "
+                         "Nothing is fetched, so it is compared as plain text. Declare the prefix in this document", **at, name=name)
             for field, kind in [*((k, list) for fields in GOODS for k in fields), ("bizStep", str), ("eventTime", str), ("parentID", str)]:
-                if field in event and not isinstance(event[field], kind):
+                value = event.get(field)
+                if field in event and (not isinstance(value, kind) or kind is list and not all(isinstance(x.get("epcClass") if isinstance(x, dict) else x, str) for x in value)):
                     note("alert", "EVENT_NOT_READ", "a field has a value that the standard does not allow there, so the goods, the step or the time of the event are not known", **at, field=field)
             # The content without who recorded it when, and without what the Event Hash leaves out.
             body = _usual({k: v for k, v in event.items() if k not in ("@context", "eventID", "recordTime", "errorDeclaration", "certificationInfo")}, prefixes)
-            corrections = declaration.get("correctiveEventIDs") if declaration else None
+            corrections = declaration.get("correctiveEventIDs", []) if declaration else []
+            if not isinstance(corrections, list) or not all(isinstance(x, str) for x in corrections):
+                note("alert", "EVENT_NOT_READ", "correctiveEventIDs is no list of texts, so nobody can tell which event replaces this one", **at)
             rows.append({
                 "graph": graph_iri, "event": event, "prefixes": prefixes, "eventID": eid, "body": body, "text": _text(body),
                 "id": _plain(_expand(eid, prefixes)) if eid else None,

@@ -6,17 +6,17 @@
 // A run counts once: one process, or all events about the same goods (runsOf).
 // Three reports about one lot are one observation.
 //
-// For the comparison the runs are shuffled. Each run keeps its number of
-// materials, machines and suppliers, and each of these stays in as many runs as
-// before. Only who meets whom is left to chance. Things change places between
-// runs of one shape: with the doors of a warehouse among them, every material
-// would look tied to the only machine that uses any.
+// For the comparison the runs are shuffled. Each thing stays in as many runs as
+// before, and only who meets whom is left to chance. Things change places
+// between runs of one shape: with the doors of a warehouse among them, every
+// material would look tied to the only machine that uses any. Where runs have
+// several things of a kind, each one is dealt out by itself, to runs with as
+// many lots of its item as before. In one heap, two lots of one ingredient would
+// meet in a shuffle. No recipe does that, so resin and pigment would look tied.
 //
 // The strongest of many pairs looks strong by chance alone. So a pair is a
 // signal only if it is stronger than the strongest of all pairs in 95 of 100
-// shuffles (Westfall and Young 1993, single step). The observed data take a
-// random place in the chain of shuffles, which keeps the p-values right however
-// slowly the chain moves (Besag and Clifford 1989).
+// shuffles (Westfall and Young 1993, single step).
 const { check, term } = require('./profile.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { things, lotNumbers, orderID } = require('./joins.cjs');
@@ -25,11 +25,10 @@ const round6 = n => (n === null || n === undefined || !Number.isFinite(n) ? n : 
 
 const NULL_CONTROL_CAVEAT =
   'Null-control p-values, LLR scores, and pairReadiness labels are offline statistical filters over the supplied local contexts; corroborated co-occurrence is still not proof of causation or contamination. ' +
-  'A fixed routing or a lot that was open in the same week makes two things meet more often than a shuffle does.';
+  'A fixed recipe or routing, or a lot that was open in the same week, makes two things meet more often than a shuffle does.';
 
 const KINDS = ['material', 'equipment', 'supplier'];
 const LEVEL = 0.05;
-const ROUNDS = 3; // of trades between two shuffles that are looked at
 
 // Deterministic 32-bit PRNG (Mulberry32)
 function mulberry32(seed) {
@@ -63,32 +62,61 @@ function computeLLR(obs, dA, dB, N) {
 const ONE_ORDER = new Set(['prodorder', 'desadv', 'recadv', 'bol']);
 const orderType = type => { try { return term('BTT', type); } catch { return null; } };
 
-// What tells one run from another: what a process made, or what any other event
-// was about. A kind of goods without a lot says nothing. A process and a later
-// event about its product are two observations: a truck with ten lots does not
-// turn ten runs into one.
+// What an event is about: { keys, main }. A process is about what it made, and any
+// other event about what it names. main is what tells its run from others: its
+// orders, else its lot if it names just one, else its pallet with what is on it.
 function goodsOf(ev) {
-  const made = ev.type === 'TransformationEvent', keys = [];
-  for (const { id, key, serial } of ev.parentID ? [{ id: ev.parentID, key: keyOf(ev.parentID) }] : (made ? ['output'] : ['epc', 'child']).flatMap(role => things(ev, role))) {
-    const { level, lot, item } = describe(id);
-    if (level !== 'class') keys.push(lot ?? key);
-    if (made && serial && item) for (const number of lotNumbers(ev, item)) keys.push(keyOf(item + '/10/' + encodeURIComponent(number)));
+  const made = ev.type === 'TransformationEvent', isPallet = id => describe(id).scheme === 'sscc', lots = new Set(), units = [], used = [];
+  const all = made ? things(ev, 'output') : [...(ev.parentID ? [{ id: ev.parentID }] : []), ...things(ev, 'epc'), ...things(ev, 'child')];
+  for (const { id } of all) {
+    const { key, level, lot, item, scheme } = describe(id);
+    if (lot) lots.add(lot);
+    else if (item) for (const number of lotNumbers(ev, item)) lots.add(keyOf(item + '/10/' + encodeURIComponent(number)));
+    // A kind of goods without a lot says nothing. A truck or a crate comes back
+    // with other goods, so it counts only where nothing else is named.
+    if (level !== 'class' && key !== lot) (scheme === 'grai' || scheme === 'giai' ? used : units).push(key);
   }
-  for (const { type, bizTransaction } of ev.bizTransactionList || []) if (ONE_ORDER.has(orderType(type))) keys.push('order ' + orderID(bizTransaction));
-  return keys.map(key => (made ? 'made ' : 'seen ') + key);
+  const orders = (ev.bizTransactionList || []).filter(x => ONE_ORDER.has(orderType(x.type))).map(x => 'order ' + orderID(x.bizTransaction)), named = [...orders, ...lots, ...units];
+  // A sensor that names no goods tells about its place, however often it does.
+  const place = made || all.length ? undefined : ev.readPoint?.id ?? ev.bizLocation?.id ?? ev.sensorElementList?.[0]?.sensorMetadata?.deviceID;
+  const main = orders.length ? orders : lots.size === 1 ? [...lots] : ev.childEPCs && isPallet(ev.parentID ?? '') && !ev.childEPCs.some(isPallet) ? [keyOf(ev.parentID)] : [];
+  const about = list => list.map(x => (made ? 'made ' : 'seen ') + x);
+  return { order: orders.length > 0, main: about(main), keys: about(named.length ? named : used.length ? used : place ? ['place ' + keyOf(place)] : []) };
 }
 
-/** Context -> one context that stands for its run. Contexts that share goods or an order are one run, also through a third one. */
+/**
+ * The contexts, each with its run and with the goods that another one has too.
+ * An order, a lot or a pallet is one run with all that is said to belong to it.
+ * Any other context goes to the first run that has some of its goods, and joins
+ * no two: a truck with ten lots does not turn ten runs into one. A process and a
+ * later event about its product are two observations.
+ */
 function runsOf(contexts) {
-  const up = new Map(), top = x => { while (up.get(x) !== x) { up.set(x, up.get(up.get(x))); x = up.get(x); } return x; };
-  for (const [id, { events }] of contexts) {
-    up.set(id, id);
-    for (const key of events.flatMap(goodsOf)) {
-      const name = '\u0000' + key;
-      if (up.has(name)) up.set(top(name), top(id)); else up.set(name, id);
-    }
+  const list = [...contexts].map(([id, { events }]) => {
+    const all = events.map(goodsOf), order = all.some(x => x.order), distinct = keys => [...new Set(keys)].sort();
+    const names = distinct(all.flatMap(x => x.keys)), main = distinct(all.flatMap(x => (x.order === order ? x.main : [])));
+    return { id, names, main, rank: order ? 0 : main.length ? 1 : 2, text: JSON.stringify(names) };
+  }).sort((a, b) => a.rank - b.rank || a.names.length - b.names.length || (a.text < b.text ? -1 : Number(a.text > b.text)));
+  const first = new Map(), times = new Map();
+  for (const { names } of list) for (const x of names) times.set(x, (times.get(x) || 0) + 1);
+  return new Map(list.map(({ id, names, main }) => {
+    const known = (main.length ? main : names).find(x => first.has(x)), run = known === undefined ? id : first.get(known);
+    if (main.length || known === undefined) for (const x of names) if (!first.has(x)) first.set(x, run);
+    return [id, { run, goods: names.filter(x => times.get(x) > 1) }];
+  }));
+}
+
+/** How many of these contexts are of different runs and have no goods in common. */
+function apart(ids, runOf) {
+  const taken = new Set();
+  let n = 0;
+  for (const id of ids) {
+    const { run, goods } = runOf.get(id), all = ['run ' + run, ...goods];
+    if (all.some(x => taken.has(x))) continue;
+    for (const x of all) taken.add(x);
+    n++;
   }
-  return new Map([...contexts.keys()].map(id => [id, top(id)]));
+  return n;
 }
 
 const option = (options, name, usual, min, max) => {
@@ -122,7 +150,7 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   const number = new Map(sorted.map((r, i) => [keyFor(r), i])), size = sorted.length;
   const runOf = runsOf(contexts), found = new Map();
   for (const [id, { resources }] of contexts) {
-    const run = runOf.get(id);
+    const { run } = runOf.get(id);
     if (!found.has(run)) found.set(run, KINDS.map(() => new Set()));
     for (const r of resources.values()) found.get(run)[kind(r)].add(number.get(keyFor(r)));
   }
@@ -131,35 +159,75 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
     return { members, shape: members.map(x => Math.min(2, x.length)).join(''), text: members.join(';') };
   }).sort((a, b) => (a.text < b.text ? -1 : Number(a.text > b.text)));
 
+  const observed = runs.map(x => x.members), total = new Int32Array(size);
+  for (const lists of observed) for (const list of lists) for (const x of list) total[x]++;
+  const often = Uint8Array.from(total, n => Number(n >= minIndependentRuns));
+
+  // Lots of one item are a sort. Of all other names nobody knows which belong
+  // together, so machines are one sort and so are suppliers.
+  const kinds = Uint8Array.from(sorted, kind), groups = new Map(KINDS.map((x, i) => [x, i]));
+  const sort = Int32Array.from(sorted, r => {
+    const name = r.type + ' ' + ((r.type === 'material' && describe(r.id).item) || '');
+    if (!groups.has(name)) groups.set(name, groups.size);
+    return groups.get(name);
+  });
+
   // Two things are compared over the runs in which both could have been: those
-  // with a thing of each kind, or with two of the one kind.
-  const kinds = Uint8Array.from(sorted, kind), compared = [];
-  let testedPairs = 0;
-  for (let i = 0; i < KINDS.length; i++) for (let j = i; j < KINDS.length; j++) {
-    const all = runs.filter(({ shape }) => (i === j ? shape[i] === '2' : shape[i] !== '0' && shape[j] !== '0')), times = new Int32Array(size);
-    for (const { members } of all) for (const k of new Set([i, j])) for (const x of members[k]) times[x]++;
-    // What occurs in few runs or in all of them cannot stand out, whatever the shuffle does.
-    const enough = times.map(n => Number(n >= minIndependentRuns && n < all.length)), [left, right] = [i, j].map(k => enough.filter((yes, x) => yes && kinds[x] === k).length);
-    compared[i * KINDS.length + j] = { times, enough, count: all.length };
-    testedPairs += i === j ? left * (left - 1) / 2 : left * right;
+  // with a thing of each kind, and for one kind those with a thing of each sort,
+  // or with two of the one sort. beside counts the runs of a thing, or of a
+  // group, that have something of another group.
+  const beside = new Map(), W = groups.size, count = (x, g) => beside.get(x * W + g) || 0;
+  for (const lists of observed) {
+    const here = lists.flatMap((list, k) => [...(list.length ? [[k, list]] : []), ...Map.groupBy(list, x => sort[x])]);
+    for (const [g, all] of here) for (const [h, others] of here) {
+      if (g < KINDS.length ? h >= KINDS.length || g === h : h < KINDS.length || kinds[all[0]] !== kinds[others[0]] || (g === h && all.length < 2)) continue;
+      for (const x of [size + g, ...all]) beside.set(x * W + h, count(x, h) + 1);
+    }
   }
-  // a comes before b, so its kind does too.
-  const among = (a, b) => compared[kinds[a] * KINDS.length + kinds[b]];
-  const strength = (a, b, together) => { const { times, count } = among(a, b); return computeLLR(together, times[a], times[b], count); };
+  const among = (a, b) => {
+    const [g, h] = kinds[a] === kinds[b] ? [sort[a], sort[b]] : [kinds[a], kinds[b]];
+    return { withA: count(a, h), withB: count(b, g), compared: count(size + g, h) };
+  };
+  const strength = (a, b, together) => { const { withA, withB, compared } = among(a, b); return computeLLR(together, withA, withB, compared); };
+  // What occurs in few runs or in all of them cannot stand out, whatever the shuffle does.
+  const enough = (n, compared) => n >= minIndependentRuns && n < compared, ready = new Map();
+  for (const [key, n] of beside) {
+    const x = Math.floor(key / W), h = key % W;
+    if (x >= size) continue;
+    const g = h < KINDS.length ? kinds[x] : sort[x];
+    if (enough(n, count(size + g, h))) ready.set(g * W + h, (ready.get(g * W + h) || 0) + 1);
+  }
+  let testedPairs = 0;
+  for (const [key, left] of ready) {
+    const g = Math.floor(key / W), h = key % W;
+    if (g <= h) testedPairs += g === h ? left * (left - 1) / 2 : left * (ready.get(h * W + g) || 0);
+  }
+
+  // Where a thing can go in a shuffle: in the place of another one if each run has
+  // one of the kind, and else to the runs with as many things of its sort.
+  const single = [], heaps = new Map();
+  for (const [shape, list] of Map.groupBy(runs.map((x, i) => i), i => runs[i].shape)) for (let k = 0; k < KINDS.length; k++) {
+    if (shape[k] === '1') single.push({ k, list });
+    else for (const r of list) for (const [s, all] of Map.groupBy(observed[r][k].filter(x => often[x]), x => sort[x])) {
+      const key = shape + ' ' + s + ' ' + all.length, heap = heaps.get(key) || { k, list: [], times: new Map() };
+      heaps.set(key, heap);
+      heap.list.push(r);
+      for (const x of all) heap.times.set(x, (heap.times.get(x) || 0) + 1);
+    }
+  }
 
   const seen = pairs.map(pair => {
-    const [a, b] = [number.get(keyFor(pair.a)), number.get(keyFor(pair.b))].sort((x, y) => x - y), { times, enough, count } = among(a, b);
-    return { a, b, times, count, tested: enough[a] === 1 && enough[b] === 1, together: 0, sum: 0, squares: 0, asMany: 0 };
+    const [a, b] = [number.get(keyFor(pair.a)), number.get(keyFor(pair.b))].sort((x, y) => x - y), { withA, withB, compared } = among(a, b);
+    return { a, b, withA, withB, compared, tested: enough(withA, compared) && enough(withB, compared), together: 0, sum: 0, squares: 0, asMany: 0 };
   });
   const ofThing = Array.from({ length: size }, () => []);
   for (const x of seen) ofThing[x.a].push(x);
 
   // Counts how often things are together, and calls tell(x, n) for the pairs of
   // the answer and look(a, b, n) for any two that are together often enough.
-  const total = new Int32Array(size), starts = new Int32Array(size + 1), together = new Int32Array(size), touched = new Int32Array(size);
-  for (const { members } of runs) for (const list of members) for (const x of list) total[x]++;
+  const starts = new Int32Array(size + 1), together = new Int32Array(size), touched = new Int32Array(size);
   for (let x = 0; x < size; x++) starts[x + 1] = starts[x] + total[x];
-  const where = new Int32Array(starts[size]), every = new Uint8Array(size).fill(1), often = Uint8Array.from(total, n => Number(n >= minIndependentRuns));
+  const where = new Int32Array(starts[size]), every = new Uint8Array(size).fill(1);
   function meetings(state, use, tell, look) {
     const next = starts.slice();
     for (let r = 0; r < state.length; r++) for (const list of state[r]) for (const x of list) where[next[x]++] = r;
@@ -175,7 +243,6 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
       }
     }
   }
-  const observed = runs.map(x => x.members);
   meetings(observed, every, (x, n) => { x.together = n; }, () => {});
   const above = permutations - Math.floor((1 - LEVEL) * permutations); // values from the 95th percentile on
   for (const x of seen) {
@@ -184,55 +251,30 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   }
 
   const rng = mulberry32(seed), below = n => Math.floor(rng() * n);
-  const mark = new Int32Array(size), pool = new Int32Array(2 * Math.max(1, ...runs.map(x => Math.max(...x.members.map(y => y.length)))));
-  let stamp = 0;
-  // Two runs put what only one of them has into one heap and draw again.
-  function trade(a, b) {
-    const own = ++stamp, both = ++stamp;
-    let n = 0;
-    for (const x of a) mark[x] = own;
-    for (const x of b) if (mark[x] === own) mark[x] = both; else pool[n++] = x;
-    const less = n;
-    for (const x of a) if (mark[x] !== both) pool[n++] = x;
-    if (!less || less === n) return;
-    for (let i = 0; i < less; i++) { const j = i + below(n - i), x = pool[i]; pool[i] = pool[j]; pool[j] = x; }
-    let i = 0;
-    for (let k = 0; k < b.length; k++) if (mark[b[k]] !== both) b[k] = pool[i++];
-    for (let k = 0; k < a.length; k++) if (mark[a[k]] !== both) a[k] = pool[i++];
-  }
-  const groups = [...Map.groupBy(runs.map((x, i) => i), i => runs[i].shape)].map(([shape, list]) => ({ shape, list: Int32Array.from(list) })).filter(x => x.list.length > 1);
-  function shuffle(state) {
-    for (const { shape, list } of groups) for (let k = 0; k < KINDS.length; k++) {
-      if (shape[k] === '1') { // one thing each: any order is as good as any other
-        for (let i = list.length - 1; i > 0; i--) { const a = state[list[i]][k], b = state[list[below(i + 1)]][k], x = a[0]; a[0] = b[0]; b[0] = x; }
-      } else if (shape[k] === '2') for (let round = 0; round < ROUNDS; round++) {
-        for (let i = list.length - 1; i > 0; i--) { const j = below(i + 1), x = list[i]; list[i] = list[j]; list[j] = x; }
-        for (let i = 0; i + 1 < list.length; i += 2) trade(state[list[i]][k], state[list[i + 1]][k]);
-      }
+  const state = observed.map(members => members.map(x => [...x]));
+  function shuffle() {
+    for (const { k, list } of single) for (let i = list.length - 1; i > 0; i--) { const a = state[list[i]][k], b = state[list[below(i + 1)]][k], x = a[0]; a[0] = b[0]; b[0] = x; }
+    for (const { k, list } of heaps.values()) for (const r of list) state[r][k].length = 0;
+    for (const { k, list, times } of heaps.values()) for (const [x, n] of times) {
+      for (let i = 0; i < n; i++) { const j = i + below(list.length - i), r = list[j]; list[j] = list[i]; list[i] = r; state[r][k].push(x); }
     }
   }
 
   const strongest = [];
-  if (testedPairs) {
-    const before = below(permutations + 1);
-    for (const steps of [before, permutations - before]) {
-      const state = observed.map(members => members.map(x => x.slice()));
-      for (let i = 0; i < steps; i++) {
-        let most = 0;
-        shuffle(state);
-        meetings(state, often, (x, n) => {
-          if (!x.tested || !n) return;
-          x.sum += n;
-          x.squares += n * n;
-          if (n >= x.together) x.asMany++;
-          let at = above - 1; // sorted, the smallest one last
-          if (n <= x.highest[at]) return;
-          for (; at > 0 && x.highest[at - 1] < n; at--) x.highest[at] = x.highest[at - 1];
-          x.highest[at] = n;
-        }, (a, b, n) => { most = Math.max(most, strength(a, b, n)); });
-        strongest.push(most);
-      }
-    }
+  for (let i = 0; testedPairs && i < permutations; i++) {
+    let most = 0;
+    shuffle();
+    meetings(state, often, (x, n) => {
+      if (!x.tested || !n) return;
+      x.sum += n;
+      x.squares += n * n;
+      if (n >= x.together) x.asMany++;
+      let at = above - 1; // sorted, the smallest one last
+      if (n <= x.highest[at]) return;
+      for (; at > 0 && x.highest[at - 1] < n; at--) x.highest[at] = x.highest[at - 1];
+      x.highest[at] = n;
+    }, (a, b, n) => { most = Math.max(most, strength(a, b, n)); });
+    strongest.push(most);
   }
 
   const holds = (d, ids) => ids.every(id => contexts.get(id).documents.has(d));
@@ -243,13 +285,13 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   for (const [id, { documents }] of contexts) for (const d of documents) inside[d].push(id);
   const sourceOf = inside.map(ids => ids.join('\n')).map((x, _, all) => all.indexOf(x));
   const contextsOf = new Map([...known.keys()].map(key => [key, new Set()]));
-  for (const [id, { resources }] of contexts) for (const key of resources.keys()) contextsOf.get(key).add(id);
+  for (const id of runOf.keys()) for (const key of contexts.get(id).resources.keys()) contextsOf.get(key).add(id);
 
-  const counts = { no_claim: 0, preliminary: 0, corroborated: 0 };
+  const counts = { no_claim: 0, preliminary: 0, corroborated: 0 }, inOneDocument = [];
   let signalCount = 0;
   const evaluatedPairs = pairs.map((pair, i) => {
     const x = seen[i], other = contextsOf.get(keyFor(pair.b)), shared = [...contextsOf.get(keyFor(pair.a))].filter(id => other.has(id));
-    const independentContexts = new Set(shared.map(id => runOf.get(id))).size;
+    const independentContexts = apart(shared, runOf);
     const singleSourceOnly = severalSources && oneOf(shared);
     const [pairReadiness, readinessReason] = shared.length < 2 ? ['no_claim', 'SINGLE_CONTEXT_ONLY']
       : independentContexts < 2 ? ['no_claim', 'SINGLE_RUN_ONLY']
@@ -260,8 +302,10 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
     const share = n => (1 + n) / (1 + permutations), mean = x.sum / permutations;
     const comparable = x.tested && x.llr > 0 && x.together >= minIndependentRuns;
     const adjustedPValue = !x.tested ? null : !comparable ? 1 : share(strongest.filter(y => y >= x.llr - 1e-9).length);
-    const disproportionalitySignal = pairReadiness === 'corroborated' && adjustedPValue !== null && adjustedPValue <= LEVEL;
+    const beyondChance = adjustedPValue !== null && adjustedPValue <= LEVEL && independentContexts >= minIndependentRuns;
+    const disproportionalitySignal = pairReadiness === 'corroborated' && beyondChance;
     if (disproportionalitySignal) signalCount++;
+    else if (beyondChance) inOneDocument.push({ a: pair.a.id, b: pair.b.id });
     return {
       a: pair.a,
       b: pair.b,
@@ -271,8 +315,8 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
       singleSourceOnly,
       pairReadiness,
       readinessReason,
-      runs: { together: x.together, withA: x.times[number.get(keyFor(pair.a))], withB: x.times[number.get(keyFor(pair.b))], compared: x.count },
-      expectedHypergeometric: round6(x.count ? (x.times[x.a] * x.times[x.b]) / x.count : 0),
+      runs: { together: x.together, ...(number.get(keyFor(pair.a)) === x.a ? { withA: x.withA, withB: x.withB } : { withA: x.withB, withB: x.withA }), compared: x.compared },
+      expectedHypergeometric: round6(x.compared ? (x.withA * x.withB) / x.compared : 0),
       permutationNullMean: x.tested ? round6(mean) : null,
       permutationNullStd: x.tested ? round6(Math.sqrt(Math.max(0, x.squares / permutations - mean * mean))) : null,
       empiricalPValue: x.tested ? round6(share(x.asMany)) : null,
@@ -284,12 +328,19 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   });
 
   const alerts = [];
-  if (eventCount && !testedPairs) {
-    alerts.push({ reason: 'NULL_CONTROL_NOT_POSSIBLE', detail: 'no two things occur in ' + minIndependentRuns + ' or more independent runs each and are missing in others, so nothing was compared with chance. ' +
+  // A pair that meets as often in every shuffle was not compared with anything.
+  const moved = seen.some(x => x.tested && (x.sum !== x.together * permutations || x.squares !== x.together ** 2 * permutations));
+  if (eventCount && (!testedPairs || (seen.length && !moved))) {
+    alerts.push({ reason: 'NULL_CONTROL_NOT_POSSIBLE', detail: 'no two things occur in ' + minIndependentRuns + ' or more independent runs each in which a shuffle could change how often they meet, so nothing was compared with chance. ' +
       'No signal here does not mean that there is no connection. Give more records' });
   } else if (chosen && testedPairs) {
     alerts.push({ reason: 'NULL_CONTROL_WITHOUT_OTHER_RUNS', detail: 'with --root only events connected with it are compared. What occurs in all of them cannot stand out, so the root itself never becomes a signal. ' +
       'Leave --root out to compare with the other runs' });
+  }
+  // A long export has to be cut into files, and a lot is often used up within one of them.
+  if (inOneDocument.length) {
+    alerts.push({ reason: 'SIGNAL_IN_ONE_DOCUMENT_ONLY', detail: 'things that meet more often than chance explains are no signal here, because all of their runs are in one of the documents. ' +
+      'If the documents are parts of one export, look at these pairs too', count: inOneDocument.length, examples: inOneDocument.slice(0, 5) });
   }
   return {
     schema: 'epcis/cooccurrence-null-control/1.0',

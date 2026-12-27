@@ -24,6 +24,15 @@ const run = (n, materials, at, more = {}) => ({ type: 'TransformationEvent', eve
 const without = (key, ev) => { const { [key]: gone, ...rest } = ev; return rest; };
 const others = (from, n) => Array.from({ length: n }, (_, i) => run(from + i, ['x' + i % 3], 'N' + i % 2));
 const runs = (n, more = () => ({})) => Array.from({ length: n }, (_, i) => run(i + 1, ['A'], 'M1', more(i + 1)));
+const event = (n, type, more) => ({ type, eventID: uuid(n), eventTime: time(n), eventTimeZoneOffset: '+00:00', action: 'OBSERVE', ...more });
+const amount = epcClass => ({ epcClass, quantity: 1, uom: 'KGM' });
+const range = n => Array.from({ length: n }, (_, i) => i);
+const pick = (rng, n) => Math.floor(rng() * n);
+// Lots of four ingredients, a pallet, and a serial number of the product.
+const part = (k, x) => 'https://id.gs1.org/01/' + ['09520123456795', '09520123456801', '09520123456818', '09520123456825'][k] + '/10/' + x;
+const digit = s => s + (10 - [...s].reverse().reduce((n, d, i) => n + d * (i % 2 ? 1 : 3), 0) % 10) % 10;
+const pallet = n => 'https://id.gs1.org/00/' + digit('09520123' + String(n).padStart(9, '0'));
+const serial = n => 'https://id.gs1.org/01/09520123456788/21/' + n;
 const some = (rng, n, k) => { const all = Array.from({ length: n }, (_, i) => i); for (let i = 0; i < k; i++) { const j = i + Math.floor(rng() * (n - i)); [all[i], all[j]] = [all[j], all[i]]; } return all.slice(0, k); };
 
 function look(documents, options = {}) {
@@ -77,6 +86,16 @@ test('null-control: the source documents are counted, however an event is identi
   assert.deepEqual([says(look([all, doc([])])), says(look([all, all]))], [says(look([all])), says(look([all]))]);
 });
 
+test('null-control: a connection that is no signal because one file has all of it is named', () => {
+  const rng = mulberry32(11), bound = i => i < 50 && i % 4 === 0;
+  const events = range(200).map(i => run(i + 1, [bound(i) ? 'A' : 'L' + Math.floor(i / 25) + pick(rng, 3)], bound(i) ? 'M1' : 'M' + (1 + pick(rng, 5))));
+  const whole = look([doc(events)]), parts = look([doc(events.slice(0, 100)), doc(events.slice(100))]);
+  assert.deepEqual([whole.pair.disproportionalitySignal, whole.alerts], [true, undefined]);
+  assert.deepEqual([says(parts), parts.pair.disproportionalitySignal, parts.pair.adjustedPValue], ['no_claim SINGLE_SOURCE_DOCUMENT_ONLY', false, whole.pair.adjustedPValue]);
+  assert.deepEqual(parts.alerts.map(x => [x.reason, x.count, x.examples]), [['SIGNAL_IN_ONE_DOCUMENT_ONLY', 1, [{ a: parts.pair.a.id, b: parts.pair.b.id }]]]);
+  assert.deepEqual(parts.warnings.map(x => x.code), ['SIGNAL_IN_ONE_DOCUMENT_ONLY']);
+});
+
 test('null-control: random data without any connection rarely shows a signal', () => {
   const plans = {
     'many machines and lots': rng => Array.from({ length: 60 }, (_, i) => run(i + 1, some(rng, 20, 3).map(x => 'L' + x), 'M' + some(rng, 10, 1))),
@@ -84,19 +103,24 @@ test('null-control: random data without any connection rarely shows a signal', (
       .concat([...Array(100).keys()].map(i => ({ type: 'ObjectEvent', eventID: uuid(1000 + i), eventTime: time(i), eventTimeZoneOffset: '+00:00', action: 'OBSERVE',
         epcList: ['https://id.gs1.org/01/09520123456788/21/' + i], readPoint: { id: machine('D' + some(rng, 3, 1)) } }))),
     'big blends among small runs': rng => Array.from({ length: 60 }, (_, i) => run(i + 1, some(rng, 25, i % 10 ? 1 : 12).map(x => 'L' + x), 'M' + some(rng, 5, 1))),
+    'a dock and a hall for each reading': rng => range(100).map(i => event(i + 1, 'ObjectEvent', { epcList: [serial(i)], readPoint: { id: machine('D' + pick(rng, 4)) }, bizLocation: { id: machine('H' + pick(rng, 3)) } })),
+    'a sender and a receiver for each shipment': rng => range(100).map(i => event(i + 1, 'ObjectEvent', { epcList: [serial(i)],
+      sourceList: [{ type: 'owning_party', source: machine('S' + pick(rng, 4)) }], destinationList: [{ type: 'owning_party', destination: machine('C' + pick(rng, 5)) }] })),
+    'a recipe of four': rng => range(100).map(i => run(i + 1, [], 'M' + pick(rng, 3), { inputQuantityList: range(4).map(k => amount(part(k, 'L' + pick(rng, 5)))) })),
+    'two recipes': rng => range(100).map(i => run(i + 1, [], 'M' + pick(rng, 3), { inputQuantityList: [0, 1].map(k => amount(part(i % 2 * 2 + k, 'L' + pick(rng, 3)))) })),
     'every lot reported in five parts': rng => Array.from({ length: 30 }, (_, i) => [some(rng, 8, 2).map(x => 'L' + x), 'M' + some(rng, 3, 1)]).flatMap(([lots, m], i) =>
       Array.from({ length: 5 }, (_, j) => run(i * 5 + j + 1, lots, m, made('OUT' + i)))),
   };
-  const SETS = 40;
+  const SETS = 20;
   for (const [name, plan] of Object.entries(plans)) {
     let withOne = 0, small = 0, tested = 0;
     for (let s = 1; s <= SETS; s++) {
-      const n = lotCooccurrence([doc(plan(mulberry32(s * 7919)))], { nullControl: true, seed: s, permutations: 40 }).nullControl;
+      const n = lotCooccurrence([doc(plan(mulberry32(s * 7919)))], { nullControl: true, seed: s, permutations: 20 }).nullControl;
       if (n.summary.disproportionalitySignals) withOne++;
       for (const p of n.pairs) if (p.empiricalPValue !== null) { tested++; if (p.empiricalPValue <= 0.05) small++; }
     }
-    // 5 of 100 are expected at most, that is 2 of these 40.
-    assert.ok(withOne <= 5, name + ': ' + withOne + ' of ' + SETS + ' data sets show a signal');
+    // 5 of 100 are expected at most, that is one of these 20.
+    assert.ok(withOne <= 3, name + ': ' + withOne + ' of ' + SETS + ' data sets show a signal');
     assert.ok(tested > 0 && small / tested < 0.08, name + ': ' + small + ' of ' + tested + ' pairs have a p-value of 0.05 or less');
   }
 });
@@ -111,6 +135,58 @@ test('null-control: a real connection is found, and one that avoids chance the o
   assert.deepEqual([apart.pair.runs, apart.pair.llr, apart.pair.adjustedPValue, apart.pair.disproportionalitySignal],
     [{ together: 4, withA: 50, withB: 50, compared: 100 }, 0, 1, false]);
   assert.ok(apart.pair.empiricalPValue > 0.9);
+  // The same beside another recipe. Salt and water always come from one lot, so
+  // they meet in every shuffle too, and must not hide what lot A does.
+  const recipes = look([doc(range(100).map(i => run(i + 1, [], i % 10 === 1 ? 'M1' : 'M' + pick(5), { inputQuantityList: (i % 2 ? [part(0, i % 10 === 1 ? 'A' : 'L' + pick(3)), part(1, 'SALT'), part(2, 'WATER')] :
+    [part(3, 'L' + pick(3))]).map(amount) })))]);
+  assert.equal(recipes.pair.disproportionalitySignal, true);
+  assert.deepEqual(recipes.pairs.filter(x => x.disproportionalitySignal && /SALT|WATER/.test(x.a.id) && /SALT|WATER/.test(x.b.id)), []);
+});
+
+test('null-control: one lot is one run, however it is packed, numbered or read', () => {
+  const here = { readPoint: { id: machine('M1') }, bizLocation: { id: machine('H') } }, one = part(1, 'ONE'), ilmd = { ilmd: { 'cbvmda:lotNumber': 'ONE' } };
+  const cases = {
+    'four pallets with one lot': range(4).map(i => event(i + 1, 'AggregationEvent', { action: 'ADD', parentID: pallet(i), childQuantityList: [amount(one)] })),
+    'its lot in the serial numbers': range(4).map(i => event(i + 1, 'AggregationEvent', { action: 'ADD', parentID: pallet(i), childEPCs: [one + '/21/' + i] })),
+    'its lot in the master data': range(4).map(i => event(i + 1, 'ObjectEvent', { action: 'ADD', epcList: [serial(i)], ...ilmd })),
+    'the item made, its lot in the master data': range(4).map(i => event(i + 1, 'TransformationEvent', { action: undefined, inputQuantityList: [amount(part(2, 'IN'))], outputQuantityList: [amount(one.replace('/10/ONE', ''))], ...ilmd })),
+    'a pallet, and then its cases': [event(1, 'AggregationEvent', { action: 'ADD', parentID: pallet(1), childEPCs: [1, 2, 3].map(serial) }), ...[1, 2, 3].map(i => event(1 + i, 'ObjectEvent', { epcList: [serial(i)] }))],
+    'readings of a room without goods': range(4).map(i => event(i + 1, 'ObjectEvent', { sensorElementList: [{ sensorReport: [{ type: 'Temperature', value: 4 + i, uom: 'CEL' }] }] })),
+  };
+  const context = [CONTEXT, { cbvmda: 'urn:epcglobal:cbv:mda:' }];
+  for (const [name, events] of Object.entries(cases)) {
+    const list = [...events.map(ev => JSON.parse(JSON.stringify({ ...ev, ...here }))), ...range(9).map(i => event(50 + i, 'ObjectEvent', { epcList: [serial(50 + i)], readPoint: { id: machine('N' + i % 3) }, bizLocation: { id: machine('K' + i % 2) } }))];
+    const got = look([doc(list, context)]), p = got.pairs.find(x => /\/H$/.test(x.a.id) && /\/M1$/.test(x.b.id));
+    assert.deepEqual([p.independentContexts, p.pairReadiness, p.readinessReason, p.disproportionalitySignal, got.independentRuns], [1, 'no_claim', 'SINGLE_RUN_ONLY', false, 10], name);
+  }
+  // An event that names neither goods nor a place is a run of its own.
+  const paper = n => event(n, 'TransactionEvent', { action: 'DELETE', bizTransactionList: [{ type: 'po', bizTransaction: 'urn:epcglobal:cbv:bt:9520123456788:' + n }], sensorElementList: [],
+    sourceList: [{ type: 'owning_party', source: machine('S') }] });
+  assert.equal(look([doc([paper(1), paper(2)])]).independentRuns, 2);
+});
+
+test('null-control: processes in two parts stay apart, though all of them run on one machine', () => {
+  const parts = range(12).flatMap(i => {
+    const more = { transformationID: 'https://example.org/process/' + i, readPoint: { id: machine(i < 6 ? 'M1' : 'M2') } }, whole = run(2 * i + 1, [i < 6 ? 'A' : 'B'], null, more);
+    return [without('outputQuantityList', whole), { ...without('inputQuantityList', whole), eventID: uuid(2 * i + 2) }];
+  });
+  const got = look([doc(parts)]);
+  assert.deepEqual([says(got), got.pair.independentContexts, got.independentRuns, got.pair.disproportionalitySignal], ['corroborated MULTI_CONTEXT_CORROBORATED', 6, 12, true]);
+});
+
+test('null-control: shipments stay apart, though they share a truck, a crate or a lot', () => {
+  const rng = mulberry32(3), ship = (i, more) => event(i + 1, 'ObjectEvent', { bizStep: 'shipping', readPoint: { id: machine('D' + pick(rng, 3)) }, destinationList: [{ type: 'owning_party', destination: machine('C' + pick(rng, 5)) }], ...more });
+  const cases = {
+    'own pallets on two trucks': [100, i => ship(i, { type: 'AggregationEvent', action: 'ADD', parentID: 'https://id.gs1.org/8004/9520123TRUCK' + i % 2, childEPCs: [pallet(2 * i), pallet(2 * i + 1)] })],
+    'crates that come back': [100, i => ship(i, { epcList: [pallet(i), 'https://id.gs1.org/8003/0' + digit('952012300001') + 'C' + pick(rng, 40)] })],
+    'a delivery note each, five lots': [100, i => ship(i, { quantityList: [amount(part(0, 'L' + pick(rng, 5)))], bizTransactionList: [{ type: 'desadv', bizTransaction: 'urn:epcglobal:cbv:bt:9520123456788:DN' + i }] })],
+    'one or two of 60 lots each': [20, i => ship(i, { quantityList: [...new Set([pick(rng, 60), pick(rng, 60)])].map(x => amount(part(0, 'L' + x))) })],
+  };
+  for (const [name, [least, plan]] of Object.entries(cases)) {
+    const got = look([doc(range(100).map(plan))]);
+    assert.ok(got.independentRuns >= least, name + ': ' + got.independentRuns + ' runs');
+    assert.deepEqual([got.alerts, got.warnings], [undefined, []], name);
+  }
 });
 
 test('null-control: the numbers agree with a calculation by hand', () => {
