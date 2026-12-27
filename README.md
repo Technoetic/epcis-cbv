@@ -9,7 +9,7 @@
 <!-- md-viz:start:r7-trace -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/r7-trace-example-dark.svg">
-  <img src="docs/art/r7-trace-example.svg" width="640" alt="원료 R7의 8건 사건을 재생해 팔레트 스캔만으로 출하 제품 1001을 식별. r7.json에서 13:00에 R7 2kg으로 1001과 1002를 만들고 13:10에 팔레트 P에 포장한 뒤, 13:20에 1002만 해체해 부적합 처리했습니다. 14:30 출하 도크에서는 팔레트 P만 스캔했지만 epcis trace가 포장·해체 이력을 재생해 1001만 출하·수령되고 1002는 잔류했음을 검토 필요 없이 판정합니다">
+  <img src="docs/art/r7-trace-example.svg" width="640" alt="원료 R7의 8건 사건을 재생해 팔레트 스캔만으로 출하 제품 1001을 식별. r7.json에서 13:00에 R7 2kg으로 1001과 1002를 만들고 13:10에 팔레트 P에 포장한 뒤, 13:20에 1002만 해체하고 13:25 검사에서 부적합(non_conformant) 판정했습니다. 14:30 출하 도크에서는 팔레트 P만 스캔했지만 epcis trace가 포장·해체 이력을 재생해 1001만 출하·수령되고 1002는 잔류했음을 검토 필요 없이 판정합니다">
 </picture>
 <!-- md-viz:end:r7-trace -->
 
@@ -21,7 +21,7 @@
 | 원료 로트에서 출하된 제품까지 추적 | `node scripts/epcis.cjs demo` | [EPCIS 안내](docs/epcis.md) · [epcis](skills/epcis/SKILL.md) |
 | 제조 이력용 PostgreSQL 17 DB 생성 또는 24개 항목 점검 | `node scripts/epcis.cjs check --project kits/full --profile full` | [통제 항목](docs/controls.md) · [traceability](skills/traceability/SKILL.md) |
 | 결과 JSON의 `reviewRequired`·경고·종료 코드 판독 | `trace` 등에 `--fail-on-review` 추가 | [결과 읽는 법](#results) · [상세](docs/results.md) |
-| 조회·해시·시점 재구성·서명·선택 기능 `contracts` 24가지 | `node scripts/epcis.cjs --help` | [명령 모음](#commands) |
+| 조회·해시·시점 재구성·서명·선택 기능 `contracts` 25가지 | `node scripts/epcis.cjs --help` | [명령 모음](#commands) |
 
 <a name="first-run"></a>
 
@@ -222,7 +222,7 @@ node scripts/epcis.cjs capacity --lines 10 --rate 1 --days 300 --years 15 --disk
 | `check` | 데이터베이스 프로젝트의 24개 항목 점검 | [통제 항목](docs/controls.md) |
 | `scaffold`, `capacity` | 키트 복사, 용량 어림 | [PostgreSQL 17 키트](#profiles) |
 | `capture`, `serve` | DB에 저장, 로컬 실습용 HTTP | [DB와 HTTP](docs/epcis.md#postgres) |
-| `contracts` | 아래의 선택 기능 24가지 | |
+| `contracts` | 아래의 선택 기능 25가지 | |
 
 ```sh
 node scripts/epcis.cjs cbv lookup shipping
@@ -237,7 +237,7 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 **처음에는 몰라도 됩니다.** 회수 범위를 넓게 잡을 때 `blastRadius`부터 보세요. 표준이 아니라 이 프로젝트가 정한 기능이며, **연구** 표시는 물류 밖의 연구(인공지능, 천문, 생물, 수학)에서 방법을 가져온 것으로 없어도 검사와 추적에는 지장이 없습니다. 옵션은 `node scripts/epcis.cjs contracts <이름> --help`로 확인합니다(`<이름>`을 빼면 전체 목록). [출처와 가져온 범위](docs/references.md)
 
 <details>
-<summary>선택 기능 contracts 24가지 전체 목록</summary>
+<summary>선택 기능 contracts 25가지 전체 목록</summary>
 
 | 쓰임 | 하위 명령 | 하는 일 |
 |---|---|---|
@@ -255,6 +255,7 @@ node scripts/epcis.cjs dl translate --value urn:epc:id:sgtin:234567890.1123.9999
 | 식별자·조회 | `queryWindowDisclosure` (연구) | 조회에 적용한 조건과 잘린 건수 표시 |
 | 분석 | `lotCooccurrence` (연구) | 함께 쓰인 원료·설비 찾기. 원인이라는 증거는 아닙니다. |
 | 분석 | `sensorTraceAnomaly` (연구) | 온도 등 측정값에서 튀는 구간 찾기 ([한계](docs/sensor-benchmark.md)) |
+| 분석 | `expectedEventCoverage` (연구) | 선언한 예상 사건 수와 읽은 원본 기록 대조 ([안내](docs/expected-event-coverage.md)) |
 | 도구 자체 점검 | `conformanceSuite`, `evidenceCoverage`, `tableReport` (연구) | 검사 규칙과 어휘·단위표가 온전한지 확인 |
 
 </details>
@@ -283,7 +284,7 @@ node scripts/epcis.cjs contracts evidenceCoverage
 node scripts/epcis.cjs contracts tableReport
 ```
 
-`auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예는 측정값이 하나뿐이라 점수를 매기지 않고 `insufficient: true`를 냅니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에 있습니다.
+`auditUnit`의 예가 2로 끝나는 것은 `84`가 폐기된 단위 코드이기 때문입니다. `sensorTraceAnomaly`의 예는 측정값이 하나뿐이라 점수를 매기지 않고 `insufficient: true`를 냅니다. 서명과 로그의 여섯 가지는 [차례대로 따라 하는 안내](docs/signing.md)에, `expectedEventCoverage` 예제는 [기록 완전성 안내](docs/expected-event-coverage.md)에 있습니다.
 
 </details>
 
