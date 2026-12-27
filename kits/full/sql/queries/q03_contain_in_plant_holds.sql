@@ -68,6 +68,10 @@ INSERT INTO trace.quality_holds
 SELECT plant_id, 'QHR-' || left(replace(gen_random_uuid()::text, '-', ''), 28),
        'UNIT', unit_id, lot_id, 'SUPPLIER_LOT_DEFECT', 'Contains quarantined lot ' || lot_id, :'issued_by'
 FROM targets
+-- Always true, and looked at first: without it PostgreSQL does not call recall_root()
+-- when row level security hides the plant (app.plant_id is not set, or is another one),
+-- and the empty result would read as "no unit in the plant needs a hold".
+WHERE (SELECT count(*) FROM root) >= 0
 ON CONFLICT (plant_id, target_unit_id, target_lot_id)
     WHERE hold_status = 'ACTIVE' AND target_type = 'UNIT'
       AND reason_code = 'SUPPLIER_LOT_DEFECT' AND target_lot_id IS NOT NULL

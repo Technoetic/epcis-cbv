@@ -110,4 +110,8 @@ remounted AS (
 )
 SELECT u.edge_id, u.old_child_unit_id, u.prev_status, u.curr_status, u.unmounted_at, r.*, u.old_child_lot_id,
        u.removed AS removed_qty, k.rest_edge_id, k.rest_qty
-FROM unmounted u CROSS JOIN remounted r LEFT JOIN kept k ON true;
+FROM unmounted u CROSS JOIN remounted r LEFT JOIN kept k ON true
+-- Always true. It makes PostgreSQL call trace.rework_slot() also when row level
+-- security hides the plant (app.plant_id is not set, or is another one): then the
+-- function says that nothing is there, instead of an empty result without a word.
+WHERE (SELECT count(*) FROM slot) >= 0;

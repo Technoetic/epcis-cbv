@@ -372,6 +372,14 @@ function verifyRecallFacts({ run, query, checks }) {
   assert.deepEqual(run(app + q4 + held + hold, { ...bolt, removed_qty: 4 }).slice(1), ['BOLT_FL|4|UNMOUNTED_REWORK|t']);
   for (const qty of ['0', '-1', 'NaN', '4.5', '0.00001']) assert.match(run(app + q4, { ...bolt, removed_qty: qty }, true), /removed_qty \S+ does not fit/, qty);
   assert.match(run(app + q4, { removed_qty: '0.5' }, true), /serial number, which cannot come out in part/);
+  // A session without app.plant_id, or of another plant, sees no row. Both queries
+  // that write say so: no row and no word would read as "done" and "nothing to hold".
+  for (const plant of ['', "SET LOCAL app.plant_id='20';"]) {
+    const blind = 'SET LOCAL ROLE mes_app_rw;' + plant + '\n';
+    assert.match(run(blind + q4, { ...bolt, removed_qty: 1, old_lot_no: 'LOT-BOLT-001' }, true), /named part is not mounted/);
+    assert.match(run(blind + q4 + 'SELECT 1/0;', { ...bolt, removed_qty: 1 }, true), /WARNING:\s+Nothing is mounted[^]*division by zero/);
+    assert.match(run(blind + hold, bolt, true), /No matching source lot/);
+  }
   checks.push('full.41_rework_removes_only_the_named_part');
 
   // A lot is split in two and mixed again, 20 times: 2^20 ways back to the first
