@@ -422,6 +422,17 @@ table('a context gives prefixes an address, and nothing else', [
   ['an address with an open end', 'NAMESPACE_WITHOUT_ENDING', declared({ ext: 'https://example.com/vocab' })],
 ]);
 
+// The database and the answers carry it on, so it has to stay as its author wrote it.
+test('what a context says about the type of a field is kept, its address in full is not', () => {
+  const { CONTEXT: more } = require('../kits/full/epcis/profile.cjs'), type = { '@type': 'xsd:date' };
+  const kept = entry => context([CONTEXT, { ext: NS, 'ext:day': entry }])[more].types['ext:day'];
+  assert.deepEqual(kept(type), type);
+  assert.deepEqual(kept({ '@id': 'ext:day', ...type }), { '@id': 'ext:day', ...type });
+  assert.deepEqual(kept({ '@id': NS + 'day', ...type }), type);
+  assert.deepEqual(kept('ext:day'), { '@id': 'ext:day' });
+  assert.equal(kept(NS + 'day'), undefined);
+});
+
 const step = bizStep => own({ bizStep });
 table('a step is a term of the standard or an address of your own', [
   ['the short name', 'quiet', step('shipping')],
