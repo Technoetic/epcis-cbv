@@ -92,6 +92,16 @@ const isGS1Context = item => typeof item === 'string' && GS1_CONTEXT.test(item);
 const explainedElsewhere = (reason, detail) => ['UNDECLARED_PREFIX', 'IDENTIFIER_PREFIX_NOT_READ', 'NAME_WITHOUT_PREFIX'].includes(reason) ||
   (reason === 'UNKNOWN_SENSOR_TERM' && detail.includes('UnboundPrefix'));
 
+// All that a context says about names of one's own, as [name, meaning]: the
+// prefixes, the types of fields, and single names. Inside a field of one's own
+// the last ones occur too.
+function declarations(ext) {
+  const { types = {}, single = {} } = ext[CONTEXT] || {};
+  // A type may repeat the name that it is about. Without more it says nothing.
+  const bare = Object.entries(types).map(([key, { '@id': own, ...type }]) => [key, type]).filter(([, type]) => Object.keys(type).length);
+  return [...Object.entries(ext), ...bare, ...Object.entries(single)];
+}
+
 function wrapDte(documents, options = {}) {
   check(Array.isArray(documents) && documents.length > 0, 'documents',
     'supply at least one EPCIS document', 'InvalidInput');
@@ -101,13 +111,14 @@ function wrapDte(documents, options = {}) {
   for (const doc of documents) {
     const unread = [];
     const list = validateDocument(doc, true, (kind, reason, detail, { path }) => { if (explainedElsewhere(reason, detail)) unread.push(path); });
-    const ext = context(doc['@context']), { remote, types } = ext[CONTEXT];
+    const ext = context(doc['@context']), { remote } = ext[CONTEXT];
     check(!remote.length || !unread.length, unread[0], 'a name that the document does not declare. Its meaning may stand under the other context address, ' +
       'which this tool does not fetch and an envelope does not carry. Declare the prefix in the document itself, such as { "ext": "https://example.com/vocab/" }', 'Unsupported');
-    epcisContexts.add([].concat(doc['@context']).find(isGS1Context));
-    for (const [k, v] of Object.entries({ ...ext, ...types })) {
+    // Of two addresses the later one counts, so both go in, in this order.
+    epcisContexts.add([...new Set([].concat(doc['@context']).filter(isGS1Context))].join(' '));
+    for (const [k, v] of declarations(ext)) {
       check(!declared.has(k) || sameContent(declared.get(k), v), '@context',
-        'conflicting extension prefix' + (Object.hasOwn(types, k) ? ' or value type' : ''), 'Conflict');
+        'conflicting extension prefix' + (typeof v === 'string' ? '' : ' or value type'), 'Conflict');
       declared.set(k, v);
     }
     events.push(...list);
@@ -122,7 +133,7 @@ function wrapDte(documents, options = {}) {
   const untpContext = options.untpContext || UNTP_CONTEXT;
   check(typeof untpContext === 'string' && UNTP_CONTEXT_PATTERN.test(untpContext), 'untpContext',
     'expected a pinned UNTP context URL', 'InvalidInput');
-  const contexts = [CREDENTIAL_CONTEXT, untpContext, [...epcisContexts][0]];
+  const contexts = [CREDENTIAL_CONTEXT, untpContext, ...[...epcisContexts][0].split(' ')];
   if (declared.size) contexts.push(Object.fromEntries(declared));
   const credential = {
     '@context': contexts,
@@ -267,23 +278,27 @@ function readEnvelope(credential, err) {
   return events;
 }
 
-// What the prefixes in an event stand for, in extension names and in compact
-// addresses. ext:grade is another field when ext is another namespace. A colon
-// in free text means nothing, and a prefix of GS1 has one meaning.
-function namespacesIn(event, ext) {
+// What the names in an event stand for: the prefixes in extension names and in
+// compact addresses, the types of fields, and single names. ext:grade is another
+// field when ext is another namespace, and another value when its type changes. A
+// colon in free text means nothing, and a prefix of GS1 has one meaning.
+function namesIn(event, declared) {
   const used = {};
   const note = text => {
     const prefix = /^([^\s:/?#]+):(?!\/\/)/.exec(text)?.[1];
-    if (prefix && Object.hasOwn(ext, prefix) && !Object.hasOwn(PREDECLARED, prefix)) used[prefix] = ext[prefix];
+    if (prefix && Object.hasOwn(declared, prefix) && !Object.hasOwn(PREDECLARED, prefix)) used[prefix] = declared[prefix];
   };
-  // Text in a field of one's own is free text, the names in it are not.
+  // Text in a field of one's own is free text, the names in it are not. Nor is
+  // an address, which JSON-LD knows by its key or by the type of the field.
+  const named = key => ['@id', '@type'].includes(key) || (Object.hasOwn(declared, key) && ['@id', '@vocab'].includes(declared[key]['@type']));
   const walk = (value, own) => {
     if (typeof value === 'string') { if (!own) note(value); }
     else if (Array.isArray(value)) value.forEach(x => walk(x, own));
     else if (value && typeof value === 'object') {
       for (const [key, inner] of Object.entries(value)) {
         note(key);
-        if (key !== 'stringValue') walk(inner, own || key.includes(':'));
+        if (Object.hasOwn(declared, key)) used[key] = declared[key];
+        if (key !== 'stringValue') walk(inner, !named(key) && (own || key.includes(':')));
       }
     }
   };
@@ -297,31 +312,32 @@ function compareSource(credential, sources, err) {
     const byID = new Map();
     let sourceCount = 0;
     for (const doc of sources) {
-      const list = validateDocument(doc, true), ext = context(doc['@context']);
+      const list = validateDocument(doc, true), declared = Object.fromEntries(declarations(context(doc['@context'])));
       sourceCount += list.length;
-      for (const event of list) byID.set(event.eventID, [...(byID.get(event.eventID) || []), { event, ext }]);
+      for (const event of list) byID.set(event.eventID, [...(byID.get(event.eventID) || []), { event, declared }]);
     }
     let own = {};
-    try { own = credentialContext(credential).ext; } catch { /* reported with the shape of the envelope */ }
-    const renamed = new Set();
+    try { own = Object.fromEntries(declarations(credentialContext(credential).ext)); } catch { /* reported with the shape of the envelope */ }
+    const renamed = new Set(), said = value => (value === undefined ? 'nothing' : typeof value === 'string' ? value : JSON.stringify(value).slice(0, 200));
     let matched = 0, modified = 0, extra = 0;
     for (const event of (Array.isArray(credential?.credentialSubject) ? credential.credentialSubject : [])) {
-      const names = namespacesIn(event, own);
+      const names = namesIn(event, own);
       const candidates = byID.get(event?.eventID) || [];
       const equal = candidates.filter(src => sameContent(src.event, event));
-      const hit = equal.find(src => sameContent(namespacesIn(src.event, src.ext), names));
+      const hit = equal.find(src => sameContent(namesIn(src.event, src.declared), names));
       if (hit) { matched++; candidates.splice(candidates.indexOf(hit), 1); }
       else if (equal.length) {
         modified++;
-        const before = namespacesIn(equal[0].event, equal[0].ext);
-        for (const prefix of Object.keys({ ...before, ...names })) {
-          if (before[prefix] !== names[prefix]) renamed.add(`${prefix} stands for ${before[prefix] ?? 'nothing'} in the source and for ${names[prefix] ?? 'nothing'} in the envelope`);
+        const before = namesIn(equal[0].event, equal[0].declared);
+        for (const name of Object.keys({ ...before, ...names })) {
+          const [then, now] = [before[name], names[name]];
+          if (!sameContent([then], [now])) renamed.add(`${typeof (then ?? now) === 'string' ? 'the prefix' : 'the name'} ${name} stands for ${said(then)} in the source and for ${said(now)} in the envelope`);
         }
       } else if (candidates.length) {
         modified++; err('EVENT_MODIFIED', 'credentialSubject', 'subject event differs from the source event');
       } else { extra++; err('EVENT_EXTRA', 'credentialSubject', 'subject event is absent from the source documents'); }
     }
-    for (const text of renamed) err('SOURCE_MISMATCH', '@context', 'the prefix ' + text);
+    for (const text of renamed) err('SOURCE_MISMATCH', '@context', text);
     if (modified || extra) err('SOURCE_MISMATCH', 'credentialSubject', 'credential events do not match the original EPCIS events');
     return { matched, modified, extra, omitted: sourceCount - matched, sourceCount };
   } catch (e) {

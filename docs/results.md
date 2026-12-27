@@ -567,7 +567,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `ISSUER_ID`, `ISSUER_NAME`, `ISSUER_TYPE` | 발행자의 ID, 이름, 종류가 없거나 형식이 틀렸습니다. |
 | `VALID_FROM`, `VALID_UNTIL`, `VALIDITY_ORDER` | 유효 기간의 시각이 틀렸거나 끝이 시작보다 이릅니다. |
 | `INVALID_CREDENTIAL`, `EPCIS_PROFILE` | 봉투의 형식이 틀렸거나, 안에 든 사건을 EPCIS로 읽을 수 없습니다. |
-| `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | `--source`로 준 원본과 비교해 사건이 바뀌었거나, 원본에 없는 사건이 있거나, 전체가 다릅니다. |
+| `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | `--source`로 준 원본과 비교해 사건이 바뀌었거나, 원본에 없는 사건이 있거나, 전체가 다릅니다. `path`가 `@context`인 `SOURCE_MISMATCH`는 사건의 글자는 같지만 접두사, 자료형, 이름의 뜻이 원본과 다르다는 뜻입니다. |
 
 원본의 일부만 든 봉투는 `SOURCE_SUBSET`으로 경고하고 0으로 끝납니다. 서명이 없는 봉투는 `UNSIGNED_ENVELOPE`로 알립니다.
 
@@ -575,7 +575,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 **봉투 만들기(`dte wrap`)**는 만든 봉투를 `dte verify`와 같은 방법으로 한 번 읽어 봅니다. 거절될 봉투는 내지 않고, 이유를 표준 오류에 적은 뒤 1로 끝납니다. 다음과 같은 때입니다.
 
 - 문서가 선언하지 않은 이름이나 접두사를 쓰고, 그 뜻이 적혀 있을지 모르는 다른 `@context` 주소가 문서에 있습니다. 이 도구는 그 주소를 내려받지 않고 봉투에도 담지 않습니다. 접두사를 문서에 직접 선언하세요.
-- 한 문서가 선언한 접두사를 다른 문서가 선언 없이 썼습니다. 두 문서에 똑같이 선언하세요.
+- 한 문서가 선언한 접두사, 자료형, 이름을 다른 문서가 선언 없이 썼습니다. 봉투의 `@context`는 하나라서 그 뜻이 다른 문서의 값에도 붙습니다. 두 문서에 똑같이 선언하거나 봉투를 따로 만드세요.
+- 두 문서가 같은 접두사나 이름을 서로 다르게 선언했거나, GS1의 주소가 서로 다릅니다. 똑같이 맞추거나 봉투를 따로 만드세요.
 - `--verification-method`에 적은 `did:key`가 서명하는 키가 아닙니다. 서명하는 키의 `did:key`를 적으세요.
 
 `--valid-until`이 이미 지났거나(`EXPIRED`) `--created`가 지금보다 늦으면(`PROOF_FROM_FUTURE`) 봉투는 만들고 0으로 끝나지만, 표준 오류에 그 이름을 적습니다. 지금 `dte verify`로 확인하면 2로 끝나는 봉투입니다. 아직 시작하지 않은 유효 기간은 일부러 적은 것으로 보고 알리지 않습니다.

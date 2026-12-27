@@ -64,6 +64,60 @@ test('the envelope keeps what the document says about the type of a field', () =
   assert.deepEqual(wrap(doc)['@context'].slice(3), [typed]);
   assert.deepEqual(wrap([doc, document([GS1, typed], event({}, 2))])['@context'].slice(3), [typed]);
   refused([doc, document([GS1, { ...typed, 'acme:when': { '@type': 'xsd:dateTime' } }], event({}, 2))], {}, 'Conflict', '@context', /prefix or value type/);
+  // The envelope has one context for all. A type that one document states would hold for the text of the other one too.
+  const text = document([GS1, OWN], event({ 'acme:when': 'in May' }, 2)), silent = document([GS1, OWN], event({ 'acme:grade': 'A' }, 2));
+  refused([doc, text], {}, 'InvalidInput', '@context', /acme:when stands for nothing in the source and for \{"@type":"xsd:date"\} in the envelope.*so none was made/);
+  assert.equal(verify(wrap([doc, silent]), [doc, silent]).content, 'matches');
+  // To repeat the name without a type says nothing new.
+  const repeats = document([GS1, { ...OWN, 'acme:when': { '@id': 'acme:when' } }], event({ 'acme:when': 'late May' }));
+  assert.equal(verify(wrap([repeats, text]), [repeats, text]).content, 'matches');
+});
+
+test('the envelope keeps a name that the document defines without a prefix', () => {
+  // Such a name has no place in EPCIS itself, only inside a field of one's own.
+  const grade = { ...OWN, grade: { '@id': 'acme:grade' } }, part = event({ 'acme:part': { grade: 'A' } }), doc = document([GS1, grade], part);
+  assert.deepEqual(wrap(doc)['@context'].slice(3), [grade]);
+  assert.equal(verify(wrap(doc), doc).content, 'matches');
+  refused([doc, document([GS1, { ...OWN, grade: { '@id': 'acme:class' } }], event({}, 2))], {}, 'Conflict', '@context', /prefix or value type/);
+  refused([doc, document([GS1, OWN], event({ 'acme:part': { grade: 'A' } }, 2))], {}, 'InvalidInput', '@context', /the name grade stands for nothing in the source/);
+  // One word for a prefix and for a name cannot go into one context.
+  refused(document([GS1, { ...OWN, grade: 'https://example.org/grade/' }, grade], part), {}, 'Conflict', '@context', /prefix or value type/);
+});
+
+test('an envelope that gives a name another meaning than the source does not match it', () => {
+  const own = { ...OWN, 'acme:when': { '@type': 'xsd:date' }, 'acme:link': { '@type': '@id' }, grade: { '@id': 'acme:grade' } };
+  const differs = (doc, change) => {
+    const credential = wrap(doc);
+    assert.equal(verify(credential, doc).content, 'matches');
+    change(credential['@context'][3]);
+    const report = verify(credential, doc);
+    assert.equal(report.valid, report.content === 'matches');
+    return [report.content, report.errors.map(e => e.code + ' ' + e.path)];
+  };
+  const MATCHES = ['matches', []], MISMATCH = ['differs', ['SOURCE_MISMATCH @context', 'SOURCE_MISMATCH credentialSubject']];
+  const when = document([GS1, own], event({ 'acme:when': '2026-05-01' })), inside = document([GS1, own], event({ 'acme:part': { grade: 'A' } }));
+  for (const type of ['xsd:string', undefined]) {
+    const change = context => { if (type) context['acme:when'] = { '@type': type }; else delete context['acme:when']; };
+    assert.deepEqual([differs(when, change), differs(inside, change)], [MISMATCH, MATCHES], type);
+  }
+  for (const change of [context => { context.grade = { '@id': 'acme:other' }; }, context => { delete context.grade; }]) {
+    assert.deepEqual([differs(inside, change), differs(when, change)], [MISMATCH, MATCHES]);
+  }
+  // A colon means something in an address and in the name of a type, and nothing in free text.
+  const move = context => { context.note = 'https://example.org/other/'; };
+  const noted = { ...own, note: 'https://example.org/note/', 'acme:kinds': { '@type': '@vocab', '@container': '@set' } };
+  for (const [value, expected] of [[{ 'acme:part': { '@id': 'note:7' } }, MISMATCH], [{ 'acme:part': { '@type': ['note:Part'] } }, MISMATCH], [{ 'acme:link': 'note:7' }, MISMATCH],
+    [{ 'acme:kinds': ['note:a', 'note:b'] }, MISMATCH], [{ 'acme:text': 'note:7' }, MATCHES], [{ 'acme:when': 'note:7' }, MATCHES], [{ 'acme:part': { '@value': 'note:7' } }, MATCHES]]) {
+    assert.deepEqual(differs(document([GS1, noted], event(value)), move), expected, JSON.stringify(value));
+  }
+});
+
+test('of two addresses of the GS1 context both go into the envelope', () => {
+  for (const [list, expected] of [[[OLD, GS1], [OLD, GS1]], [[GS1, OLD], [GS1, OLD]], [[OLD, OLD], [OLD]], [[OLD, OTHER], [OLD]]]) {
+    const doc = document([...list, OWN], event({ 'acme:grade': 'A' })), credential = wrap(doc);
+    assert.deepEqual([credential['@context'].slice(2), verify(credential, doc).valid], [[...expected, OWN], true]);
+  }
+  refused([document([OLD]), document([GS1], event({}, 2))], {}, 'Conflict', '@context', /one EPCIS context URL/);
 });
 
 test('a name that only an unread address explains does not go into an envelope', () => {
