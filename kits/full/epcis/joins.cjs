@@ -551,6 +551,85 @@ function carrier({ inside }, key) {
   return !item && holds !== 'no' && (holds === 'always' || scheme === 'grai' || (inside.get(key) || []).some(m => m.kind === 'packed'));
 }
 
+// Words for what carries goods, in the names that companies give. A number may
+// follow at once (PLT0055), and so may a word for one (palletId). In Korean the
+// end of a longer word says what the thing is. hu is a language as well, so
+// hardly a letter may come after it.
+const NUMBER = '(?:no|nr|num|number|id|code|번호)';
+const CARRIER = new RegExp('(?<![\\p{L}\\p{N}])(?:pallets?|palettes?|pals?|plts?|skids?|cartons?|ctns?|box(?:es)?|crates?|cases?|totes?|bins?|containers?|cntrs?|' +
+  'cages?|trolleys?|carts?|racks?|baskets?|lpns?|hus?(?:(?=' + NUMBER + '(?!\\p{L}))|(?![^\\p{L}]*\\p{L}[^\\p{L}]*\\p{L}))|trucks?|trailers?|lorry|lorries|vans?|vehicles?|wagons?|' +
+  '[\\p{L}\\p{N}]*(?:[팔파빠](?:레트|렛트?)|팰[릿렛]|상자|박스|카톤|대차|카트|용기|[컨콘]테이너|토트|크레이트|케이지|바구니|트럭|트레일러|차량|화물차))' + NUMBER + '?(?!\\p{L})', 'gu');
+// A name as it is compared here, and where the host ends: that only says who
+// gave the name. The number of an asset (GIAI) begins with that of the company.
+function spelled(id) {
+  const host = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i.exec(id)?.[0] ?? '';
+  let text = id.slice(host.length);
+  try { text = decodeURIComponent(text); } catch { /* read it as it is written */ }
+  if (describe(id).scheme === 'giai') text = text.replace(/^(\/8004\/\d+)(?=\D)/, '$1-');
+  return { text: host + text.normalize('NFC').toLowerCase(), host: host.length };
+}
+// The last such word in a name: where it ends, what it says together with the
+// words that it is joined to (box-labels are no boxes), and whether the name goes
+// on to something else (container/3/units/17).
+function carrierWord({ text, host }) {
+  const m = [...text.slice(host).matchAll(CARRIER)].at(-1);
+  if (!m) return null;
+  const end = host + m.index + m[0].length, after = end + /^[^/:#?=&]*/.exec(text.slice(end))[0].length;
+  return { end, kind: text.slice(0, /\d/.test(text.slice(end, after)) ? end : after), more: /[/:#?=&][^\d/:#?=&]+[/:#?=&]/.test(text.slice(after)) };
+}
+// What a name shares with others of its kind: everything before its last part.
+// Right behind the host, and in the number of an asset, the letters count too:
+// P0055 and S0012 are two kinds. A UUID says nothing.
+function beginning(id, text) {
+  if (/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(text)) return null;
+  if (describe(id).scheme === 'giai') return text.replace(/\d+$/, '');
+  const [, start = '', last] = /^(.*[^\p{L}\p{N}])?([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/su.exec(text) || [, text, ''];
+  return /^(?:[a-z][a-z\d+.-]*:\/\/[^/?#]*\/|urn:[^:]*:)$/.test(start) ? start + /^\p{L}*/u.exec(last)[0] : start;
+}
+
+/**
+ * Whether a number of the company's own looks like that of a container: by a
+ * word in it, or because the documents pack goods into others of that kind.
+ * Not when the goods in question are named in this way, and not for what came
+ * out of a process. A GS1 identifier says itself what it is, except that of an
+ * asset: a trailer and a machine both have one.
+ * parents  keys that packing events use as containers
+ * goods    keys of the goods in question; made(key): did a process make it?
+ */
+function containerByName({ parents, goods, made }) {
+  const other = id => describe(id).gs1 && describe(id).scheme !== 'giai', own = new Set(), kinds = new Set();
+  for (const id of goods) {
+    if (other(id)) continue;
+    const name = spelled(id), word = carrierWord(name);
+    own.add(beginning(id, name.text));
+    if (word && !word.more) own.add(word.kind);
+  }
+  for (const id of parents) if (!other(id) && !made(id)) kinds.add(beginning(id, spelled(id).text));
+  return id => {
+    if (other(id) || describe(id).holds !== 'maybe' || made(id)) return false;
+    const name = spelled(id), word = carrierWord(name), start = beginning(id, name.text), alike = start !== null && own.has(start);
+    // Goods and pallets can lie in one folder: things/SN-1 and things/PLT-17.
+    if (word) return !own.has(word.kind) && !(alike && start.length >= word.end);
+    return start !== null && kinds.has(start) && !alike;
+  };
+}
+
+// A pallet that was packed together with goods is the one that they stand on,
+// and so it is in one logistic unit with full cartons. On a truck, and next to
+// others of its kind, a pallet has a load of its own.
+function underGoods({ inside, holding }, isBox) {
+  const loads = new Map(), kindOf = id => (describe(id).scheme === 'grai' ? /\/8003\/\d{14}/.exec(id)?.[0] : describe(id).gs1 && describe(id).scheme !== 'giai' ? describe(id).scheme : beginning(id, spelled(id).text));
+  const full = m => (inside.get(m.member) || []).some(x => x.kind === 'packed' && met(x, m));
+  // What each container holds is looked up once, with the kind of the full ones.
+  const load = id => loads.get(id) || loads.set(id, inside.get(id).filter(m => m.kind === 'packed').flatMap(m => (!carrier({ inside }, m.member) && !isBox(m.member) ? [{ m, kind: null }]
+    : ['sscc', 'grai'].includes(describe(id).scheme) && full(m) ? [{ m, kind: kindOf(m.member) }] : []))).get(id);
+  return (key, time) => {
+    const own = holding.has(key) ? kindOf(key) : null;
+    return (holding.get(key) || []).some(m => m.kind === 'packed' && (time === null || (m.from <= time && (m.to === null || m.to >= time))) &&
+      load(m.container).some(x => x.m.member !== key && (x.kind === null || x.kind !== own) && met(x.m, m)));
+  };
+}
+
 // What goes into a process at such a step is meant to end there. After
 // decommissioning only the number is gone; the goods may get another one.
 const scraps = ev => step(ev) === 'destroying' ||
@@ -601,4 +680,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp };
