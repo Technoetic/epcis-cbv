@@ -623,15 +623,22 @@ function linearSlope(timesMin, diffs) {
 
 // So many standard deviations are no noise. The deviation itself comes from few readings.
 const BEYOND_NOISE = 6;
-// From one reading to the next, what changes is mostly noise.
-const noiseOf = values => (values.length < 2 ? 0 : 1.4826 * median(values.slice(1).map((v, i) => Math.abs(v - values[i]))) / Math.SQRT2);
+// From one reading to the next, what changes is mostly noise. A logger that shows
+// whole or half degrees hides it: most readings are equal then, and the noise may
+// still be half a step.
+function noiseOf(values) {
+  const steps = values.slice(1).map((v, i) => Math.abs(v - values[i])), usual = median(steps);
+  if (usual || !steps.some(Boolean)) return 1.4826 * (usual || 0) / Math.SQRT2;
+  const shown = [1, 0.5].find(size => steps.every(d => Math.abs(d / size - Math.round(d / size)) < 1e-6));
+  return (shown || 0) / 2;
+}
 
 // The mean of neighbouring values that is farthest from zero, among those that
-// noise does not explain, or the median of all.
-function farthest(values, toleranceOf) {
+// noise does not explain, or the usual one of all.
+function farthest(values, toleranceOf, usual = 0) {
   const sums = [0];
   for (const v of values) sums.push(sums.at(-1) + v);
-  let best = { value: median(values), from: 0, to: values.length - 1 };
+  let best = { value: usual, from: 0, to: values.length - 1 };
   for (let run = 1; run <= values.length; run *= 2) {
     const tolerance = toleranceOf(run);
     for (let i = 0; i + run <= values.length; i++) {
@@ -646,13 +653,15 @@ function farthest(values, toleranceOf) {
 // and between two readings of the other only where that one made no longer pause
 // than usual. meets says whether both were in the same place. When a door opened
 // between these two readings, the other device may have shown either of them, so
-// only what lies outside of both counts as apart.
+// only what lies outside of both counts as apart. And it may have been closed again
+// before the second one: lasting is what the denser device showed outside of that
+// time as well.
 function sideBySide(a, b, meets) {
   const [dense, sparse] = a.points.length >= b.points.length ? [a, b] : [b, a], rows = [], used = new Set();
-  let j = 0;
+  let j = 0, first = 0, after = 0;
   dense.points.forEach((p, i) => {
-    while (j < sparse.points.length && sparse.points[j].t < p.t) j++;
-    const next = sparse.points[j], before = sparse.points[j - 1];
+    while (j < sparse.points.length && sparse.points[j].t < p.t) { j++; first = i; }
+    const next = sparse.points[j], before = sparse.points[j - 1], outside = [];
     let other, low, high;
     if (next?.t === p.t) {
       if (!meets(p, next)) return;
@@ -663,11 +672,14 @@ function sideBySide(a, b, meets) {
       const noise = Math.abs(next.value - before.value) <= 4 * sparse.noise;
       [low, high] = noise ? [other, other] : before.value < next.value ? [before.value, next.value] : [next.value, before.value];
       used.add(j - 1);
+      while (after < dense.points.length && dense.points[after].t < next.t) after++;
+      for (const [q, near] of [[dense.points[first - 1], before], [dense.points[after], next]]) if (q && meets(q, near)) outside.push(q.value);
     }
     used.add(j);
     dense.beside[i] = 1;
-    const apart = p.value > high ? p.value - high : p.value < low ? p.value - low : 0;
-    rows.push(dense === a ? { p, a: p.value, b: other, apart } : { p, a: other, b: p.value, apart: -apart });
+    const from = v => (v > high ? v - high : v < low ? v - low : 0), apart = from(p.value), side = Math.sign(apart);
+    const lasting = next.t === p.t ? apart : side * Math.max(0, Math.min(apart * side, Math.max(...outside.map(v => from(v) * side))));
+    rows.push(dense === a ? { p, a: p.value, b: other, apart, lasting } : { p, a: other, b: p.value, apart: -apart, lasting: -lasting });
   });
   for (const i of used) sparse.beside[i] = 1;
   return { rows, used: used.size, noise: run => BEYOND_NOISE * Math.sqrt(dense.noise ** 2 / run + sparse.noise ** 2 / Math.max(1, run * used.size / rows.length)) };
@@ -679,11 +691,12 @@ function comparePair(a, b, meets, threshold) {
     return { ...devices, status: 'insufficient_overlap', coherence: null, medianOffset: null, driftSlopePerHour: null };
   }
   const xs = rows.map(r => r.a), ys = rows.map(r => r.b), diffs = rows.map(r => r.apart), offset = median(diffs);
-  const corr = pearsonCorr(xs, ys), difference = farthest(diffs, noise);
+  const corr = pearsonCorr(xs, ys), difference = farthest(rows.map(r => r.lasting), noise, offset);
   const [ownA, ownB] = [[xs, a], [ys, b]].map(([values, { noise: sd }]) => {
     const usual = median(values);
     return farthest(values.map(v => v - usual), run => BEYOND_NOISE * sd / Math.sqrt(run)).value;
   });
+  const brief = threshold === null ? 0 : rows.filter(r => Math.abs(r.apart) >= threshold && Math.abs(r.lasting) < threshold).length;
   const status = threshold === null ? 'not_judged'
     : Math.abs(difference.value) >= threshold ? 'single_device_drift'
       : corr >= 0.5 && ownA * ownB > 0 && Math.min(Math.abs(ownA), Math.abs(ownB)) >= threshold ? 'corroborated_excursion' : 'consistent';
@@ -695,6 +708,7 @@ function comparePair(a, b, meets, threshold) {
     maxResidualDeviation: round6(largest(diffs.map(d => Math.abs(d - offset)))),
     driftSlopePerHour: round6(linearSlope(rows.map(r => toMinutes(r.p.t, rows[0].p.t)), diffs)),
     lastingDifference: round6(difference.value),
+    ...(brief ? { apartBetweenReadings: brief } : {}),
     ...(rows[0].p.tRaw ? { interval: { start: rows[difference.from].p.tRaw, end: rows[difference.to].p.tRaw } } : {}),
     peak: largest(diffs.map(Math.abs)),
   };
