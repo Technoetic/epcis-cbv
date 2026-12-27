@@ -522,7 +522,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const declared = [left, right].some(({ rows }) => [...rows.values()].some(x => x.declaration)), quarrels = unexplainedConflicts.filter(x => x.withdrawnOn === 'both').length;
   const checked = [
     { check: 'input_reading', status: read ? 'incomplete' : 'passed', count: read,
-      detail: read ? 'what the reader could not read or found odd is in alerts, with its side' : 'both sides were read in full' },
+      detail: read ? 'what the reader could not read or found odd is in alerts, with its side' : 'the events of both sides were read in full' },
     { check: 'event_id_alignment', status: status((mode === 'partner' ? lone : gone) + resurrected, 0, ids.length), count: ids.length,
       detail: `${inUse.length} shared, ${appeared.length} appeared, ${vanished.length} vanished` },
     { check: 'error_declaration_lineage', status: status(resurrected + quarrels, retracted, declared), count: retracted + resurrected + quarrels,
