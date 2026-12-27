@@ -239,6 +239,9 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
   const oneOf = ids => Array.from({ length: documentCount }, (_, d) => d).some(d => holds(d, ids));
   // A file that is given twice, or that another one contains, is no second source.
   const severalSources = documentCount > 1 && !oneOf([...contexts.keys()]);
+  const inside = Array.from({ length: documentCount }, () => []);
+  for (const [id, { documents }] of contexts) for (const d of documents) inside[d].push(id);
+  const sourceOf = inside.map(ids => ids.join('\n')).map((x, _, all) => all.indexOf(x));
   const contextsOf = new Map([...known.keys()].map(key => [key, new Set()]));
   for (const [id, { resources }] of contexts) for (const key of resources.keys()) contextsOf.get(key).add(id);
 
@@ -264,7 +267,7 @@ function evaluateCooccurrenceNullControl({ pairs, contexts, documentCount, event
       b: pair.b,
       observedContexts: pair.lotCount,
       independentContexts,
-      sourceDocuments: new Set(shared.flatMap(id => [...contexts.get(id).documents])).size,
+      sourceDocuments: new Set(shared.flatMap(id => [...contexts.get(id).documents]).map(d => sourceOf[d])).size,
       singleSourceOnly,
       pairReadiness,
       readinessReason,

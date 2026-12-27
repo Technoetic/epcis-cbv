@@ -68,7 +68,10 @@ test('null-control: the source documents are counted, however an event is identi
   assert.deepEqual([says(one), one.pair.singleSourceOnly], ['no_claim SINGLE_SOURCE_DOCUMENT_ONLY', true]);
   // The same file once more is no second source, also with another spelling of the IDs.
   const capitals = runs(4).map(ev => ({ ...ev, eventID: ev.eventID.toUpperCase().replace('URN:UUID', 'urn:uuid') }));
-  for (const twice of [runs(4), capitals]) assert.equal(says(look([doc(runs(4)), doc(twice), doc(others(10, 8))])), 'no_claim SINGLE_SOURCE_DOCUMENT_ONLY');
+  for (const twice of [runs(4), capitals]) {
+    const got = look([doc(runs(4)), doc(twice), doc(others(10, 8))]);
+    assert.deepEqual([says(got), got.pair.sourceDocuments], ['no_claim SINGLE_SOURCE_DOCUMENT_ONLY', 1]);
+  }
   // An empty file beside the only one changes nothing.
   const all = doc([...runs(4), ...others(10, 8)]);
   assert.deepEqual([says(look([all, doc([])])), says(look([all, all]))], [says(look([all])), says(look([all]))]);
