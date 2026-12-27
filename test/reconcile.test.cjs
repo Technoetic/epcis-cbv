@@ -392,6 +392,11 @@ test('the clock tolerance hides neither the order of events nor a wrong date', (
   const apart = clone(turned); Object.assign(events(apart)[1], { parentID: 'https://id.gs1.org/00/095201234567891242', childEPCs: ['https://id.gs1.org/01/09520123456788/21/8'] });
   const apartOne = clone(one); Object.assign(events(apartOne)[1], { parentID: 'https://id.gs1.org/00/095201234567891242', childEPCs: ['https://id.gs1.org/01/09520123456788/21/8'] });
   assert.deepEqual(partner(apartOne, apart).alerts, []);
+  // The unit and its lot, which only one side writes beside the serial number.
+  const lot = 'https://id.gs1.org/01/09520123456788/10/LOTA', sent = event(4, { eventTime: '2026-03-01T10:00:20Z', epcList: undefined, quantityList: [{ epcClass: lot, quantity: 5 }] });
+  const made = (id, eventTime) => doc(event(3, { action: 'ADD', bizStep: 'commissioning', disposition: 'active', eventTime, epcList: [id] }), sent);
+  const [link, urn] = [made(lot + '/21/7', '2026-03-01T10:00:00Z'), made('urn:epc:id:sgtin:9520123.045678.7', '2026-03-01T10:00:40Z')];
+  for (const sides of [[link, urn], [urn, link]]) assert.deepEqual(partner(...sides).unexplainedConflicts.map(z => z.code), ['EVENT_ORDER_EXCHANGED']);
 
   const [x, y] = [doc(event(1)), doc(event(1, { eventTime: '2026-03-02T10:00:00Z' }))];
   assert.deepEqual(partner(x, y).unexplainedConflicts.map(z => z.code), ['CLOCK_SKEW_EXCEEDED']);

@@ -385,7 +385,8 @@ function exchanged(pairs) {
   if (!pairs.some(x => x.found.seconds)) return found;
   for (const x of pairs) {
     x.at = [x.left, x.right].map(({ event }) => instant(event.eventTime));
-    for (const key of goodsOf(x.left.event)) if (about.has(key)) about.get(key).push(x); else about.set(key, [x]);
+    // Only one of the two sides may name the lot.
+    for (const key of new Set([x.left, x.right].flatMap(({ event }) => [...goodsOf(event)]))) if (about.has(key)) about.get(key).push(x); else about.set(key, [x]);
   }
   for (const [key, list] of about) {
     if (list.length < 2 || !list.some(x => x.found.seconds)) continue;
