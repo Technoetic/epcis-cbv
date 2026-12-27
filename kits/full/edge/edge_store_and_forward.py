@@ -60,6 +60,9 @@ ROW_FAULT_CLASSES = ("22", "23", "54", "P0")
 # What reading or checking the values of one row can raise.
 ROW_ERRORS = (ArithmeticError, KeyError, RecursionError, TypeError, ValueError)
 
+# str() makes a text such as "b'T1'" of these, which nobody meant.
+NO_TEXT = (bytes, bytearray, memoryview, set, frozenset, list, tuple, dict)
+
 COLUMNS = ("meas_id", "plant_id", "exec_id", "unit_id", "test_step_code",
            "spec_version", "overall_pass", "measurements", "measured_at")
 
@@ -84,6 +87,8 @@ def init_sqlite_buffer(db_path: str | None = None) -> sqlite3.Connection:
         os.makedirs(parent, mode=0o700, exist_ok=True)
         os.close(os.open(target, os.O_CREAT | os.O_RDWR, 0o600))
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
+    # Text that is not UTF-8 would raise while the rows are read, and one such row would stop them all.
+    conn.text_factory = lambda value: value.decode("utf-8", "surrogateescape")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.execute("PRAGMA synchronous = FULL;")
@@ -233,9 +238,12 @@ def _whole(value: object) -> int:
 
 
 def _text(payload: dict, name: str) -> str:
-    if payload[name] is None:
+    value = payload[name]
+    if value is None:
         raise ValueError(f"{name} is required")
-    return str(payload[name])
+    if isinstance(value, NO_TEXT):
+        raise ValueError(f"{name} holds {type(value).__name__} instead of text")
+    return str(value)
 
 
 def _uuid(payload: dict, name: str) -> str:
@@ -263,14 +271,35 @@ def _row(payload: dict) -> tuple:
     return row
 
 
+def _once(pairs: list) -> dict:
+    """json.loads keeps the last of two equal names. v0.1.0 wrote two for {1: "a", "1": "b"}."""
+    found = dict(pairs)
+    if len(found) < len(pairs):
+        for name, value in pairs:
+            if json.dumps(value, sort_keys=True) != json.dumps(found[name], sort_keys=True):
+                raise MeasurementRejected(f"measurements holds two different values for {name[:60]!r}")
+    return found
+
+
+def _double(text: str) -> float:
+    value = float(text)
+    if value in (float("inf"), float("-inf")):
+        raise MeasurementRejected(f"measurements holds the number {text[:60]}, which is too large to be read")
+    return value
+
+
 def _payload(row: tuple) -> dict:
     """The payload that a stored row came from. Raise ValueError when a column cannot be read."""
     fields = dict(zip(COLUMNS, row, strict=True))
     for name, value in fields.items():
         if isinstance(value, bytes):  # str() would make another text of it
             raise ValueError(f"{name} holds bytes instead of text")
+        if isinstance(value, str) and not value.isascii() and re.search("[\udc80-\udcff]", value):
+            raise ValueError(f"{name} holds bytes that are not UTF-8 text")
     try:
-        fields["measurements"] = json.loads(fields["measurements"])
+        fields["measurements"] = json.loads(fields["measurements"], object_pairs_hook=_once, parse_float=_double)
+    except MeasurementRejected:
+        raise
     except (RecursionError, TypeError, ValueError):
         raise ValueError("measurements is not readable JSON") from None
     if fields["overall_pass"] in (0, 1):
@@ -289,6 +318,8 @@ def _refusal(exc: Exception) -> str:
 
 def _plain(name: str, value: object) -> object:
     """A column value that JSON can hold, in the same text that _row makes of it."""
+    if name in COLUMNS and isinstance(value, NO_TEXT):  # requeue would take str(value) for the value
+        raise TypeError(name)
     if value is None or type(value) in (bool, int, float, str) or isinstance(value, (list, tuple, dict)):
         return value
     if name == "plant_id":
@@ -311,16 +342,16 @@ def _as_json(payload: dict) -> str:
 
 def _shown(value: object, depth: int = 0) -> str:
     """repr() that does not fail. It cannot write an integer above 4,300 digits or a very deep list."""
-    try:
+    with contextlib.suppress(Exception):
         return repr(value)
-    except Exception:
+    with contextlib.suppress(Exception):
         if isinstance(value, int):
             return hex(value)
         if depth < 20 and isinstance(value, dict):
             return "{" + ", ".join(f"{_shown(k, depth + 1)}: {_shown(v, depth + 1)}" for k, v in value.items()) + "}"
-        if depth < 20 and isinstance(value, (list, tuple)):
+        if depth < 20 and isinstance(value, (list, tuple, set, frozenset)):
             return "[" + ", ".join(_shown(v, depth + 1) for v in value) + "]"
-        return f"<{type(value).__name__} that cannot be written>"
+    return f"<{type(value).__name__} that cannot be written>"
 
 
 def _reject(conn: sqlite3.Connection, meas_id: object, attempted: str, refused_by: str, reason: str,
@@ -328,7 +359,7 @@ def _reject(conn: sqlite3.Connection, meas_id: object, attempted: str, refused_b
     """Keep a refused row word for word. Repeats of the same row only raise its counter."""
     try:
         ident = None if meas_id is None else ascii(str(meas_id))[1:-1]
-    except ValueError:  # an integer above 4,300 digits. It stands in "attempted".
+    except Exception:  # an integer above 4,300 digits or an object without text. It stands in "attempted".
         ident = None
     now = _now()
     conn.execute(
@@ -403,8 +434,12 @@ def _enqueue(sqlite_conn: sqlite3.Connection, kept: dict) -> str | ValueError:
         ).fetchone()
         kept.setdefault("measured_at", prior[-1] if prior else _now())
         row = _row(kept)
+    except (MemoryError, sqlite3.Error):  # not the fault of the row
+        raise
     except ROW_ERRORS as exc:
         return MeasurementRejected(_refusal(exc))
+    except Exception as exc:  # raised by an object of the producer
+        return MeasurementRejected(f"a value of the row cannot be read ({type(exc).__name__})")
     if prior:
         try:
             if row == _checked(prior[1:]):
@@ -470,8 +505,13 @@ def requeue_rejected(sqlite_conn: sqlite3.Connection, ids: list[int] | None = No
 
 def queue_status(sqlite_conn: sqlite3.Connection) -> dict:
     """Rows that wait, rows that were refused, and rows with an ID conflict."""
+    utc = "measured_at GLOB '????-??-??T*+00:00'"
     pending, oldest = sqlite_conn.execute(
-        "SELECT count(*), min(measured_at) FROM pending_measurements").fetchone()
+        f"SELECT count(*), min(CASE WHEN {utc} THEN measured_at END) FROM pending_measurements").fetchone()
+    # v0.1.0 kept other spellings and offsets, which do not sort as text.
+    for text, in sqlite_conn.execute(f"SELECT measured_at FROM pending_measurements WHERE NOT {utc}"):
+        with contextlib.suppress(*ROW_ERRORS):
+            oldest = min(filter(None, (oldest, _instant(text))))
     return {"pending": pending, "oldestPending": oldest, **_refused_counts(sqlite_conn)}
 
 
@@ -790,9 +830,14 @@ def run_once(sqlite_conn: sqlite3.Connection, **options) -> tuple[FlushResult, l
 
 
 def _listed(attempted: str) -> object:
-    """The refused row for the output, which has to be JSON: NaN and Infinity are shown as text."""
+    """The refused row for the output, which has to be JSON: NaN and Infinity are shown as text.
+
+    json.dumps with an indent does not go as deep as json.loads. One such row must not hide the others.
+    """
     try:
-        return json.loads(attempted, parse_constant=str)
+        shown = json.loads(attempted, parse_constant=str)
+        json.dumps({"rows": [{"row": shown}]}, indent=2, allow_nan=False)
+        return shown
     except (RecursionError, ValueError):
         return attempted
 

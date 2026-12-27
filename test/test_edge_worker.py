@@ -406,6 +406,25 @@ class RejectedRowTests(unittest.TestCase):
                 self.assertEqual(self.count("pending_measurements"), 0)
                 self.conn.execute("DELETE FROM rejected")
 
+    def test_two_values_under_one_name_are_not_reduced_to_the_last(self):
+        # json.dumps writes both for a dict with the keys 1 and "1", jsonb and json.loads keep the last.
+        odd = self.queue_like_v010(measurements={"a": {1: "first", "1": "second"}})
+        stored = self.conn.execute("SELECT measurements FROM pending_measurements").fetchone()[0]
+        same = self.queue_like_v010(measurements={1: "x", "1": "x"})
+        self.assertEqual(self.run_once(), ((1, 0, 0, 1), []))
+        self.assertEqual(self.sent, [same])
+        ((ident, reason, content),) = self.kept()
+        self.assertEqual((ident, content["unreadable"]["measurements"]), (odd, stored))
+        self.assertIn("two different values for '1'", reason)
+        self.assertEqual(worker.requeue_rejected(self.conn)["stillRejected"], 1)
+
+    def test_status_names_the_oldest_moment_whatever_its_spelling(self):
+        for at in ("2026-12-01T00:30:00+00:00", "2026-12-01T08:00:00+09:00", "2026-12-01 01:00:00+00:00", "2026-11-30T22:00:00", "0"):
+            self.queue_like_v010(measured_at=at)
+        self.assertEqual(worker.queue_status(self.conn)["oldestPending"], "2026-11-30T23:00:00+00:00")
+        self.conn.execute("DELETE FROM pending_measurements WHERE measured_at LIKE '%+0%'")
+        self.assertIsNone(worker.queue_status(self.conn)["oldestPending"])  # nobody knows
+
     def test_healthy_rows_of_an_earlier_version_are_sent(self):
         ident = "019b21c0-abcd-7000-8000-00000000abcd"
         for change in ({"meas_id": ident.upper()}, {"meas_id": "urn:uuid:" + ident}, {"measured_at": "2026-12-01 08:00:00Z"},
@@ -424,10 +443,13 @@ class RejectedRowTests(unittest.TestCase):
     def test_a_stored_row_that_cannot_be_read_is_set_aside_as_it_is(self):
         for column, value, reason in (("measurements", '{"v":1', "not readable JSON"), ("measurements", "[" * 99999, "not readable JSON"),
                                       ("test_step_code", b"T1", "bytes"), ("overall_pass", 7, "boolean"),
-                                      ("plant_id", "A", "whole number")):
+                                      ("plant_id", "A", "whole number"), ("measurements", '{"v":1e400}', "1e400, which is too large"),
+                                      ("test_step_code", "T\udcff", "not UTF-8"), ("measured_at", "\udcff", "not UTF-8")):
             with self.subTest(column, reason=reason):
                 odd = self.queue_like_v010()
-                self.conn.execute(f"UPDATE pending_measurements SET {column} = ?", (value,))
+                text = isinstance(value, str)
+                self.conn.execute(f"UPDATE pending_measurements SET {column} = {'CAST(? AS TEXT)' if text else '?'}",
+                                  (value.encode("utf-8", "surrogateescape") if text else value,))
                 good = self.queue_like_v010()
                 total, errors = self.run_once()
                 self.assertEqual((total, errors), ((1, 0, 0, 1), []))
@@ -504,10 +526,24 @@ class RejectedRowTests(unittest.TestCase):
         with self.assertRaisesRegex(worker.MeasurementRejected, "whole number"):
             worker.enqueue_local(self.conn, row(plant_id=decimal.Decimal("10.5")))
 
+    def test_bytes_and_lists_do_not_become_a_step_code(self):
+        for value in (b"T1", bytearray(b"T1"), memoryview(b"T1"), {"T1"}, ["T1"]):
+            with self.subTest(type(value).__name__):
+                with self.assertRaisesRegex(worker.MeasurementRejected, f"holds {type(value).__name__} instead of text"):
+                    worker.enqueue_local(self.conn, row(test_step_code=value))
+                # str(value) is no better after requeue.
+                self.assertEqual(worker.requeue_rejected(self.conn)["requeued"], 0)
+        worker.enqueue_local(self.conn, row(note=b"T1"))  # a field that is not sent
+        self.assertEqual((self.count("pending_measurements"), self.count("rejected")), (1, 5))
+
     def test_what_cannot_be_written_is_kept_as_text_and_named(self):
         class Odd:
             def __repr__(self):
                 raise OSError("no text")
+
+        class Lazy(dict):
+            def items(self):
+                raise OSError("not loaded")
 
         nested = []
         for _ in range(99999):
@@ -516,7 +552,9 @@ class RejectedRowTests(unittest.TestCase):
             ({"measurements": {"v": decimal.Decimal("1.5")}}, "1.5"), ({"measurements": {"v": 10 ** 5000}}, hex(10 ** 5000)),
             ({"meas_id": 10 ** 5000}, hex(10 ** 5000)), ({"measurements": {"v": nested}}, "list that cannot be written"),
             ({"measurements": {"v": Odd()}, "note": Odd()}, "Odd that cannot be written"),
-            ({"measurements": {("a", 1): 1}}, "('a', 1)")), 1):
+            ({"measurements": {("a", 1): 1}}, "('a', 1)"), ({"test_step_code": Odd()}, "Odd that cannot be written"),
+            ({"meas_id": Odd()}, "Odd that cannot be written"), ({"measurements": Lazy(v=1)}, "{'v': 1}"),
+            ({"measurements": {"v": {10 ** 5000}}}, hex(10 ** 5000))), 1):
             with self.subTest(part[:20]):
                 with self.assertRaises(worker.MeasurementRejected):
                     worker.enqueue_local(self.conn, row(**change))
@@ -524,11 +562,16 @@ class RejectedRowTests(unittest.TestCase):
                 self.assertEqual(set(self.kept()[-1][2]), {"unreadable"})
                 self.assertIn(part, str(self.kept()[-1][2]))
         answer = worker.requeue_rejected(self.conn)
-        self.assertEqual((answer["requeued"], answer["stillRejected"], [e["id"] for e in answer["examples"]]), (0, 6, [1, 2, 3, 4, 5]))
+        self.assertEqual((answer["requeued"], answer["stillRejected"], [e["id"] for e in answer["examples"]]), (0, 10, [1, 2, 3, 4, 5]))
         self.assertIn("kept as text", answer["examples"][0]["reason"])
         self.assertIn("Decimal", answer["examples"][0]["reason"])
         self.assertEqual(self.conn.execute("SELECT DISTINCT times FROM rejected").fetchall(), [(2,)])
         self.assertEqual(self.count("pending_measurements"), 0)
+        # A store that does not work is not the fault of the row.
+        self.conn.execute("DROP TABLE pending_measurements")
+        with self.assertRaises(sqlite3.OperationalError):
+            worker.enqueue_local(self.conn, row())
+        self.assertEqual(self.count("rejected"), 10)
 
     def test_requeue_moves_the_row_back_unchanged(self):
         original = row(measurements={"v": [1, 2.5], "note": "\uc815\uc0c1"}, overall_pass=False)
@@ -800,6 +843,9 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(worker.MeasurementRejected):
                 worker.enqueue_local(conn, row(measurements={"v": float("nan")}))
             conn.execute("UPDATE rejected SET attempted = '{' WHERE rejected_id = 1")
+            # json.loads reads this, json.dumps with an indent does not write it. The other rows are listed all the same.
+            nested = '{"measurements":' + "[" * 1200 + "]" * 1200 + "}"
+            conn.execute("INSERT INTO rejected SELECT 9, rejected_at, last_at, 1, 'server', NULL, 'x', NULL, ?, 'deep' FROM rejected LIMIT 1", (nested,))
             conn.close()
 
             def no_constant(word):
@@ -808,7 +854,8 @@ class CommandTests(unittest.TestCase):
             code, text = call("rejected")
             listed = json.loads(text, parse_constant=no_constant)["rows"]
             self.assertEqual((code, listed[0]["row"], listed[1]["row"]["measurements"]), (0, "{", {"v": "NaN"}))
-            code, text = call("requeue", "--all")
+            self.assertEqual((len(listed), listed[2]["row"]), (3, nested))
+            code, text = call("requeue", "--id", "1", "--id", "2")
             self.assertEqual((code, json.loads(text)["stillRejected"], len(json.loads(text)["examples"])), (2, 2, 2))
             with mock.patch.object(worker, "PG_DSN", "host=db.example.com password=s3cret"):
                 self.assertEqual(call("run"), (1, ""))

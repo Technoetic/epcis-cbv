@@ -252,7 +252,7 @@ python kits/full/edge/edge_store_and_forward.py rejected
 python kits/full/edge/edge_store_and_forward.py requeue --id 3
 ```
 
-`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 이때 `examples`에 행 번호와 이유를 다섯 건까지 적습니다. 모든 행의 이유는 `rejected` 명령으로 봅니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다.
+`status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `oldestPending`은 기다리는 행 가운데 가장 이른 측정 시각(UTC)이며, 읽을 수 있는 시각이 없으면 `null`입니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 이때 `examples`에 행 번호와 이유를 다섯 건까지 적습니다. 모든 행의 이유는 `rejected` 명령으로 봅니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다.
 
 | 이유 | 뜻과 할 일 |
 |---|---|
@@ -260,7 +260,13 @@ python kits/full/edge/edge_store_and_forward.py requeue --id 3
 | `measured_at is not a readable time` | 시각으로 읽을 수 없는 값입니다. `2026-12-01T08:00:00+09:00`처럼 고칩니다. |
 | `measurements cannot be written as JSON` | 측정값에 NaN, 무한대나 `Decimal`처럼 JSON에 없는 값이 있습니다. 숫자, 글자나 `null` 가운데 맞는 것으로 고칩니다. |
 | `measurements is not readable JSON` | 대기열에 있던 측정값이 깨져 읽을 수 없습니다. 원천에서 다시 보냅니다. |
+| `measurements holds two different values for …` | 측정값에 같은 이름이 서로 다른 값으로 두 번 있습니다. v0.1.0은 파이썬의 키 `1`과 `"1"`을 이렇게 저장했습니다. 그대로 보내면 서버에는 뒤의 값만 남습니다. 원문을 보고 이름을 나눕니다. |
+| `measurements holds the number …` | `1e400`처럼 배정밀도 실수로 나타낼 수 없는 큰 수입니다. 원천에서 값과 단위를 확인합니다. |
+| `… instead of text` · `… not UTF-8 text` | 글자가 들어갈 열에 바이트나 목록이 있습니다. 원천에서 글자로 바꿔 다시 보냅니다. |
+| `a value of the row cannot be read` | 프로그램이 넘긴 객체를 글자로 바꾸다가 오류가 났습니다. 그 값은 남지 않으므로 원천에서 다시 보냅니다. |
 | `… is not a UUID` · `… is required` | ID가 UUID가 아니거나 값이 비어 있습니다. 원천 기록에서 찾아 채웁니다. |
+
+이전 수집기가 바꿔 저장한 값은 새 수집기가 알아낼 수 없어 그대로 보냅니다. v0.16.0까지는 비어 있는 `test_step_code`와 `spec_version`을 글자 `None`으로 저장했습니다. v0.1.0은 `overall_pass`에 글자가 오면 `"NG"`도 합격으로 저장했습니다. 원천이 그런 값을 보냈다면 서버의 측정값과 대조하세요.
 
 값을 고칠 때는 수집기를 멈추고 저장소를 복사해 둔 뒤 `rejected` 테이블의 `attempted`를 바꿉니다. 다음은 시각에 오프셋을 붙이는 예입니다. 한 번만 실행하고, 이어서 `requeue --all`로 다시 넣습니다.
 
