@@ -25,12 +25,18 @@ function median(values) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+// Math.max(...list) fails above some 120,000 values.
+const largest = list => list.reduce((a, b) => (b > a ? b : a), -Infinity);
+const smallest = list => list.reduce((a, b) => (b < a ? b : a), Infinity);
+
 function toMinutes(t, t0) {
   if (typeof t === 'bigint' && typeof t0 === 'bigint') {
     return Number(t - t0) / 60_000_000;
   }
   return Number(t) - Number(t0);
 }
+
+const pausesOf = times => times.slice(1).map((t, i) => t - times[i]).filter(dt => dt > 0);
 
 // Solve small dense linear system A x = b (k <= 8) via Gaussian elimination with partial pivoting.
 function solveLinear(A, b) {
@@ -159,55 +165,44 @@ function baluevFap(z, n, fMax, tSpan, offsetCount = 1, times = null) {
   return Math.max(0, Math.min(1, fap));
 }
 
+const groupsOf = (n, groupIndices) => Object.values(Object.groupBy(Array.from({ length: n }, (_, i) => i), i => groupIndices?.[i] ?? 0));
+
+// Values without the mean of their group, and the sum of their squares.
+function centered(values, groups) {
+  const y = new Float64Array(values);
+  let yy = 0;
+  for (const members of groups) {
+    let sum = 0;
+    for (const i of members) sum += y[i];
+    const mean = sum / members.length;
+    for (const i of members) { y[i] -= mean; yy += y[i] * y[i]; }
+  }
+  return { y, yy };
+}
+
+// The power of one frequency in several columns of values at the same times.
+function powersAt(times, columns, groups, omega) {
+  const n = times.length, cos = new Float64Array(n), sin = new Float64Array(n);
+  for (let i = 0; i < n; i++) { cos[i] = Math.cos(omega * times[i]); sin[i] = Math.sin(omega * times[i]); }
+  const { y: c, yy: cc } = centered(cos, groups), { y: s, yy: ss } = centered(sin, groups);
+  let cs = 0;
+  for (let i = 0; i < n; i++) cs += c[i] * s[i];
+  const det = cc * ss - cs * cs;
+  return columns.map(({ y, yy }) => {
+    if (yy <= 1e-12 || det <= 1e-12) return { power: 0, a: 0, b: 0 };
+    let yc = 0, ys = 0;
+    for (let i = 0; i < n; i++) { yc += y[i] * c[i]; ys += y[i] * s[i]; }
+    const a = (ss * yc - cs * ys) / det;
+    const b = (cc * ys - cs * yc) / det;
+    return { power: Math.max(0, Math.min(1, (a * yc + b * ys) / yy)), a, b };
+  });
+}
+
 // Closed-form multi-instrument GLS power (arXiv:2608.20436): removes per-group
 // baseline offsets via orthogonal projection before evaluating sinusoidal power.
 function multiInstrumentGlsPower(times, values, groupIndices, omega) {
-  const n = values.length;
-  const groups = new Map();
-  for (let i = 0; i < n; i++) {
-    const g = groupIndices ? groupIndices[i] : 0;
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(i);
-  }
-  const centeredY = new Array(n);
-  const cosV = new Array(n);
-  const sinV = new Array(n);
-  for (let i = 0; i < n; i++) {
-    cosV[i] = Math.cos(omega * times[i]);
-    sinV[i] = Math.sin(omega * times[i]);
-  }
-  // Project out group means from y, cos, and sin simultaneously (exact Frisch-Waugh-Lovell).
-  let yy = 0;
-  const cProj = new Array(n);
-  const sProj = new Array(n);
-  for (const idxs of groups.values()) {
-    const m = idxs.length;
-    let my = 0, mc = 0, ms = 0;
-    for (const i of idxs) { my += values[i]; mc += cosV[i]; ms += sinV[i]; }
-    my /= m; mc /= m; ms /= m;
-    for (const i of idxs) {
-      centeredY[i] = values[i] - my;
-      cProj[i] = cosV[i] - mc;
-      sProj[i] = sinV[i] - ms;
-      yy += centeredY[i] * centeredY[i];
-    }
-  }
-  if (yy <= 1e-12) return { power: 0, a: 0, b: 0 };
-  let cc = 0, ss = 0, cs = 0, yc = 0, ys = 0;
-  for (let i = 0; i < n; i++) {
-    cc += cProj[i] * cProj[i];
-    ss += sProj[i] * sProj[i];
-    cs += cProj[i] * sProj[i];
-    yc += centeredY[i] * cProj[i];
-    ys += centeredY[i] * sProj[i];
-  }
-  const det = cc * ss - cs * cs;
-  if (det <= 1e-12) return { power: 0, a: 0, b: 0 };
-  const a = (ss * yc - cs * ys) / det;
-  const b = (cc * ys - cs * yc) / det;
-  const explained = a * yc + b * ys;
-  const power = Math.max(0, Math.min(1, explained / yy));
-  return { power, a, b };
+  const groups = groupsOf(values.length, groupIndices);
+  return powersAt(times, [centered(values, groups)], groups, omega)[0];
 }
 
 function spectralWindowPower(times, omega) {
@@ -222,16 +217,165 @@ function spectralWindowPower(times, omega) {
   return (re * re + im * im) / (n * n);
 }
 
+// Two excursions always have some distance, and that is no period. A cycle was
+// there at least three times, and in three of four cycles that could show it.
+const MIN_REPEATS = 3;
+const repeatsEnough = ({ shown, seen }) => shown.size >= MIN_REPEATS && shown.size * 4 >= seen * 3;
+
+// A longer series is searched twice: its middle for a short cycle, and means of
+// neighbouring readings for a long one. What is found is then measured on all of it.
+const SEARCHED = 2000;
+const middleOf = ({ times, values, groupIndices }, size) => {
+  const from = (values.length - size) >> 1, cut = list => list?.slice(from, from + size);
+  return { times: cut(times), values: cut(values), groupIndices: cut(groupIndices) };
+};
+function viewsOf(all) {
+  const { times, values, groupIndices } = all, size = Math.ceil(values.length / SEARCHED);
+  if (size === 1) return [all];
+  const blocks = list => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+  const means = list => blocks(list).map(block => block.reduce((a, b) => a + b, 0) / block.length);
+  return [middleOf(all, SEARCHED), { times: means(times), values: means(values), groupIndices: groupIndices && blocks(groupIndices).map(block => block[0]) }];
+}
+
+// Ranks, equal values share one. A single high excursion cannot cover a cycle there.
+function ranksOf(values) {
+  const order = values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v), ranks = new Array(values.length);
+  for (let i = 0; i < order.length;) {
+    let j = i;
+    while (j + 1 < order.length && order[j + 1].v === order[i].v) j++;
+    for (let k = i; k <= j; k++) ranks[order[k].i] = (i + j) / 2;
+    i = j + 1;
+  }
+  return ranks;
+}
+
+// All cycles of one period on top of each other, one bin for one sample. A cell
+// holds the readings of one bin in one cycle, and wave is what the cycles have in
+// common: the median, of two the one that is nearer to the level, of one nothing.
+// rest is what stays when each cycle is predicted by the others alone, so that no
+// reading explains itself.
+function foldAt({ times, values }, period, level) {
+  const sampled = period / median(pausesOf(times)), present = values.length * period / (times.at(-1) - times[0]);
+  const bins = Math.max(4, Math.round(sampled <= 2 * present ? sampled : present));
+  const slots = times.map(t => Math.round(t / period * bins)), cells = [], byBin = Array.from({ length: bins }, () => []);
+  for (let i = 0; i < slots.length; i++) {
+    if (!i || slots[i] !== slots[i - 1]) {
+      cells.push({ slot: slots[i], from: i, to: i });
+      byBin[slots[i] % bins].push(cells.at(-1));
+    }
+    cells.at(-1).to = i;
+  }
+  for (const cell of cells) cell.off = (cell.from === cell.to ? values[cell.from] : median(values.slice(cell.from, cell.to + 1))) - level;
+  let rest = 0;
+  const wave = byBin.map(list => {
+    list.sort((a, b) => a.off - b.off);
+    const n = list.length, others = n - 1;
+    list.forEach((cell, rank) => {
+      const at = k => list[k < rank ? k : k + 1].off;
+      const expected = !others ? 0 : (at((others - 1) >> 1) + at(others >> 1)) / 2;
+      for (let i = cell.from; i <= cell.to; i++) rest += Math.abs(values[i] - level - expected);
+    });
+    if (n > 2) return (list[(n - 1) >> 1].off + list[n >> 1].off) / 2;
+    if (n < 2 || list[0].off * list[1].off <= 0) return 0;
+    return list[0].off > 0 ? list[0].off : list[1].off;
+  });
+  return { mode: 'phase-folded-median', period, bins, slots, cells, wave, rest };
+}
+
+// The same for a smooth cycle: a sum of harmonics instead of one value for each bin.
+function harmonicAt(series, period, level, harmonics) {
+  const { times, values } = series, fold = foldAt(series, period, level);
+  const terms = phase => [1, ...Array.from({ length: harmonics }, (_, h) => [Math.cos(2 * Math.PI * (h + 1) * phase), Math.sin(2 * Math.PI * (h + 1) * phase)]).flat()];
+  const beta = fitL1IRLS(times.map(t => terms(t / period)), values, 14);
+  if (!beta) return fold;
+  const curve = Array.from({ length: fold.bins }, (_, bin) => terms(bin / fold.bins).reduce((sum, x, j) => (j ? sum + x * beta[j] : 0), 0));
+  const middle = median(curve), wave = curve.map(v => v - middle);
+  const rest = values.reduce((sum, v, i) => sum + Math.abs(v - level - wave[fold.slots[i] % fold.bins]), 0);
+  return { ...fold, mode: 'l1-harmonic', wave, rest };
+}
+
+// Whole series long, a period has to hold to a fraction of a sample. Folded with a
+// slightly wrong one, a cycle smears.
+function foldNear(series, period, level) {
+  const step = median(pausesOf(series.times)) * period / (series.times.at(-1) - series.times[0]) / 4;
+  let best = null;
+  for (const k of [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8, 8]) {
+    const fold = foldAt(series, period + k * step, level);
+    if (!best || fold.rest < best.rest) best = fold;
+  }
+  return best;
+}
+
+// In which cycles it was there: where the wave is high, their readings are at
+// least half as far from the level. A cycle begins in the longest quiet stretch,
+// so that one rise is not cut in two and counted twice.
+function repeatsOf({ bins, cells, wave }) {
+  const amplitude = largest(wave.map(Math.abs)), high = wave.map(w => amplitude > 0 && Math.abs(w) >= amplitude / 2);
+  let origin = 0, longest = 0;
+  for (let b = 0, quiet = 0; b < 2 * bins; b++) {
+    quiet = high[b % bins] ? 0 : quiet + 1;
+    if (quiet > longest) { longest = quiet; origin = b - (quiet >> 1); }
+  }
+  const cycleOf = slot => Math.floor((slot - origin) / bins), sums = new Map();
+  for (const { slot, off } of cells.filter(cell => high[cell.slot % bins])) {
+    const cycle = cycleOf(slot), sum = sums.get(cycle) || [0, 0], w = wave[slot % bins];
+    sums.set(cycle, [sum[0] + off * w, sum[1] + w * w]);
+  }
+  return { amplitude, high, cycleOf, seen: sums.size, shown: new Set([...sums].filter(([, [off, all]]) => off >= all / 2).map(([cycle]) => cycle)) };
+}
+
+const spreadOf = ({ values }, level) => values.reduce((sum, v) => sum + Math.abs(v - level), 0);
+
+// From minCycles in the series to four samples for one cycle. In a series of short
+// bursts the shortest periods are left out rather than the rest searched coarsely.
+function searchCycle(series, level, { minCycles, harmonics, fapThreshold }) {
+  const { times, values, groupIndices } = series, n = values.length, tSpan = times.at(-1) - times[0], pause = median(pausesOf(times));
+  const fMin = minCycles / tSpan, df = 1 / (5 * tSpan);
+  const fMax = Math.min(0.25 / pause, 1 / Math.max(pause * 4, 1), fMin + 5000 * df);
+  if (!(fMax > fMin)) return null;
+  const steps = Math.max(16, Math.ceil((fMax - fMin) / df));
+
+  const groups = groupsOf(n, groupIndices), columns = [values, ranksOf(values)].map(column => centered(column, groups));
+  const powerAt = f => largest(powersAt(times, columns, groups, 2 * Math.PI * f).map(x => x.power));
+  const candidates = Array.from({ length: steps + 1 }, (_, s) => fMin + (fMax - fMin) * (s / steps))
+    .map(f => ({ f, power: powerAt(f) })).sort((a, b) => b.power - a.power);
+  const shortlist = [];
+  for (const { f } of candidates) {
+    if (shortlist.length >= 8) break;
+    if (shortlist.every(prev => Math.abs(prev - f) >= 0.5 / tSpan)) shortlist.push(f);
+  }
+
+  let best = null;
+  for (const guess of shortlist) {
+    // The top of the peak lies between two frequencies of the search.
+    let lo = guess - (fMax - fMin) / steps, hi = guess + (fMax - fMin) / steps;
+    for (let i = 0; i < 20; i++) {
+      const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3;
+      if (powerAt(a) < powerAt(b)) lo = a; else hi = b;
+    }
+    const f = (lo + hi) / 2, power = powerAt(f);
+    const fold = foldNear(series, 1 / f, level), smooth = harmonicAt(series, 1 / f, level, harmonics);
+    const found = fold.rest <= smooth.rest ? fold : smooth;
+    const l1Reduction = Math.max(0, 1 - found.rest / spreadOf(series, level)), alias = spectralWindowPower(times, 2 * Math.PI * f);
+    const fap = baluevFap(power, n, fMax, tSpan, groups.length, times);
+    const score = (fap <= fapThreshold ? 1 : 0.1) * l1Reduction * (1 - Math.min(0.95, alias)) * (repeatsEnough(repeatsOf(found)) ? 1 : 0.2);
+    if (!best || score > best.score) best = { ...found, power, l1Reduction, alias, fap, score };
+  }
+  return best;
+}
+
 /**
- * Detect and optionally subtract a confirmed periodic cycle (such as cold-chain
- * scheduled defrost) from an irregular sensor series using:
- *   1) Multi-instrument / floating-mean GLS periodogram + Baluev FAP upper bound
- *   2) Robust L1 (1-norm) harmonic fit to prevent single spikes/excursions from
- *      mimicking a periodic cycle
- *   3) Spectral window aliasing check
+ * Look for a cycle that repeats, such as a defrost, and take it out:
+ *   1) floating-mean GLS periodogram of the readings and of their ranks, with the
+ *      Baluev bound for the chance that noise does the same
+ *   2) the cycles on top of each other, or a harmonic fit with the 1-norm
+ *   3) a cycle counts only when it was there again and again (repeatsEnough)
+ * It is taken out only in the cycles that show it, and never further than to the
+ * usual level and its noise. So whatever stands out afterwards stood out before.
  *
  * Returns { detected, periodMinutes, glsPower, l1Reduction, baluevFap, windowAliasPower,
- *           harmonics, detrendedPoints, reason, caveat }.
+ *           harmonics, detrendedPoints, reason, caveat }, and for a cycle that was taken
+ * out the usual level and the highest and lowest reading inside it, as recorded.
  */
 function analyzePeriodicDefrost(points, options = {}) {
   const fapThreshold = options.fapThreshold === undefined ? 0.01 : Number(options.fapThreshold);
@@ -243,257 +387,74 @@ function analyzePeriodicDefrost(points, options = {}) {
   check(Number.isSafeInteger(harmonics) && harmonics >= 1 && harmonics <= 3,
     'harmonics', 'expected an integer in 1..3', 'InvalidInput');
 
-  const n = points.length;
   const caveat = 'Periodic defrost estimation fits the full inspected series window (not prefix-monotonic) and separates repeating cycles only; it is not a physical equipment fault diagnosis.';
-  if (n < 18) {
-    return {
-      detected: false,
-      reason: 'INSUFFICIENT_POINTS_FOR_PERIODICITY',
-      periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
-      windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
-    };
-  }
+  const none = reason => ({
+    detected: false,
+    reason,
+    periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
+    windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
+  });
+  if (points.length < 18) return none('INSUFFICIENT_POINTS_FOR_PERIODICITY');
 
-  const t0 = points[0].t;
-  const times = points.map(p => toMinutes(p.t, t0));
-  const values = points.map(p => p.value);
-  const groupIndices = options.groupIndices || null;
-  const offsetCount = groupIndices ? new Set(groupIndices).size : 1;
-  const tSpan = times[n - 1] - times[0];
-  const dts = [];
-  for (let i = 1; i < n; i++) {
-    const dt = times[i] - times[i - 1];
-    if (dt > 0) dts.push(dt);
-  }
-  const medDt = median(dts);
-  if (!medDt || tSpan <= 0 || tSpan < medDt * 12) {
-    return {
-      detected: false,
-      reason: 'INSUFFICIENT_SPAN',
-      periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
-      windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
-    };
-  }
+  const all = { times: points.map(p => toMinutes(p.t, points[0].t)), values: points.map(p => p.value), groupIndices: options.groupIndices };
+  const tSpan = all.times.at(-1), usualPause = median(pausesOf(all.times));
+  if (!usualPause || tSpan < usualPause * 12) return none('INSUFFICIENT_SPAN');
+  const level = median(all.values);
+  if (spreadOf(all, level) <= 1e-9) return none('CONSTANT_SERIES');
 
-  // Frequency grid: from minCycles / tSpan up to Nyquist proxy 0.45 / medDt (at least 4 points/cycle).
-  const fMin = minCycles / tSpan;
-  const fMax = Math.min(0.25 / medDt, 1 / Math.max(medDt * 4, 1));
-  if (!(fMax > fMin)) {
-    return {
-      detected: false,
-      reason: 'EMPTY_FREQUENCY_BAND',
-      periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
-      windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
-    };
-  }
-
-  const oversample = 5;
-  const df = 1 / (oversample * tSpan);
-  const steps = Math.max(16, Math.min(2000, Math.ceil((fMax - fMin) / df)));
-
-  // Baseline L1 dispersion around median (per group if multi-instrument).
-  const medVal = median(values);
-  let baseL1 = 0;
-  for (let i = 0; i < n; i++) baseL1 += Math.abs(values[i] - medVal);
-  if (baseL1 <= 1e-9) {
-    return {
-      detected: false,
-      reason: 'CONSTANT_SERIES',
-      periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
-      windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
-    };
-  }
-
-  // Compute rank-transformed values (tie-averaged ranks) so a single extreme
-  // non-repeating excursion cannot mask an underlying repeating defrost cycle
-  // during Stage 1 frequency discovery (robust L1/rank periodogram discipline).
-  const orderIdx = values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
-  const rankValues = new Array(n);
-  for (let i = 0; i < n; ) {
-    let j = i;
-    while (j + 1 < n && orderIdx[j + 1].v === orderIdx[i].v) j++;
-    const avgRank = (i + j) / 2;
-    for (let k = i; k <= j; k++) rankValues[orderIdx[k].i] = avgRank;
-    i = j + 1;
-  }
-
-  // Stage 1: fast GLS scan across full frequency grid (raw + rank-robust) to pick top 8 candidate peaks.
-  const candidates = [];
-  for (let s = 0; s <= steps; s++) {
-    const f = fMin + (fMax - fMin) * (s / steps);
-    const omega = 2 * Math.PI * f;
-    const glsRaw = multiInstrumentGlsPower(times, values, groupIndices, omega);
-    const glsRank = multiInstrumentGlsPower(times, rankValues, groupIndices, omega);
-    candidates.push({
-      f,
-      omega,
-      glsPower: Math.max(glsRaw.power, glsRank.power),
-      rawGlsPower: glsRaw.power,
-    });
-  }
-  candidates.sort((a, b) => b.glsPower - a.glsPower);
-  const shortlist = [];
-  for (const cand of candidates) {
-    if (shortlist.length >= 8) break;
-    if (shortlist.every(prev => Math.abs(prev.f - cand.f) >= 0.5 / tSpan)) {
-      shortlist.push(cand);
+  const n = points.length, found = viewsOf(all).map(series => searchCycle(series, level, { minCycles, harmonics, fapThreshold })).filter(Boolean);
+  if (!found.length) return none('EMPTY_FREQUENCY_BAND');
+  let best = found.reduce((a, b) => (b.score > a.score ? b : a));
+  if (n > SEARCHED) {
+    // Twice as long, the period has to be twice as exact.
+    let { period } = best, fold;
+    for (let size = Math.max(SEARCHED, Math.ceil(8 * n * period / tSpan)); fold?.slots.length !== n; size *= 2) {
+      fold = foldNear(middleOf(all, Math.min(size, n)), period, level);
+      period = fold.period;
     }
+    if (best.mode === 'l1-harmonic') fold = harmonicAt(all, period, level, harmonics);
+    best = { ...best, ...fold, l1Reduction: Math.max(0, 1 - fold.rest / spreadOf(all, level)) };
   }
 
-  // Build a phase-folded robust cycle-median template for a candidate period P:
-  // bin observations by phase (t mod P) / P across distinct cycles. A single-cycle
-  // excursion affects at most 1 cycle per phase bin so the median across >= 2.2
-  // cycles stays at baseline (immune to non-repeating excursions), while a repeating
-  // defrost pulse appears across cycles and is captured accurately even for narrow
-  // rectangular duty cycles.
-  const phaseFoldTemplate = (period, medBaseline) => {
-    const bins = Math.max(4, Math.min(24, Math.round(period / medDt)));
-    const bucketVals = Array.from({ length: bins }, () => []);
-    const bucketCycles = Array.from({ length: bins }, () => new Set());
-    const pointBin = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const cycleIdx = Math.floor(times[i] / period);
-      const phase = ((times[i] % period) + period) % period;
-      const b = Math.min(bins - 1, Math.floor((phase / period) * bins));
-      pointBin[i] = b;
-      bucketVals[b].push(values[i]);
-      bucketCycles[b].add(cycleIdx);
-    }
-    const binOffset = new Array(bins).fill(0);
-    for (let b = 0; b < bins; b++) {
-      // Only trust a phase bin backed by >= 2 distinct cycles (single-cycle spikes stay 0).
-      if (bucketCycles[b].size >= 2) {
-        binOffset[b] = median(bucketVals[b]) - medBaseline;
-      }
-    }
-    // Re-center so the majority baseline stays at 0.
-    const offMed = median(binOffset);
-    const wave = new Array(n);
-    for (let i = 0; i < n; i++) wave[i] = binOffset[pointBin[i]] - offMed;
-    return wave;
+  const { bins, slots, wave } = best, repeats = repeatsOf(best), { amplitude, shown } = repeats;
+  const inside = i => shown.has(repeats.cycleOf(slots[i]));
+  const waveAt = i => (inside(i) ? wave[slots[i] % bins] : 0);
+  const noise = 1.4826 * median(all.values.map((v, i) => Math.abs(v - level - waveAt(i))));
+  // The wave is taken out of a reading that shows it. Where it came later or was
+  // shorter this time, a normal reading stays as it is and one in between counts
+  // as normal: taking out more than was there would make a fall out of nothing.
+  const left = all.values.map((v, i) => {
+    const w = waveAt(i), side = w < 0 ? -1 : 1, off = (v - level) * side, rest = off - w * side;
+    return side * (rest >= -2 * noise ? rest : off <= 2 * noise ? off : 0);
+  });
+  // The wave has to stand out from the noise, in any unit.
+  const least = Math.max(1e-6, 3.0 * noise);
+  const reason = best.alias >= 0.5 ? 'SAMPLING_WINDOW_ALIAS'
+    : !repeatsEnough(repeats) ? 'NON_REPEATING_EXCURSION'
+    : best.fap > fapThreshold ? 'BELOW_BALUEV_SIGNIFICANCE'
+    : amplitude < least ? 'LOW_AMPLITUDE_RIPPLE'
+    : best.l1Reduction < minL1Reduction ? 'BELOW_L1_REDUCTION' : 'PERIODIC_CYCLE_DETECTED';
+  const detected = reason === 'PERIODIC_CYCLE_DETECTED';
+  const extreme = higher => {
+    const top = points.filter((p, i) => inside(i) && repeats.high[slots[i] % bins]).reduce((a, b) => ((higher ? b.value > a.value : b.value < a.value) ? b : a));
+    return { value: top.value, time: top.tRaw ?? null, eventID: top.eventID ?? null };
   };
-
-  // Stage 2: evaluate shortlisted GLS peaks with BOTH 1-norm (L1) multi-harmonic fit
-  // (arXiv:2405.12324) and phase-folded cycle-median template so both smooth periodic
-  // cycles and pulsed rectangular defrost cycles are separated cleanly without touching
-  // single non-repeating excursions.
-  let best = null;
-  for (const cand of shortlist) {
-    const period = 1 / cand.f;
-    const X1 = times.map(t => [1, Math.cos(cand.omega * t), Math.sin(cand.omega * t)]);
-    const beta1 = fitL1IRLS(X1, values, 12);
-    let l1RedHarm = 0;
-    let harmWave = new Array(n).fill(0);
-    if (beta1) {
-      const Xh = times.map(t => {
-        const row = [1];
-        for (let h = 1; h <= harmonics; h++) {
-          row.push(Math.cos(h * cand.omega * t), Math.sin(h * cand.omega * t));
-        }
-        return row;
-      });
-      const betaH = fitL1IRLS(Xh, values, 14) || beta1;
-      const rawH = new Array(n);
-      for (let i = 0; i < n; i++) {
-        let s = 0;
-        const limit = betaH === beta1 ? 3 : betaH.length;
-        const row = betaH === beta1 ? X1[i] : Xh[i];
-        for (let j = 1; j < limit; j++) s += betaH[j] * row[j];
-        rawH[i] = s;
-      }
-      const hm = median(rawH);
-      harmWave = rawH.map(v => v - hm);
-      let resH = 0;
-      for (let i = 0; i < n; i++) resH += Math.abs((values[i] - harmWave[i]) - medVal);
-      l1RedHarm = Math.max(0, 1 - resH / baseL1);
-    }
-
-    const foldWave = phaseFoldTemplate(period, medVal);
-    let resFold = 0;
-    for (let i = 0; i < n; i++) resFold += Math.abs((values[i] - foldWave[i]) - medVal);
-    const l1RedFold = Math.max(0, 1 - resFold / baseL1);
-
-    const useFold = l1RedFold >= l1RedHarm;
-    const templateWave = useFold ? foldWave : harmWave;
-    const l1Red = Math.max(l1RedFold, l1RedHarm);
-    const winPow = spectralWindowPower(times, cand.omega);
-    const fap = baluevFap(cand.glsPower, n, fMax, tSpan, offsetCount, times);
-
-    // Count distinct cycles where subtracting the template reduces L1 dispersion
-    // (evaluated against cycle-local median or excluding isolated single-cycle extreme excursions)
-    const cycleCount = Math.floor(tSpan / period) + 1;
-    let cyclesImproved = 0;
-    for (let c = 0; c < cycleCount; c++) {
-      let count = 0, before = 0, after = 0;
-      for (let i = 0; i < n; i++) {
-        const ci = Math.min(cycleCount - 1, Math.floor(times[i] / period));
-        if (ci !== c) continue;
-        count++;
-        before += Math.abs(values[i] - medVal);
-        after += Math.abs((values[i] - templateWave[i]) - medVal);
-      }
-      if (count >= 4 && before > 1e-6 && after < before * 0.92) cyclesImproved++;
-    }
-
-    const maxAmp = Math.max(...templateWave.map(v => Math.abs(v)));
-    const rankScore = (fap <= fapThreshold ? 1 : 0.1) * l1Red * (1 - Math.min(0.95, winPow)) * (cyclesImproved >= 2 ? 1 : 0.2);
-    if (!best || rankScore > best.rankScore) {
-      best = {
-        ...cand,
-        periodMinutes: period,
-        l1Reduction: l1Red,
-        baluevFap: fap,
-        windowAliasPower: winPow,
-        cyclesImproved,
-        templateWave,
-        templateMode: useFold ? 'phase-folded-median' : 'l1-harmonic',
-        templateAmplitude: maxAmp,
-        rankScore,
-      };
-    }
-  }
-
-  if (!best) {
-    return {
-      detected: false,
-      reason: 'NO_VALID_CANDIDATE',
-      periodMinutes: null, glsPower: 0, l1Reduction: 0, baluevFap: 1,
-      windowAliasPower: 0, harmonics, detrendedPoints: points, caveat,
-    };
-  }
-
-  const madResidual = median(values.map((v, i) => Math.abs((v - best.templateWave[i]) - medVal)));
-  // Scale-invariant amplitude gate: template must exceed 3.0 * robust residual sigma
-  // (works across arbitrary units without hardcoding a Celsius-only floor).
-  const minSignificantAmp = Math.max(1e-6, 3.0 * 1.4826 * (madResidual || 0));
-  const detected = best.baluevFap <= fapThreshold &&
-    best.l1Reduction >= minL1Reduction &&
-    best.windowAliasPower < 0.5 &&
-    best.cyclesImproved >= 2 &&
-    best.templateAmplitude >= minSignificantAmp;
-
-  const detrendedPoints = detected
-    ? points.map((p, i) => ({ ...p, value: round6(p.value - best.templateWave[i]) }))
-    : points;
 
   return {
     detected,
-    reason: detected ? 'PERIODIC_CYCLE_DETECTED'
-      : best.windowAliasPower >= 0.5 ? 'SAMPLING_WINDOW_ALIAS'
-      : best.cyclesImproved < 2 ? 'NON_REPEATING_EXCURSION'
-      : best.baluevFap > fapThreshold ? 'BELOW_BALUEV_SIGNIFICANCE'
-      : best.templateAmplitude < minSignificantAmp ? 'LOW_AMPLITUDE_RIPPLE'
-      : 'BELOW_L1_REDUCTION',
-    periodMinutes: round4(best.periodMinutes),
-    glsPower: round6(best.glsPower),
+    reason,
+    periodMinutes: round4(best.period),
+    glsPower: round6(best.power),
     l1Reduction: round6(best.l1Reduction),
-    baluevFap: Number(best.baluevFap.toExponential(4)),
-    windowAliasPower: round6(best.windowAliasPower),
-    cyclesImproved: best.cyclesImproved,
-    templateMode: best.templateMode,
-    templateAmplitude: round6(best.templateAmplitude),
+    baluevFap: Number(best.fap.toExponential(4)),
+    windowAliasPower: round6(best.alias),
+    cyclesImproved: shown.size,
+    cyclesSeen: repeats.seen,
+    templateMode: best.mode,
+    templateAmplitude: round6(amplitude),
     harmonics,
-    detrendedPoints,
+    ...(detected ? { level: round6(level), highest: extreme(true), lowest: extreme(false) } : {}),
+    detrendedPoints: detected ? points.map((p, i) => ({ ...p, value: round6(level + left[i]) })) : points,
     caveat,
   };
 }
