@@ -106,11 +106,14 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 명령 | 사건이 없는 문서만 주었을 때 | 종료 코드 |
 |---|---|---:|
 | `validate`, `cbv validate`, `validationReceipt`, `auditUnit`, `hash` | 확인한 것이 없습니다. | 3 |
+| `capture` | 저장한 사건이 없습니다. | 0 |
 | `dte prove --original` | 가린 파일과 비교한 것이 없습니다. | 3 |
 | `dte wrap` | 봉투를 만들지 않습니다. 사건이 없는 봉투는 `dte verify`가 거절합니다. | 1 |
 | `dte mask`, `cbv normalize`, `signArtifact`, `transparencyLog` | 결과를 만들고 사건이 없다고 알립니다. | 0 |
 
-`dte wrap`에 사건이 든 파일을 함께 주면 봉투를 만들고, 빈 파일의 이름을 `NO_EVENTS` 뒤의 괄호에 적습니다.
+**사건이 든 파일과 빈 파일을 함께 주면** 답은 사건이 든 파일에 관한 것이고 종료 코드도 그대로입니다. 내보내기 하나가 비어 있었다는 것을 놓치기 쉬우므로, 빈 파일의 이름을 표준 오류에 `NO_EVENTS (파일 이름)`으로 적습니다. 표준 출력의 `reviewRequired`는 바뀌지 않으므로, 여러 파일을 자동으로 처리하면 표준 오류도 읽으세요. `transparencyLog`는 이름 대신 항목 번호를 결과의 `alerts`에 적습니다.
+
+`signArtifact`와 `transparencyLog`는 파일의 내용을 검사하지 않습니다. 그래서 사건 목록이 아예 없는 EPCIS 문서, 사건이 없는 봉투, 사건이 없는 가린 파일도 `NO_EVENTS`로 알립니다.
 
 <a id="trace"></a>
 ### 출하 추적(`trace`, `statusBasis`)
@@ -337,8 +340,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|---|
 | `ANOMALIES_FOUND` | 이상 후보가 있습니다. | `anomalies`의 값과 시각 |
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
-| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
-| `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
+| `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정과 성분이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
+| `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이나 이름을 알 수 없는 측정이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
@@ -346,7 +349,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `SENSOR_AGGREGATE_NOT_POINT` | 평균, 최솟값, 최댓값, 백분위만 있는 보고라 이상 후보를 찾을 때 쓰지 않습니다. | `--min`, `--max` 사용 |
 | `SENSOR_POINT_TIME_UNRESOLVED` | 잰 기간만 있고 잰 시각이 없는 값이라 이상 후보를 찾을 때 쓰지 않습니다. | 잰 시각을 적거나 `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
-| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. 측정 종류의 이름이 표준에 없고 접두사도 선언하지 않았으면 [그 측정일 수 있으므로](sensor-benchmark.md#sensor-reference) 여기에 셉니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건, 측정 종류의 철자 |
+| `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. 측정 종류의 이름이 표준에 없고 보낸 쪽이 따로 정한 이름이라는 근거도 없으면 [그 측정일 수 있으므로](sensor-benchmark.md#sensor-reference) 여기에 셉니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건, 측정 종류의 철자 |
 | `UNRESOLVED_CORRECTIONS` | 취소된 측정값을 대신할 새 기록이 파일에 없습니다. 한계를 주었으면 판정은 `within`이 되지 않습니다. | 빠진 파일 |
 | `SENSOR_REPORTED_ALARM`, `SENSOR_REPORTED_ERROR` | 센서가 스스로 경보나 오류를 알렸습니다. 오류로 표시한 값은 쓰지 않습니다. | 센서와 그 시각의 물건 |
 | `SENSOR_REPORTED_OTHER` | 센서가 표준에 없는 낱말로 상태를 알렸습니다. 경보인지 이 도구는 모릅니다. | 센서 제조사의 설명 |
@@ -489,7 +492,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `convertUnit` | `INCOMPATIBLE_DIMENSION`, `INCOMPATIBLE_MEASUREMENT` | 길이와 무게처럼 서로 다른 양이거나, 단위는 같아 보여도 재는 것이 다릅니다. |
 | `convertUnit` | `AFFINE_RATIO_DISALLOWED` | `--no-affine`을 주었는데 섭씨·화씨처럼 0의 자리가 다른 단위입니다. |
 | `convertUnit` | `BELOW_ABSOLUTE_ZERO` | 절대 영도보다 낮은 온도입니다. |
-| `convertUnit` | `OUT_OF_RANGE` | 값이 너무 크거나 작아 환산할 수 없습니다. 답으로 냈다면 무한대가 되거나, 0이 아닌 양이 0이 됩니다. |
+| `convertUnit` | `OUT_OF_RANGE` | 값이 너무 크거나 작아 환산할 수 없습니다. 답으로 냈다면 무한대가 되거나, 0이 아닌 양이 0이 되거나, 0에 너무 가까워 뒷자리가 사라집니다. |
 | `dl` | `CheckDigitMismatch`, `InvalidIdentifier` | 검증 숫자가 틀렸거나 자릿수나 글자가 맞지 않습니다. |
 | `dl` | `GcpLengthRequired` | URN으로 바꾸려면 회사 코드의 길이가 필요합니다. |
 | `dl` | `UnsupportedScheme`, `UnsupportedDomain` | 이 도구가 바꾸지 않는 종류의 번호나 도메인입니다. |
