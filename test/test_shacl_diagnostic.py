@@ -313,6 +313,10 @@ class DatasetRules(unittest.TestCase):
             ("entries that are no events", [good, capture(event(2), "text", 5)], "EVENT_NOT_READ"),
             ("eventID is a number", [good, capture(event(eventID=1))], "EVENT_NOT_READ"),
             ("goods that are no list", [good, capture(event(2, epcList=CASE))], "EVENT_NOT_READ"),
+            ("a number among the goods", [good, capture(event(2, epcList=[CASE, 5]))], "EVENT_NOT_READ"),
+            ("an amount of nothing", [good, capture(event(2, quantityList=[{"quantity": 5}]))], "EVENT_NOT_READ"),
+            ("correctiveEventIDs is a text", [capture(event(), event(errorDeclaration={**WRONG, "correctiveEventIDs": ID + "2"})), good], "EVENT_NOT_READ"),
+            ("no context of EPCIS 2.0", [good, {**good, "@context": {"@vocab": "https://example.org/ns#"}}], "CONTEXT_NOT_READ"),
             ("an event with its own context", [good, capture({"@context": {"a": "https://example.org/ns#"}, **event()})], "EVENT_NOT_READ"),
             ("no event has an eventID", [capture(event(eventID=None)), capture(event(eventID=None, bizStep="packing"))], "NO_EVENT_ID"),
         ):
@@ -322,6 +326,29 @@ class DatasetRules(unittest.TestCase):
         self.assertEqual(reasons, ["SAME_DOCUMENT_TWICE"])
         self.assertEqual([x["reason"] for x in mod.inspect_dataset([good])["notices"]], ["ONE_DOCUMENT"])
         self.assertEqual([x["reason"] for x in mod.inspect_dataset([good, capture(event(2, bizStep="packing"))])["notices"]], ["NO_EVENT_IN_TWO_DOCUMENTS"])
+
+    def test_a_name_whose_prefix_is_not_declared_is_said(self):
+        # Compared as plain text, the second version of the event was one that no other file has.
+        base, partner = "https://example.org/e/", "https://partner.example/context.jsonld"
+        other = event(eventID="ex:1", bizStep="packing")
+        conflict, borrowed = ["EVENT_CONFLICT"], ["IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT"]
+
+        def linked(address, *events):
+            return {**capture(*events), "@context": [CTX, address]}
+
+        self.assertEqual(self.said(capture(event(eventID="ex:1"), ex=base), capture(other)), ("violation", conflict, [], borrowed))
+        self.assertEqual(self.said(capture(event(eventID="ex:1"), ex=base), linked(partner, other)), ("violation", conflict, [], borrowed))
+        self.assertEqual(self.said(capture(event(eventID=base + "1")), linked(partner, other)), ("incomplete", [], [], ["IDENTIFIER_PREFIX_NOT_READ"]))
+        self.assertEqual(self.said(capture(event(eventID="b:1"), a="https://example.org/", b="a:e/"), capture({**other, "eventID": base + "1"})), ("violation", conflict, [], []))
+        # A field that one file declares and the other one takes from a context that is not read.
+        own = event(**{"x:note": "a"})
+        self.assertEqual(self.said(capture(own, x="https://partner.example/ns#"), linked(partner, own)), ("incomplete", [], [], borrowed))
+        self.assertEqual(self.said(linked(partner, own), linked(partner + "2", own)), ("incomplete", [], [], ["UNDECLARED_PREFIX"]))
+        # Nothing to say: one context for all, a scheme of one's own, and an address that no name needs.
+        clean = ("no_violation", [], [], [])
+        self.assertEqual(self.said(linked(partner, own), linked(partner, event(2, **{"x:note": "b"}))), clean)
+        self.assertEqual(self.said(capture(event(readPoint={"id": "acme:door-1"}), ex=base), capture(event(2, readPoint={"id": "acme:door-1"}))), clean)
+        self.assertEqual(self.said(linked(partner, event()), capture(event(2))), clean)
 
     def test_receipts_find_their_shipment_by_pallet_lot_and_spelling(self):
         pack = event(5, type="AggregationEvent", epcList=None, parentID=PALLET, childEPCs=[CASE], action="ADD", bizStep="packing", eventTime="2026-12-26T11:00:00Z")
