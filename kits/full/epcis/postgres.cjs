@@ -138,22 +138,22 @@ function database({ db, plant, pgBin, password = process.env.PGPASSWORD, transpo
   const count = (window, effective = false) => execute('SELECT count(*) FROM ' + history +
     (effective ? ' AND effective' : '') + within(window));
 
+  // What the documents of the plant declared. Many events share a few of them.
+  const declarations = '(SELECT DISTINCT prefixes FROM ' + history + " AND prefixes <> '{}') h";
   // An identifier can have a prefix that no document in the answer declares and
   // another document of the plant does. The answer needs its address too.
   async function withPrefixes(found, events) {
     const names = new Set([...JSON.stringify(events).matchAll(/"([^":/?#\s\\]+):(?!\/\/)/g)].map(m => m[1])
       .filter(name => !NO_PREFIX.test(name) && !Object.hasOwn(PREDECLARED, name) && !Object.hasOwn(found || {}, name)));
     if (!names.size) return found;
-    const more = await execute("SELECT coalesce(jsonb_object_agg(p.key, p.value), '{}') FROM (SELECT prefixes FROM " + history +
-      " AND prefixes <> '{}') h, jsonb_each(h.prefixes) p WHERE p.key IN (SELECT jsonb_array_elements_text(" + jsonValue([...names]) + '))');
+    const more = await execute("SELECT coalesce(jsonb_object_agg(p.key, p.value), '{}') FROM " + declarations + ", jsonb_each(h.prefixes) p WHERE p.key IN (SELECT jsonb_array_elements_text(" + jsonValue([...names]) + '))');
     return Object.keys(more).length ? { ...more, ...found } : found;
   }
   // An event with such a prefix does not say what the full address stands for,
   // so the search names both spellings.
   const spelled = core => (Object.keys(core).some(k => IDENTIFIERS.test(k))
     ? "(SELECT jsonb_object_agg(c.key, CASE WHEN c.key ~ '" + IDENTIFIERS.source + "' THEN c.value || coalesce((SELECT jsonb_agg(DISTINCT p.key || ':' || substr(v.value, length(p.base) + 1)) " +
-      'FROM jsonb_array_elements_text(c.value) v, (SELECT DISTINCT x.key, x.value AS base FROM (SELECT prefixes FROM ' + history + " AND prefixes <> '{}') h, " +
-      "jsonb_each_text(h.prefixes) x) p WHERE starts_with(v.value, p.base) AND length(v.value) > length(p.base)), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
+      'FROM jsonb_array_elements_text(c.value) v, (SELECT DISTINCT x.key, x.value AS base FROM ' + declarations + ", jsonb_each_text(h.prefixes) x) p WHERE starts_with(v.value, p.base) AND length(v.value) > length(p.base)), '[]') ELSE c.value END) FROM jsonb_each(" + jsonValue(core) + ') c)'
     : jsonValue(core));
 
   return {
