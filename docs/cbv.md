@@ -101,7 +101,7 @@ node scripts/epcis.cjs contracts verifyReceipt --receipt receipt.json --file kit
 
 `--file`을 주면 문서 해시를 대조하고 **지금 설치된 규칙으로 검사를 다시 실행**합니다. 검증 기록은 검사 코드의 해시도 담으므로 **그 코드가 바뀐 버전에서 확인하면 `code`로 어긋나고 종료 코드 2입니다.** 이때 `checks.verdict`가 `reproduced`이면 지금 버전에서도 이 문서의 판정은 같다는 뜻입니다. 주석만 고쳐도 파일 해시는 달라집니다. 정해진 필드 밖의 내용이 섞인 검증 기록은 `unknownField`로 거절합니다. `limits`는 안내문이라 원본과 대조하지 않습니다. 일치하면 종료 코드 0, 하나라도 어긋나면 2입니다.
 
-검증 기록에 적힌 합격 여부는 `verifyReceipt`의 `verdict.valid`에 나옵니다. 기록은 온전한데 판정이 불합격이면 `RECORDED_VERDICT_FAILED`로 알리고, 종료 코드는 0입니다.
+검증 기록에 적힌 합격 여부는 `verifyReceipt`의 `verdict.valid`에 나옵니다. 기록은 온전한데 판정이 불합격이면 `RECORDED_VERDICT_FAILED`로 알리고, 종료 코드는 0입니다. 검사한 사건의 수는 `verdict.events`에 나옵니다. 0이면 아무것도 확인하지 않은 기록이므로 `RECORDED_VERDICT_EMPTY`로 알립니다. 이런 문서로 검증 기록을 만들면 `cbv validate --receipt`와 `contracts validationReceipt`가 모두 `NO_EVENTS`를 알리고 3으로 끝납니다.
 
 **해시로 알 수 없는 것도 있습니다.** 기본은 서명이 없어서 내용을 고친 사람이 `digest`까지 다시 계산할 수 있습니다. 이렇게 고친 검증 기록은 `--file` 없이는 `valid: true`이고 종료 코드 0입니다. 그래서 원본도, 확인한 서명도 없으면 `RECEIPT_NOT_CONFIRMED`로 검토를 요청합니다. 서명은 `contracts validationReceipt --sign-key`로 붙이고 `contracts verifyReceipt --verify-key`로 확인합니다([사용법](signing.md#sign)). `cbv validate --receipt`는 서명 옵션을 받지 않습니다.
 

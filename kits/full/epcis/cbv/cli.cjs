@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { check } = require('../profile.cjs');
 const { readJSON, receiptText, reviewLine } = require('../input.cjs');
+const { isEmpty } = require('../dte.cjs');
 const { entries, groups, summary, lookup } = require('./catalog.cjs');
 const { normalize } = require('./fields.cjs');
 const { review } = require('./review.cjs');
@@ -21,7 +22,7 @@ const HELP = [
   '  epcis cbv demo [--out new.html]',
   'Groups • ' + groups.join(', '),
   'Validation defaults to compliant. Only a separate normalize command changes spellings.',
-  'Exit 0 success, 2 validation errors, unknown lookup or party on hold, 1 usage or input error.',
+  'Exit 0 success, 2 validation errors, unknown lookup or party on hold, 3 no event to check, 1 usage or input error.',
 ].join('\n');
 
 const flags = {
@@ -34,18 +35,21 @@ function output(value, ok = true) {
   console.log(JSON.stringify(value, null, 2));
 }
 
-function validate(docs, mode, options = {}) {
-  if (!options.receipt) {
-    const result = review(docs, mode);
-    if (!result.events) process.exitCode = 3; // nothing was checked
-    return output(result, result.valid);
-  }
-  const result = validationReceipt(docs, mode, { ...(options.mask ? { mask: true, maskOptions: options.maskOptions } : {}) });
-  const text = receiptText(result);
+// The line for a document without an event, where the output has no place for it.
+const sayEmpty = (empty, more = []) => {
+  const alerts = [...(empty ? [{ reason: 'NO_EVENTS' }] : []), ...more];
+  reviewLine({ alerts, reviewRequired: alerts.length > 0 });
+};
+
+// Prints a verdict, or a receipt of it, for cbv validate, validate --cbv and
+// contracts validationReceipt. They must not answer differently.
+function validate(docs, mode, { receipt, ...options } = {}) {
+  const result = receipt ? validationReceipt(docs, mode, options) : review(docs, mode);
+  const text = receipt ? receiptText(result) : JSON.stringify(result, null, 2);
   if (!result.valid) process.exitCode = 2;
-  else if (!result.receipt.verdict.events) process.exitCode = 3;
+  else if (!result.events) process.exitCode = 3; // nothing was checked
   console.log(text);
-  if (result.receipt.masked) reviewLine(result.receipt.masked);
+  sayEmpty(!result.events, result.receipt?.masked?.alerts);
 }
 
 function run(argv) {
@@ -97,7 +101,11 @@ function run(argv) {
       ...(opts['allow-guessable'] ? { allowGuessable: true } : {}) } });
   }
   check(files.length === 1, 'file', 'supply exactly one document');
-  if (command === 'normalize') return output(normalize(readJSON(files[0]), opts.to));
+  if (command === 'normalize') {
+    const doc = normalize(readJSON(files[0]), opts.to);
+    output(doc);
+    return sayEmpty(isEmpty(doc));
+  }
   check(opts.mapping && opts.entity, 'party', 'supply --mapping and --entity');
   const result = matchParty(readJSON(files[0]), readJSON(opts.mapping), readJSON(opts.entity));
   return output(result, result.matched);

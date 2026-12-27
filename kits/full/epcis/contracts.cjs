@@ -496,7 +496,7 @@ function lotCooccurrence(documents, options = {}) {
     (contentKeyOrder ? compareText(tailKey(x.evidenceEventIDs), tailKey(y.evidenceEventIDs)) : 0));
 
   // A source or destination of a type that nobody can read is not among the suppliers.
-  const noted = notedAbout(h, events, {
+  const noted = notedAbout(h, events, { NO_EVENTS: () => 'alert',
     IDENTIFIER_PREFIX_NOT_READ: near => near && 'alert',
     UNDECLARED_PREFIX: (near, where) => near && /\.(?:source|destination)List\[\d+\]\.type$/.test(where) && 'alert',
   }, scope?.alerts);
@@ -798,7 +798,7 @@ function identifierRetirementChain(input = {}, options = {}) {
     } else {
       const h = history(docs);
       // What can hide an event, or which event another one names.
-      ({ alerts } = passOn(h, () => false, {
+      ({ alerts } = passOn(h, () => false, { NO_EVENTS: () => 'alert',
         IDENTIFIER_PREFIX_NOT_READ: (near, where) => /\.(?:eventID|correctiveEventIDs\[\d+\])$/.test(where) && 'alert',
         IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: (near, where) => /\.(?:eventID|errorDeclaration)$/.test(where) && 'alert' }));
       const byId = new Map();

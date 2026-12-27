@@ -402,11 +402,13 @@ function auditUnitCodes(codes) {
 function auditDocumentUnits(documents) {
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one EPCIS document', 'InvalidInput');
   const occurrences = [];
+  let read = 0;
   const add = (code, eventID, field) => {
     occurrences.push({ eventID, field, ...auditUnitCode(code) });
   };
   for (const doc of documents) {
     const events = validateDocument(doc, true);
+    read += events.length;
     for (const ev of events) {
       for (const listName of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
         (ev[listName] || []).forEach((q, idx) => {
@@ -425,8 +427,9 @@ function auditDocumentUnits(documents) {
   return {
     schema: 'epcis/unit-audit/1.0',
     mode: 'documents',
-    ok: !hasDeprecated,
-    reviewRequired: hasDeprecated || summary.unreviewed > 0,
+    ok: read ? !hasDeprecated : null,
+    reviewRequired: !read || hasDeprecated || summary.unreviewed > 0,
+    ...(read ? {} : { alerts: [{ reason: 'NO_EVENTS', detail: 'there is no event in the input, so no unit was looked at' }] }),
     total: occurrences.length,
     summary,
     occurrences,

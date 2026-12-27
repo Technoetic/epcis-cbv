@@ -10,13 +10,13 @@ const { compile, queryDocument } = require('./query.cjs');
 const {
   toDigitalLink, toUrn, translate, inspectIdentifier, schemes,
 } = require('./digitallink.cjs');
-const { wrapDte, verifyDte, maskEvents, verifyConnectivity } = require('./dte.cjs');
+const { wrapDte, verifyDte, maskEvents, verifyConnectivity, isEmpty } = require('./dte.cjs');
 const { readSecretFile, writeSecretFile } = require('./masking.cjs');
 const {
   asWarnings, disclosureForLocalQuery,
   lotCooccurrence, identifierRetirementChain, sensorTraceAnomaly, lineageLeadTime,
 } = require('./contracts.cjs');
-const { runConformance, validationReceipt, verifyReceipt, openReceipt, blastRadius } = require('./assurance.cjs');
+const { runConformance, verifyReceipt, openReceipt, blastRadius } = require('./assurance.cjs');
 const { withdrawalImpact } = require('./withdrawal.cjs');
 const { evidenceCoverage, tableReport } = require('./evidence.cjs');
 const { weightedBlastRadius, judge, checkJudgment } = require('./lineage.cjs');
@@ -26,6 +26,7 @@ const {
   transparencyConsistencyProof, verifyTransparencyConsistency,
 } = require('./transparency.cjs');
 const { auditUnitCodes, auditDocumentUnits, convertUnit } = require('./cbv/unit-convert.cjs');
+const { validate } = require('./cbv/cli.cjs');
 const { statusBasis } = require('./basis.cjs');
 const { commands, accepted } = require('./options.cjs');
 
@@ -38,6 +39,13 @@ function output(value) {
 // A file that somebody has to read back with this tool later.
 function outputFile(value, what) {
   console.log(receiptText(value, what, 'use fewer documents at a time'));
+}
+
+// Names the EPCIS documents without an event among the files. For answers that
+// are right without them and have no place to say it.
+function reviewEmpty(files) {
+  const empty = files.filter(x => isEmpty(x.doc)).map(x => x.file), more = empty.length - 5;
+  reviewLine({ reviewRequired: empty.length > 0, alerts: [{ reason: 'NO_EVENTS (' + empty.slice(0, 5).join(', ') + (more > 0 ? ' and ' + more + ' more' : '') + ')' }] });
 }
 
 // A report that can miss something: one line on stderr, and exit 2 if asked.
@@ -261,8 +269,8 @@ function runDte(args) {
     check(opts.id, 'id', 'supply --id <credential URI>', 'InvalidInput');
     check(opts.issuer, 'issuer', 'supply --issuer <DID>', 'InvalidInput');
     check(opts['issuer-name'], 'issuer-name', 'supply --issuer-name <name>', 'InvalidInput');
-    const docs = readFiles(reps.file).map(x => x.doc);
-    const credential = wrapDte(docs, {
+    const files = readFiles(reps.file);
+    const credential = wrapDte(files.map(x => x.doc), {
       id: opts.id, issuer: opts.issuer, issuerName: opts['issuer-name'],
       name: opts.name, validFrom: opts['valid-from'], validUntil: opts['valid-until'],
       untpContext: opts['untp-context'],
@@ -270,6 +278,7 @@ function runDte(args) {
       ...signingOptions(opts),
     });
     outputFile(credential, 'envelope');
+    reviewEmpty(files);
     return;
   }
   if (sub === 'verify') {
@@ -318,7 +327,7 @@ function runDte(args) {
     const result = verifyConnectivity(masked, candidates, maskOptions(opts));
     output(result);
     reviewLine(result);
-    if (!result.linked) process.exitCode = 2;
+    if (!result.linked) process.exitCode = result.alerts.some(x => x.reason === 'NO_EVENTS') ? 3 : 2;
     return;
   }
   throw new ProfileError('dte', names('dte'), 'InvalidInput');
@@ -340,15 +349,16 @@ function runContracts(args) {
     const manifest = readJSON(opts.manifest);
     // Preserve document slots: a missing or refused input is not an empty
     // export and must not shift subsequent source attribution.
-    const docs = readFiles(reps.file || [], 0, 16, file => {
+    const files = readFiles(reps.file || [], 0, 16, file => {
       try { return readJSON(file); }
       catch (error) {
         if (error instanceof ProfileError || ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(error.code)) return null;
         throw error;
       }
-    }).map(x => x.doc);
-    const report = require('./coverage.cjs').expectedEventCoverage(manifest, docs);
+    });
+    const report = require('./coverage.cjs').expectedEventCoverage(manifest, files.map(x => x.doc));
     output(report);
+    reviewEmpty(files);
     if (report.findings.length) process.exitCode = 2;
     else if (report.incompleteReasons.length) process.exitCode = 3;
     return;
@@ -377,12 +387,8 @@ function runContracts(args) {
     check(opts.mask || (opts['secret-file'] === undefined && !opts['allow-guessable']), 'mask',
       '--secret-file and --allow-guessable require --mask', 'InvalidInput');
     const docs = readFiles(reps.file || []).map(x => x.doc);
-    const result = validationReceipt(docs, opts.profile || 'compliant',
-      { ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
-    console.log(receiptText(result));
-    if (result.receipt.masked) reviewLine(result.receipt.masked);
-    if (!result.valid) process.exitCode = 2;
-    return;
+    return validate(docs, opts.profile || 'compliant',
+      { receipt: true, ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
   }
   if (name === 'verifyReceipt') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
@@ -402,6 +408,7 @@ function runContracts(args) {
     check(opts['sign-key'], 'sign-key', 'supply --sign-key <key.pem|jwk>', 'InvalidInput');
     const artifact = readReceipt(opts.file);
     outputFile(signDataIntegrity(artifact, signingOptions(opts)), 'signed file');
+    reviewEmpty([{ file: opts.file, doc: artifact }]);
     return;
   }
   if (name === 'verifyArtifact') {
@@ -422,12 +429,18 @@ function runContracts(args) {
     check(files.length <= 256, 'file', 'supply at most 256 artifacts per call', 'InvalidInput');
     const artifacts = files.map(readReceipt);
     const existingLog = opts['existing-log'] !== undefined ? readLog(opts['existing-log']) : undefined;
-    outputLog(() => createTransparencyLog(artifacts, {
-      ...(existingLog !== undefined ? { existingLog } : {}),
-      ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
-      ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
-      ...signingOptions(opts),
-    }));
+    const empty = artifacts.flatMap((doc, i) => (isEmpty(doc) ? [i] : []));
+    outputLog(() => {
+      const log = createTransparencyLog(artifacts, {
+        ...(existingLog !== undefined ? { existingLog } : {}),
+        ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
+        ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
+        ...signingOptions(opts),
+      });
+      return !empty.length ? log : { ...log, reviewRequired: true, alerts: [...(log.alerts || []),
+        { reason: 'NO_EVENTS', detail: 'these entries are EPCIS documents without an event; the log holds them, and they say nothing', count: empty.length,
+          examples: empty.slice(0, 5).map(i => ({ index: log.treeSize - artifacts.length + i })) }] };
+    });
     return;
   }
   if (name === 'transparencyReceipt') {
@@ -514,7 +527,8 @@ function runContracts(args) {
     }
     const result = auditDocumentUnits(readFiles(reps.file).map(x => x.doc));
     output(result);
-    if (!result.ok) process.exitCode = 2;
+    if (result.alerts) reviewLine(result);
+    if (!result.ok) process.exitCode = result.alerts ? 3 : 2;
     return;
   }
   if (name === 'statusBasis') {
@@ -658,12 +672,14 @@ function runContracts(args) {
     if (opts['event-id'] !== undefined) input.eventID = opts['event-id'];
     check(Object.keys(input).length > 0, 'contracts',
       'supply --identifier, --term or --event-id', 'InvalidInput');
-    const docs = reps.file && reps.file.length ? readFiles(reps.file).map(x => x.doc) : [];
-    const result = identifierRetirementChain(input, { documents: docs,
+    const files = reps.file && reps.file.length ? readFiles(reps.file) : [];
+    const result = identifierRetirementChain(input, { documents: files.map(x => x.doc),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}) });
     output(result);
     const { alerts = [] } = result.advisory || result;
     reviewLine({ alerts, reviewRequired: alerts.length > 0 });
+    // Only an event ID is looked for in the documents.
+    if (input.eventID === undefined && files.every(x => isEmpty(x.doc))) reviewEmpty(files);
     return;
   }
   if (name === 'queryWindowDisclosure') {

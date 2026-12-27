@@ -66,7 +66,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `alerts`의 `reason` | 무슨 일인가 | 할 일 |
 |---|---|---|
-| `NO_EVENTS` | 문서에 사건이 없습니다. 확인한 것이 없으므로 `validate`는 3으로 끝납니다. | 내보낸 프로그램의 기간과 조건 확인 |
+| `NO_EVENTS` | 문서에 사건이 없습니다. 명령마다 어떻게 끝나는지는 [아래](#no-events)에 있습니다. | 내보낸 프로그램의 기간과 조건 확인 |
 | `UNREAD_FIELD` | 사건 목록 옆에 이 도구가 읽지 않는 필드가 있습니다. | 사건이 그 안에 들어 있는지 확인 |
 | `UNREADABLE_IDENTIFIER` | GS1 번호처럼 보이지만 자릿수, 글자, 검증 숫자가 맞지 않습니다. `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름도 해당합니다. 적힌 글자 그대로 비교하므로 같은 물건의 다른 표기와 이어지지 않습니다. | 번호의 자릿수와 검증 숫자 |
 | `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기 |
@@ -99,6 +99,18 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `MASTER_DATA_NOT_READ` | 문서에 든 기준 정보(`epcisMasterData`)는 읽지 않습니다. |
 | `NAMESPACE_WITHOUT_ENDING` | 접두사의 주소가 `/`나 `#`로 끝나지 않습니다. 이름이 주소 끝에 바로 붙습니다. |
 | `PREFIX_NOT_A_SCHEME_NAME` | `x_p`처럼 밑줄이 든 접두사입니다. 이 도구는 읽지만 GS1의 JSON 스키마는 거부합니다. |
+
+<a id="no-events"></a>
+**사건이 없는 문서**는 표준에 맞는 문서라 오류가 아닙니다. 그러나 내보내는 조건이 틀렸을 때도 똑같이 생겼습니다. 그래서 어떤 명령도 이런 문서에 말없이 0으로 끝나지 않습니다. `NO_EVENTS`나, 찾는 것이 없다는 다른 이유(`ROOT_NOT_OBSERVED`, `NO_READINGS` 등)가 표준 오류에 나옵니다.
+
+| 명령 | 사건이 없는 문서만 주었을 때 | 종료 코드 |
+|---|---|---:|
+| `validate`, `cbv validate`, `validationReceipt`, `auditUnit`, `hash` | 확인한 것이 없습니다. | 3 |
+| `dte prove --original` | 가린 파일과 비교한 것이 없습니다. | 3 |
+| `dte wrap` | 봉투를 만들지 않습니다. 사건이 없는 봉투는 `dte verify`가 거절합니다. | 1 |
+| `dte mask`, `cbv normalize`, `signArtifact`, `transparencyLog` | 결과를 만들고 사건이 없다고 알립니다. | 0 |
+
+`dte wrap`에 사건이 든 파일을 함께 주면 봉투를 만들고, 빈 파일의 이름을 `NO_EVENTS` 뒤의 괄호에 적습니다.
 
 <a id="trace"></a>
 ### 출하 추적(`trace`, `statusBasis`)
@@ -482,7 +494,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `dl` | `UnsupportedScheme`, `UnsupportedDomain` | 이 도구가 바꾸지 않는 종류의 번호나 도메인입니다. |
 | `cbv lookup` | `UnknownTerm`, `WrongVocabulary` | 표준에 없거나 다른 종류의 용어입니다. |
 
-`auditUnit`의 `status`는 네 가지입니다. `active-reviewed`는 검토한 단위입니다. `deprecated`와 `marked-for-deletion`은 쓰지 말아야 할 코드이며 2로 끝납니다. `unreviewed`는 이 도구가 검토하지 않은 코드이며 0으로 끝나고 `reviewRequired`가 `true`입니다.
+`auditUnit`의 `status`는 네 가지입니다. `active-reviewed`는 검토한 단위입니다. `deprecated`와 `marked-for-deletion`은 쓰지 말아야 할 코드이며 2로 끝납니다. `unreviewed`는 이 도구가 검토하지 않은 코드이며 0으로 끝나고 `reviewRequired`가 `true`입니다. `--file`로 준 문서에 사건이 하나도 없으면 `ok`가 `null`이고 `NO_EVENTS`로 알리며 3으로 끝납니다. 사건은 있는데 단위 코드가 없으면 0입니다.
 
 `cbv party`는 조건이 하나라도 빠지면 연결을 보류하고 2로 끝납니다.
 
@@ -532,7 +544,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 원본의 일부만 든 봉투는 `SOURCE_SUBSET`으로 경고하고 0으로 끝납니다. 서명이 없는 봉투는 `UNSIGNED_ENVELOPE`로 알립니다.
 
-**가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다.
+**가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다. `--original`로 준 문서에 사건이 없으면 비교한 것이 없으므로 `NO_EVENTS`로 알리고 3으로 끝납니다.
 
 **검증 기록(`verifyReceipt`, `withdrawalImpact`)**
 
@@ -541,6 +553,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `RECEIPT_MISMATCH` | 검증 기록이 문서나 자기 해시와 맞지 않습니다. 어느 부분인지는 `mismatches`에 있습니다([설명](cbv.md#receipt)). | 2 |
 | `RECEIPT_NOT_CONFIRMED` | 문서와 비교하지도, 서명을 확인하지도 않았습니다. `--file`이나 `--verify-key`를 주세요. | 0 |
 | `RECORDED_VERDICT_FAILED` | 검증 기록에 적힌 판정이 불합격입니다. `valid`는 검증 기록에 관한 값이고 문서에 관한 값이 아닙니다. | 0 |
+| `RECORDED_VERDICT_EMPTY` | 사건이 없는 문서의 검증 기록입니다. 검증 기록은 온전하지만 확인한 사건이 없습니다. 사건 수는 `verdict.events`에 있습니다. | 0 |
 | `RECORDED_VERDICT_NOT_READABLE` | 검증 기록에서 합격 여부를 읽을 수 없습니다. | 0 |
 | `REPORT_NOT_COMPARED` | 검증 기록을 둘러싼 보고서의 일부를 비교하지 못했습니다. `receipt.verdict`를 읽으세요. | 0 |
 | `OLDER_MASK` | 옛 버전이 가린 파일이라 숨겨야 할 필드가 보일 수 있습니다. 남에게 주지 마세요. | 0 |
@@ -574,6 +587,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `INVALID_RECEIPT`, `INVALID_ARTIFACT`, `INVALID_RECORDED_AT`, `INVALID_LEAF_HASH`, `INVALID_ROOT_HASH`, `INVALID_AUDIT_PATH`, `INVALID_CONSISTENCY_PROOF`, `INVALID_CONSISTENCY_PATH`, `INVALID_OLD_ROOT`, `INVALID_NEW_ROOT`, `UNSUPPORTED_HASH_ALGORITHM` | 증명 파일이나 준 값의 형식이 틀렸습니다. | 2 |
 | `TREE_HEAD_NOT_SIGNED` | 만든 로그에 서명이 없습니다. 받는 쪽은 믿을 근거를 따로 받아야 합니다. | 0 |
 | `EXISTING_LOG_NOT_SIGNED` | 서명한 적이 없는 로그에 처음 서명했습니다. 전에 든 항목이 바뀌지 않았는지는 알 수 없습니다. | 0 |
+| `NO_EVENTS` | 이번에 넣은 파일 가운데 사건이 없는 EPCIS 문서가 있습니다. `examples`의 `index`가 그 항목의 번호입니다. 로그는 만듭니다. | 0 |
 
 `notices`는 여러분이 준 값에 기대는 부분을 알려 줍니다. `TREE_SIZE_NOT_STATED`는 항목 번호와 항목 수가 파일에 적힌 말일 뿐이라는 뜻입니다. `RECORDED_TIME_RESTS_ON_ROOT`와 `RECORDED_TIME_NOT_PROTECTED`는 기록 시각을 대표값의 출처만큼만 믿을 수 있거나, 옛 로그 형식이라 보호하지 않는다는 뜻입니다. `ENTRY_NOT_CHECKED`는 로그에 든 파일 자체의 서명이나 기간은 확인하지 않았다는 뜻입니다. `ROOTS_FROM_CALLER`는 두 대표값을 여러분이 준 그대로 믿었다는 뜻입니다.
 
