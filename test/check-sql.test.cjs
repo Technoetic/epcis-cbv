@@ -148,6 +148,7 @@ test('T15 judges every connection, and says so when it cannot read one', () => {
 });
 
 const wal = "import os, sqlite3\nos.makedirs('d', exist_ok=True)\nc = sqlite3.connect('d/x')\nc.execute('PRAGMA journal_mode = WAL')\nc.execute('PRAGMA busy_timeout = 5000')\nc.execute('BEGIN IMMEDIATE')";
+const two = (first, second) => `import os, sqlite3\nos.makedirs('d', exist_ok=True)\nc = sqlite3.connect('d/x'${first})\nc.execute('PRAGMA journal_mode = WAL')\nc.execute('BEGIN IMMEDIATE')\nd = sqlite3.connect('d/x'${second})`;
 const parent = 'CREATE TABLE prod.log (id int, at timestamptz) PARTITION BY RANGE (at);\n';
 const calibration = 'CREATE TABLE master.equipment_calibrations (equip_id bigint, valid_period tstzrange);\n';
 const SHIPPED = 'CREATE TABLE mes.shipments (shipment_id uuid, customer_name text);\n';
@@ -242,6 +243,8 @@ test('the other controls read other spellings of the same thing', () => {
     ['T13', 'pass', 'warning in a comment', py("# never SET LOCAL app.plant_id = %s\ncur.execute(\"SELECT set_config('app.plant_id', %s, true)\", (p,))")],
     ['T14', 'pass', 'all four', py(wal)],
     ['T14', 'fail', 'busy_timeout = 0', py(wal.replace('5000', '0'))],
+    ['T14', 'pass', 'each connection with its own time', py(two(', timeout=5', ', timeout=5'))],
+    ['T14', 'fail', 'only the second connection has a time', py(two('', ', timeout=5'))],
     ['T14', 'fail', 'module under another name', py("import sqlite3 as db\nc = db.connect('x')\nc.execute('INSERT INTO t VALUES (1)')")],
     ['T14', 'not_checked', 'SQLite in JavaScript', [F('src/buffer.js', "require('better-sqlite3')('x').exec('INSERT INTO q VALUES (1)');")]],
     ['T16', 'pass', 'own names, sound', tenant(SITE)],

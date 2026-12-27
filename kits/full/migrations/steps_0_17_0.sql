@@ -1,4 +1,4 @@
--- The changes of database schema 0.16. Do not run this file directly: it is the
+-- The changes of database schema 0.17. Do not run this file directly: it is the
 -- last part of from_0_1_0.sql, from_0_2_0.sql and from_0_3_0.sql, which open the
 -- transaction. Everything here may run again without changing anything.
 
@@ -56,7 +56,7 @@ BEGIN
     ALTER TABLE trace.quality_holds DROP CONSTRAINT IF EXISTS quality_holds_hold_code_key;
 END $holds$;
 
--- Kits before 0.16 made this role in every installation. It can act as the owner
+-- Kits before 0.17 made this role in every installation. It can act as the owner
 -- of all tables, the audit ledger included. Another database on this server may
 -- use it, so this only reports.
 DO $partman$
@@ -69,4 +69,4 @@ BEGIN
     END IF;
 END $partman$;
 
-COMMENT ON SCHEMA trace IS 'EPCIS & CBV Full kit, database schema 0.16';
+COMMENT ON SCHEMA trace IS 'EPCIS & CBV Full kit, database schema 0.17';

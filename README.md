@@ -1,7 +1,7 @@
 # EPCIS & CBV
 
 <div align="center">
-  <a href="https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.15.0"><img src="docs/art/badge-release.svg" alt="릴리스 v0.15.0"></a>
+  <a href="https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.17.0"><img src="docs/art/badge-release.svg" alt="릴리스 v0.17.0"></a>
   <a href="docs/pg17-adaptation.md"><img src="docs/art/badge-pg17.svg" alt="PostgreSQL 17 네이티브"></a>
   <a href="docs/controls.md"><img src="docs/art/badge-controls.svg" alt="24개 정적 통제 항목"></a>
   <a href="#profiles"><img src="docs/art/badge-profiles.svg" alt="Full 15개 및 Lite 3개 핵심 테이블 프로파일"></a>
@@ -30,7 +30,7 @@ node scripts/epcis.cjs demo --out r7.html
 
 **이런 일에는 맞지 않습니다:** XML 파일 읽기, 여러 회사가 접속하는 EPCIS 서버 운영, GS1 인증. [읽을 수 있는 것과 없는 것](#scope)에 대신 쓸 도구를 적었습니다.
 
-[설치](#install) · [처음 해 보기](#first-run) · [결과 읽는 법](#results) · [읽을 수 있는 것](#scope) · [데이터베이스 키트](#profiles) · [명령 모음](#commands) · [버전별 변경](docs/whats-new.md) · [English](#english)
+[설치](#install) · [처음 해 보기](#first-run) · [결과 읽는 법](#results) · [읽을 수 있는 것](#scope) · [데이터베이스 키트](#profiles) · [명령 모음](#commands) · [기록 완전성](docs/expected-event-coverage.md) · [SHACL 진단](docs/shacl-diagnostic.md) · [버전별 변경](docs/whats-new.md) · [English](#english)
 
 <a name="install"></a>
 
@@ -39,11 +39,11 @@ node scripts/epcis.cjs demo --out r7.html
 Node.js 22.16 이상과 Git이 필요합니다. 추가 npm 패키지는 없습니다. **설치하지 않고 써도 됩니다.** 저장소를 받으면 아래 [처음 해 보기](#first-run)를 바로 실행할 수 있습니다.
 
 ```text
-git clone --branch v0.15.0 https://github.com/Technoetic/EPCIS-CBV.git
+git clone --branch v0.17.0 https://github.com/Technoetic/EPCIS-CBV.git
 cd EPCIS-CBV
 ```
 
-Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.15.0)에서 `epcis-0.15.0.zip`을 받아 풀고 그 폴더에서 실행합니다. 설치 없이 구경만 하려면 브라우저로 여는 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.15.0/epcis-cbv-v0.15.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.15.0/epcis-r7-v0.15.0.html)을 받으세요.
+Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.17.0)에서 `epcis-0.17.0.zip`을 받아 풀고 그 폴더에서 실행합니다. 설치 없이 구경만 하려면 브라우저로 여는 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.17.0/epcis-cbv-v0.17.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.17.0/epcis-r7-v0.17.0.html)을 받으세요.
 
 AI 에이전트에서 쓰려면 플러그인으로 등록합니다.
 
@@ -57,7 +57,7 @@ claude plugin install epcis@epcis-local
 **Codex**
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.15.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.17.0
 codex plugin add epcis@epcis-local
 ```
 
@@ -217,7 +217,7 @@ node scripts/epcis.cjs scaffold --project ../my-mes-db --profile full --out trac
 node scripts/epcis.cjs check --project ../my-mes-db --profile full --fail-on-finding
 ```
 
-설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. Full은 월별 파티션을 [매일 준비하는 작업](docs/upgrade-0.2.md#partitions)을 등록해야 합니다. 이미 쓰고 있는 데이터베이스는 파일만 바꾸면 안 되고 [이전 스크립트](docs/upgrade-0.2.md#schema-016)를 실행해야 합니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
+설치 순서, 바꿀 값, 확인하는 명령은 결과 폴더의 `README.md`에 있습니다. Full은 월별 파티션을 [매일 준비하는 작업](docs/upgrade-0.2.md#partitions)을 등록해야 합니다. 이미 쓰고 있는 데이터베이스는 파일만 바꾸면 안 되고 [이전 스크립트](docs/upgrade-0.2.md#schema-017)를 실행해야 합니다. 대상 폴더의 `.pg-traceability/manifest.json`에는 복사한 파일의 크기와 SHA-256이 남고, 다시 만들어도 앞선 목록은 `manifest-<시각>.json`으로 남습니다. 같은 이름의 파일이 있으면 멈추며, 덮어쓰려면 `--force`를 줍니다. 결과 폴더나 그 위 폴더가 심볼릭 링크나 정션이면 `--force`를 줘도 만들지 않습니다.
 
 > [!WARNING]
 > `ops/`의 설정은 예시입니다. `REPLACE_WITH_…`로 적힌 비밀번호와 키, 예시 주소 `10.10.20.x`, `keepalived.conf`의 `auth_pass`를 현장 값으로 바꾸기 전에는 쓰지 마세요.
@@ -439,6 +439,7 @@ EPCIS-CBV/
 │   ├── cbv.md                     ← 어휘 검사, 검증 기록, 단위
 │   ├── controls.md                ← 24개 점검 항목
 │   ├── epcis.md                   ← 추적, 조회, DB 저장, 로컬 HTTP
+│   ├── expected-event-coverage.md ← 기대한 사건 수와 실제 기록 대조
 │   ├── pg17-adaptation.md         ← PostgreSQL 17에 맞춘 선택과 이유
 │   ├── references.md              ← 표준과 참고한 연구
 │   ├── releases/                  ← 버전별 릴리스 안내
@@ -446,6 +447,7 @@ EPCIS-CBV/
 │   ├── rename.md                  ← 설치, 갱신, 제거, 옛 이름에서 옮기기
 │   ├── results.md                 ← 결과, 종료 코드, 파일 저장
 │   ├── sensor-benchmark.md        ← 센서 탐지 방식 비교
+│   ├── shacl-diagnostic.md        ← GS1 SHACL 파일로 하는 별도 진단
 │   ├── signing.md                 ← 서명, 투명성 로그, 식별자 가리기
 │   ├── upgrade-0.2.md             ← 키트 설치와 MES 계보 연결
 │   └── whats-new.md               ← 버전별로 달라진 점
@@ -464,11 +466,14 @@ EPCIS-CBV/
 │   ├── benchmark-sensor.cjs       ← 센서 탐지 방식 비교
 │   ├── verify-cbv.cjs             ← CBV 판정 40건 재현
 │   ├── verify-planted.cjs         ← 심은 오류를 시험이 잡는지 확인
+│   ├── planted-modules.json       ← 오류를 심을 파일의 목록
 │   ├── verify-epcis.cjs           ← DB 수집·조회와 로컬 HTTP 시험
+│   ├── capture-cases.cjs          ← DB 수집 시험에 쓰는 문서
 │   ├── verify-postgres.cjs        ← 시험용 DB 만들기, 시험, 정리
 │   ├── verify-scenarios.cjs       ← 회수와 시간 경계 시험
 │   ├── verify-edge.py             ← 현장 수집 프로그램 시험
 │   ├── verify-standards.py        ← GS1 공개 파일과 대조
+│   ├── verify-shacl.py            ← GS1 SHACL 파일로 하는 별도 진단
 │   └── verify-unit-table.py       ← 단위표를 UN/CEFACT·QUDT와 대조
 ├── skills/                        ← 에이전트 스킬 세 개(cbv, epcis, traceability)
 ├── test/                          ← 자동 시험

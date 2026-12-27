@@ -151,7 +151,7 @@ test('an unread name of another item is no reason to ask, in every spelling of t
 
 test('a field or term that this version does not read is named, with what to write', () => {
   const both = more => [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc(event('ObjectEvent', 1, plain(more)))))];
-  // Fields of GS1 are read since v0.16.0. Until then they were refused with this advice.
+  // Fields of GS1 are read since v0.17.0. Until then they were refused with this advice.
   for (const more of [{ action: 'ADD', ilmd: { 'cbvmda:lotNumber': 'L77' } }, { action: 'ADD', ilmd: { 'gs1:hasBatchLotNumber': 'L77' } }, { 'gs1:x': 1 }]) {
     assert.deepEqual(both(more), [null, null], JSON.stringify(more));
   }

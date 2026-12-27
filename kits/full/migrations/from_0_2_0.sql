@@ -1,4 +1,4 @@
--- Upgrade the stock v0.2.0 Full kit to database schema 0.16 as installation administrator.
+-- Upgrade the stock v0.2.0 Full kit to database schema 0.17 as installation administrator.
 -- First rehearse on a restored copy. Pause writers and back up the database.
 \set ON_ERROR_STOP on
 BEGIN;
@@ -19,5 +19,5 @@ END $check$;
 \ir ../sql/03_epcis.sql
 \ir ../sql/03_epcis_capture.sql
 \ir ../sql/03_epcis_query.sql
-\ir steps_0_16_0.sql
+\ir steps_0_17_0.sql
 COMMIT;

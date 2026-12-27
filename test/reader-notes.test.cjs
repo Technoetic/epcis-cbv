@@ -227,14 +227,15 @@ test('an older judgment is reported as made by another calculation, not as edite
 
 test('a report about one lot finds its events in every spelling', () => {
   const urn = { raw: 'urn:epc:class:lgtin:9521000.000000.RAW1', out: 'urn:epc:class:lgtin:9521000.000001.SCREW', site: 'urn:epc:id:sgln:9520123.45678.0' };
-  const report = { sensorElementList: [{ sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL' }] }] };
-  const events = (raw, out, site) => [event('TransformationEvent', 1, { inputQuantityList: [some(raw)], outputQuantityList: [some(out)], readPoint: { id: site }, ...report }),
+  const reading = { sensorReport: [{ type: 'Temperature', value: 4, uom: 'CEL' }] }, plain = { sensorElementList: [reading] };
+  const measured = { sensorElementList: [{ sensorMetadata: { deviceID: 'https://example.com/devices/1' }, ...reading }] };
+  const events = (raw, out, site, report = plain) => [event('TransformationEvent', 1, { inputQuantityList: [some(raw)], outputQuantityList: [some(out)], readPoint: { id: site }, ...report }),
     amounts(2, 'shipping', [some(out)], { readPoint: { id: site }, ...report }), amounts(3, 'inspecting', [some(item(0) + '/10/ELSE')], report)];
-  for (const docs of [[doc(events(RAW, BOUGHT, SHOP))], [doc(events(urn.raw, urn.out, urn.site))], [doc(events(RAW, urn.out, SHOP))]]) {
+  for (const spelled of [[RAW, BOUGHT, SHOP], [urn.raw, urn.out, urn.site], [RAW, urn.out, SHOP]]) {
     for (const root of [RAW, urn.raw]) {
-      const { stats, disclosure } = lotCooccurrence(docs, { root });
+      const { stats, disclosure } = lotCooccurrence([doc(events(...spelled))], { root });
       assert.deepEqual([stats, disclosure.warnings], [{ events: 2, contexts: 2, resources: 2, pairs: 1 }, []]);
-      assert.deepEqual(sensorTraceAnomaly(docs, { root }).series.map(s => s.points.length), [2]);
+      assert.deepEqual(sensorTraceAnomaly([doc(events(...spelled, measured))], { root }).series.map(s => s.points.length), [2]);
     }
   }
   // Two spellings of one place are one place, shown as it was written first.

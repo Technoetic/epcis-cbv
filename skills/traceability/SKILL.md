@@ -43,7 +43,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs" scaffold --project "<target-root>
 - The project folder must exist. Existing files stop the run; use `--force` only when the user asks for it. `manifestPath` points to `.pg-traceability/manifest.json` with the SHA-256 of each file. A second run keeps the earlier list and names it in `previousManifestPath`; a file whose SHA-256 differs from that list was changed on site.
 - Tell the user to replace `REPLACE_WITH_…` values, the example addresses `10.10.20.x` and `auth_pass` in `keepalived.conf`. Tell them to run `ops/partition_maintenance.sql` every day: the installation makes partitions for the next 24 months, and they do not grow by themselves.
 - `README.md` in the new folder has the order of installation and the values to replace. Point the user to it.
-- Copying does not migrate a database. The [upgrade guide](../../docs/upgrade-0.2.md#schema-016) names the one script for each Full schema since v0.1.0. Run it on a restored copy first, and replace the query files only after it: the new ones stop with an error on an old schema. A Lite database needs no script. Keep the demo seed out of real data.
+- Copying does not migrate a database. The [upgrade guide](../../docs/upgrade-0.2.md#schema-017) names the one script for each Full schema since v0.1.0. Run it on a restored copy first, and replace the query files only after it: the new ones stop with an error on an old schema. A Lite database needs no script. Keep the demo seed out of real data.
 
 Recall queries:
 

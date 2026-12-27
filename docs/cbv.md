@@ -318,7 +318,7 @@ python -m pip install -r test/requirements.txt
 python -B scripts/verify-standards.py --download --examples
 ```
 
-첫 명령은 합성 사례 50개의 판정과 오류 코드를 로컬에서 대조합니다. 마지막 명령은 [고정한 파일 목록과 SHA-256](../scripts/verify-standards.py)에 따라 참조 파일 6개와 [GS1 저장소의 예제 47개](https://github.com/gs1/EPCIS/tree/6f71468231838e424bb5dfa836e006e8dc69615c/JSON)를 가져와 검사합니다. 이미 파일이 있으면 `--download` 대신 `--local <폴더>`를 지정할 수 있습니다. 사용자 문서는 전송하지 않습니다.
+첫 명령은 합성 사례 50개의 판정과 오류 코드를 로컬에서 대조합니다. 마지막 명령은 [고정한 파일 목록과 SHA-256](../scripts/verify-standards.py)에 따라 참조 파일 7개와 [GS1 저장소의 예제 47개](https://github.com/gs1/EPCIS/tree/6f71468231838e424bb5dfa836e006e8dc69615c/JSON)를 가져와 검사합니다. 이미 파일이 있으면 `--download` 대신 `--local <폴더>`를 지정할 수 있습니다. 사용자 문서는 전송하지 않습니다.
 
 | 대조 대상 | 문서 수 | 발신 허용 | 수신 허용 |
 |---|---:|---:|---:|

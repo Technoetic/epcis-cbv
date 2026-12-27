@@ -335,6 +335,24 @@ function numberOpt(opts, key) {
 function runContracts(args) {
   check(args.length > 0, 'contracts', names('contracts'), 'InvalidInput');
   const name = args[0], rest = args.slice(1);
+  if (name === 'expectedEventCoverage') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const manifest = readJSON(opts.manifest);
+    // Preserve document slots: a missing or refused input is not an empty
+    // export and must not shift subsequent source attribution.
+    const docs = readFiles(reps.file || [], 0, 16, file => {
+      try { return readJSON(file); }
+      catch (error) {
+        if (error instanceof ProfileError || ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(error.code)) return null;
+        throw error;
+      }
+    }).map(x => x.doc);
+    const report = require('./coverage.cjs').expectedEventCoverage(manifest, docs);
+    output(report);
+    if (report.findings.length) process.exitCode = 2;
+    else if (report.incompleteReasons.length) process.exitCode = 3;
+    return;
+  }
   if (name === 'conformanceSuite') {
     parseArgs(rest, accepted('contracts', name));
     const result = runConformance();
@@ -701,10 +719,12 @@ function runContracts(args) {
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
     output(result);
+    const { limitCheck, reviewRequired } = result.advisory || result;
     reviewLine(result.advisory || result);
     // Stated limits give a verdict; the statistical signals alone do not.
-    const { limitCheck } = result.advisory || result;
     if (limitCheck) process.exitCode = { within: 0, exceeded: 2 }[limitCheck.verdict] ?? 3;
+    // 2 and 3 of a verdict say already that somebody has to look.
+    if (reviewRequired && opts['fail-on-review'] && !process.exitCode) process.exitCode = 2;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

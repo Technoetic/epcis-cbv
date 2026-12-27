@@ -194,3 +194,10 @@ v0.8.0은 아래 두 공개 자료의 **패턴만** 옵트인(opt-in, 기본 꺼
 | [Poisson-FOCuS (`arXiv:2312.08817`, Dilillo 외)](https://arxiv.org/abs/2312.08817) · [Gaussian-FOCuS (`arXiv:2110.08205`, Romano 외, JMLR 2023)](https://arxiv.org/abs/2110.08205) | 인과형 워밍업 기준선과 2차 로그우도 상한 포락선 가지치기(FOCuS) 패턴을 [sensor-focus.cjs](../kits/full/epcis/sensor-focus.cjs)에 구현해 `sensorTraceAnomaly --method focus-online`와 `benchmark-sensor.cjs`에서 접두사 단조성(표본이 시간 순서로 도착할 때, 420회 중 위반 0건)을 확보했습니다. | 포아송 계수 감마선 천체 배경 모델 자체는 이식하지 않았으며, 연속 온도 잔차의 가우시안형 근사와 경보 후 재무장(Page CUSUM)을 사용했습니다. 주기적 제상 모델링은 범위 밖입니다. |
 | [Irregular-Sampling Time-Series Interval Weighting (`arXiv:1304.6616`)](https://arxiv.org/abs/1304.6616) | 불규칙·군집 표본에 사다리꼴 인접 간격 가중치와 Kish 유효 표본 수(`n_eff`)를 적용하는 `--interval-weighted` 통계를 추가해 표본 군집 편향을 노출했습니다. | 갭 내부 미관측 구간의 물리적 복원이나 주파수 영역 스펙트럼 추정은 수행하지 않습니다. |
 | [BioQ (`/ot_stage_basis`)](https://bioq.bio/docs) | 단일 상태 라벨을 뒷받침하는 근거 층위를 분해하는 설계를 참고해 `contracts statusBasis`([basis.cjs](../kits/full/epcis/basis.cjs))에서 직접 시리얼 스캔·클래스 관측·변환 산출·포장 추론·오류 선언 철회·미검증 6단계 사다리와 `weakBasisPromotion` 경고를 구현했습니다. | 외부 BioQ API 호출은 없으며 EPCIS 사건 이력만으로 오프라인 계산합니다. |
+
+
+## v0.16.0 센서 출처·표준 검증·기록 범위
+
+- [Multi-Class Deep SVDD](https://arxiv.org/abs/2308.05011), [Multi-Class Anomaly Detection for Astronomical Transients](https://arxiv.org/abs/2403.14742): 서로 다른 정상 분포를 혼합하지 않는 원칙, [JWST NIRSpec injection-recovery](https://arxiv.org/abs/2203.04173): 심은 신호와 대조군을 분리하는 평가 절차를 참고했습니다. 천문 모델이나 학습 코드는 이식하지 않습니다. [센서 대조군](sensor-benchmark.md#source-audit).
+- [GS1 EPCIS 2.0.1 artefacts](https://ref.gs1.org/standards/epcis/2.0.1/artefacts), [W3C SHACL node shapes](https://www.w3.org/TR/shacl/#node-shapes), [pySHACL](https://github.com/RDFLib/pySHACL): 원본 검증 자료를 해시로 고정하고 로딩 오류, 검사 대상 범위, 검사 위반을 분리해 기록합니다. [진단 안내](shacl-diagnostic.md). 제품 인증이 아닙니다.
+- [Gaia Selection Function](https://arxiv.org/abs/2111.04127), [ANTARES Event Broker](https://arxiv.org/abs/2011.12385): 선언된 분모와 관측 편향, 출처를 분리하는 검증 패턴을 참고했습니다. [기록 범위](expected-event-coverage.md). Gaia 데이터나 외부 API 호출은 실행하지 않습니다.

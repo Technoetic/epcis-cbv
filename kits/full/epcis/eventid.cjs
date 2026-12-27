@@ -130,8 +130,12 @@ const hasAmount = ev => ['quantityList', 'childQuantityList', 'inputQuantityList
  *          an ID of their author first. derived is true when the ID was made here,
  *          otherCase when another spelling of the ID came first and stands for it.
  * context  one context that covers all documents
+ *
+ * apart, if given, is for a caller that needs no such context. It is told the
+ * number and the error of each document that cannot be read, and the others are
+ * read. One prefix may then have two addresses, which no other document borrows.
  */
-function assertions(documents, note) {
+function assertions(documents, note, apart) {
   const prefixes = new Map(), types = new Map(), rows = [];
   documents.forEach((doc, i) => {
     const inside = []; // the findings of each event, which get the ID that the event ends up with
@@ -141,12 +145,22 @@ function assertions(documents, note) {
       const at = /^eventList\[(\d+)\]/.exec(found.path);
       if (at) (inside[at[1]] ||= []).push(found);
     };
-    const events = validateDocument(doc, true, tell);
+    let events;
+    try { events = validateDocument(doc, true, tell); }
+    catch (e) {
+      if (!apart || !(e instanceof ProfileError)) throw e;
+      apart(i, e);
+      return;
+    }
     const ext = context(doc['@context']);
-    sameOrConflict(prefixes, ext, 'conflicting extension prefix. Two documents give one prefix different addresses, so rename it in one of them');
-    sameOrConflict(types, ext[CONTEXT].types, 'conflicting value type for one extension field in two documents');
+    if (apart) for (const [k, v] of Object.entries(ext)) prefixes.set(k, prefixes.has(k) && prefixes.get(k) !== v ? null : v);
+    else {
+      sameOrConflict(prefixes, ext, 'conflicting extension prefix. Two documents give one prefix different addresses, so rename it in one of them');
+      sameOrConflict(types, ext[CONTEXT].types, 'conflicting value type for one extension field in two documents');
+    }
     events.forEach((event, j) => rows.push({ event: inFull(event, ext), ext, document: i, tell, path: 'eventList[' + j + ']', found: inside[j] ||= [], derived: false }));
   });
+  for (const [k, v] of prefixes) if (v === null) prefixes.delete(k);
   if (!rows.length) note('alert', 'NO_EVENTS', 'there is no event in the input, so nothing was checked');
 
   // A document can forget a prefix that another one declares. Its names are read
@@ -245,6 +259,35 @@ function withLots(event, { units, ilmd }) {
 
 const declaration = ({ event, ext }) => canonicalJson(usual({ errorDeclaration: event.errorDeclaration }, ext));
 
+// The field that two copies of one event spell in two ways, or nothing. They may
+// not say two things.
+function respelling(a, b) {
+  const [one, other] = [a, b].map(y => ({ ...asWritten(y.event), eventID: null, recordTime: null, errorDeclaration: null }));
+  // One text means one thing, unless a prefix in it has two addresses.
+  const moved = Object.keys(a.ext).some(k => Object.hasOwn(b.ext, k) && a.ext[k] !== b.ext[k]);
+  if (!moved && sameContent(one, other)) return undefined;
+  const field = firstDifference(a, b), keys = contentKeys(a);
+  check(!field || contentKeys(b).some(key => keys.includes(key)), 'eventID', 'different content for the same ID ' + b.event.eventID +
+    ': ' + field + ' is not the same. If these are two events, give one of them another eventID', 'Conflict');
+  // A certificate that only one copy names is more than a spelling, so say that first.
+  return ['certificationInfo', ...Object.keys(one), ...Object.keys(other)].find(k => !sameContent(one[k], other[k]));
+}
+
+/** Whether these rows with one eventID say the same, as records() asks before it counts them once. */
+function agree([first, ...more]) {
+  try {
+    const lots = more.length && lotsOf(first.event);
+    for (const x of more) {
+      if (!x.derived) respelling(first, x);
+      addLots(lots, lotsOf(x.event), x.event.eventID);
+    }
+    return true;
+  } catch (e) {
+    if (!(e instanceof ProfileError)) throw e;
+    return false;
+  }
+}
+
 /**
  * One row for each eventID. It has at most one original and one declaration:
  * { data, original, declaration, originalRecordTime, declarationRecordTime }.
@@ -262,15 +305,7 @@ function records(documents, note = ignore) {
     const [before] = row.seen[slot];
 
     // A derived ID already means the same content, maybe in another spelling.
-    let respelled = null;
-    const [one, other] = [row.first, x].map(y => ({ ...asWritten(y.event), eventID: null, recordTime: null, errorDeclaration: null }));
-    if (!x.derived && x !== row.first && !sameContent(one, other)) {
-      const field = firstDifference(row.first, x), keys = contentKeys(row.first);
-      check(!field || contentKeys(x).some(key => keys.includes(key)), 'eventID', 'different content for the same ID ' + eventID +
-        ': ' + field + ' is not the same. If these are two events, give one of them another eventID', 'Conflict');
-      // A certificate that only one copy names is more than a spelling, so say that first.
-      respelled = ['certificationInfo', ...Object.keys(one), ...Object.keys(other)].find(k => !sameContent(one[k], other[k]));
-    }
+    let respelled = x.derived || x === row.first ? undefined : respelling(row.first, x);
     if (before && !sameContent(asWritten(before.event).errorDeclaration, asWritten(x.event).errorDeclaration)) {
       check(declaration(before) === declaration(x), 'errorDeclaration', 'cannot replace a declaration. Two of them for ' + eventID +
         ' differ in time, reason or replacements', 'Conflict');
@@ -306,4 +341,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, inFull, queryInFull, asWritten, withID, isDerived };
+module.exports = { records, assertions, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived };

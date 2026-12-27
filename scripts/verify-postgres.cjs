@@ -310,7 +310,7 @@ function verifyEpcisUpgrade(exec, db, kitSql, checks) {
   checks.push('full.35_epcis_02_upgrade_rollback_existing_corrections_and_reentry');
 }
 
-// v0.3.0 to v0.15.x shipped the same SQL. That kit accepted links between plants,
+// v0.3.0 to v0.16.x shipped the same SQL. That kit accepted links between plants,
 // made partitions up to March 2027 in the time zone of the session, and joined
 // the fields of an audit row with a separator that a field may contain.
 function verifyRecallUpgrade(exec, db, kitSql, checks) {

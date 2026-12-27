@@ -957,6 +957,13 @@ const REPORTED = {
 const OTHER_REPORTED = ['SENSOR_REPORTED_OTHER', 'the sensor reported a condition under a term of its own; nobody here knows whether it is an alarm'];
 const reportedBy = (report, name) => (report.exception === undefined || report.booleanValue === false ? null : name('SensorAlertType', report.exception));
 
+// Why a report with a number is in no series.
+const WITHHELD = {
+  SENSOR_AGGREGATE_NOT_POINT: 'a mean, a minimum, a maximum or a percentile is about a span of time and has no place in a series. State limits to have them compared',
+  SENSOR_POINT_TIME_UNRESOLVED: 'a value with a span of time and no time of its own has no place in a series. State limits to have it compared',
+  SENSOR_SOURCE_UNKNOWN: 'reports that name no device may come from several, so they are not put into one series. Nobody looked for changes or pauses in them. State limits to have each one compared',
+};
+
 const seriesName = key => [key.type, key.component, key.uom ?? 'no unit'].filter(Boolean).join(' ');
 
 // The options that single out one of several measurements, as few as possible.
@@ -997,6 +1004,17 @@ function limitAnomalies(key, readings, { min, max }) {
   }
   for (const a of found) a.evidenceEventIDs.sort();
   return found;
+}
+
+// The longest time between two readings that were compared, whoever took them.
+// A summary covers its whole span.
+function longestPause(readings) {
+  let last = null, longest = null;
+  for (const r of [...readings].sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0)) {
+    if (last && r.t > last.until && (!longest || r.t - last.until > longest.length)) longest = { start: last.end, end: r.start, length: r.t - last.until };
+    if (!last || r.until > last.until) last = r;
+  }
+  return longest && { start: longest.start, end: longest.end, minutes: round6(Number(longest.length) / 6e7) };
 }
 
 // Samples that were recorded after a later one had already been recorded. Only
@@ -1104,7 +1122,8 @@ function sensorTraceAnomaly(documents, options = {}) {
   const limitReadings = new Map(); // JSON of the series key -> { key, list }
   const numeric = new Map(); // JSON of the series key -> key, for all that limits or a target could be meant for
   const leftOut = []; // reports that no limit was compared with
-  const summaries = []; // reports with numbers that have no place in a series
+  const withheld = []; // reports with numbers that have no place in a series: { checked, example, row }
+  let numericReports = 0;
   const reported = []; // reports that keep the verdict from "within": the sensor says something about itself, or their replacement is missing
   const sides = ['min', 'max'].filter(side => limits?.[side] !== undefined);
   const eventKeyById = new Map();
@@ -1161,10 +1180,9 @@ function sensorTraceAnomaly(documents, options = {}) {
       const extremes = new Set(reports.flatMap(({ about, used }) => sides.filter(side => used[side + 'Value'] !== undefined).map(side => side + about)));
       for (const { report, ri, key, id, exception, used, about } of reports) {
         const { type, component, uom, deviceID } = key, example = { eventID: ev.eventID, type };
-        const value = used.value ?? used.meanValue ?? null;
         // A percentile or a mean beyond a limit means that readings were beyond it.
         const numbers = NUMBERS.map(k => used[k]).filter(Number.isFinite);
-        if (numbers.length && (limits || value !== null)) numeric.set(id, key);
+        if (numbers.length && (limits || (used.value ?? used.meanValue) !== undefined)) numeric.set(id, key);
         const low = Math.min(...numbers), high = Math.max(...numbers), outside = low < limits?.min || high > limits?.max;
         // A minimum alone says nothing about an upper limit, unless it is above it.
         const extreme = side => used.value !== undefined || extremes.has(side + about);
@@ -1174,7 +1192,7 @@ function sensorTraceAnomaly(documents, options = {}) {
           const point = report.time || meta.time;
           if (!limitReadings.has(id)) limitReadings.set(id, { key, list: [] });
           const start = point || meta.startTime || ev.eventTime, end = point || meta.endTime || ev.eventTime;
-          limitReadings.get(id).list.push({ start, end, t: instant(start, 'sensor time'), low, high, eventID: ev.eventID });
+          limitReadings.get(id).list.push({ start, end, t: instant(start, 'sensor time'), until: instant(end, 'sensor time'), low, high, eventID: ev.eventID });
           if (!outside && !sides.every(extreme)) tell(notices, 'EXTREMES_NOT_STATED',
             'summaries without the minimum or maximum that a limit is about: what they state is inside, single readings may not have been', example);
         }
@@ -1193,15 +1211,24 @@ function sensorTraceAnomaly(documents, options = {}) {
           leftOut.push({ type, component, hasNumber: numbers.length > 0, example, open: !marked && !numbers.length && isQuantity(report, type), why: marked ? 'marked as an error by the sensor' : !numbers.length ? 'no number'
             : applies(key) ? 'without a ' + missing + 'imum' : uom ? 'in the unit ' + uom : 'without a unit' });
         }
-        if (value === null) {
-          if (numbers.length) summaries.push({ type, checked, example });
+        if (!numbers.length) continue;
+        numericReports++;
+        // Reports that name no device may come from several, and what is said
+        // about a span of time is not a sample.
+        const reasons = [];
+        if (!deviceID) reasons.push('SENSOR_SOURCE_UNKNOWN');
+        if (used.value === undefined) reasons.push('SENSOR_AGGREGATE_NOT_POINT');
+        else if (!report.time && !meta.time && (meta.startTime || meta.endTime)) reasons.push('SENSOR_POINT_TIME_UNRESOLVED');
+        if (reasons.length) {
+          withheld.push({ checked, example, row: { eventID: ev.eventID, sensorElementIndex: ei, sensorReportIndex: ri, type, component, uom, deviceID,
+            readPoint: ev.readPoint?.id ?? null, bizLocation: ev.bizLocation?.id ?? null, reasons } });
           continue;
         }
-        const timeRaw = report.time || meta.time || meta.endTime || meta.startTime || ev.eventTime;
+        const timeRaw = report.time || meta.time || ev.eventTime;
         const baseKey = [type, component ?? '', deviceID ?? ''].join('\u0000');
         if (!rawGroups.has(baseKey)) rawGroups.set(baseKey, { type, component, deviceID, reports: [] });
         rawGroups.get(baseKey).reports.push({
-          tRaw: timeRaw, t: instant(timeRaw, 'sensor time'), value, uom,
+          tRaw: timeRaw, t: instant(timeRaw, 'sensor time'), value: used.value, uom,
           eventID: ev.eventID, recordTime: ev.recordTime, sensorElementIndex: ei, sensorReportIndex: ri,
         });
       }
@@ -1268,10 +1295,8 @@ function sensorTraceAnomaly(documents, options = {}) {
   }
   // Who states limits for one measurement does not ask about the samples of another.
   const notAsked = type => limits && stated !== undefined && type !== stated;
-  for (const { type, checked, example } of summaries) {
-    tell(checked || notAsked(type) ? notices : alerts, 'SUMMARY_NOT_SCORED',
-      'reports with only a minimum, a maximum or a percentile have no place in the series; only stated limits can judge them', example);
-  }
+  const asks = x => !x.checked && measured(x.row) && !notAsked(x.row.type);
+  for (const x of withheld) for (const reason of x.row.reasons) tell(asks(x) ? alerts : notices, reason, WITHHELD[reason], x.example);
   // A report without a number often has neither unit nor component, so it
   // belongs to a measurement by its type.
   const partOf = x => component === undefined || x.component === component || (x.component === null && !x.hasNumber);
@@ -1298,6 +1323,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     // Without a stated measurement nobody can tell that an alarm is about another one.
     const doubt = notCompared > 0 || reported.some(x => (measurement === undefined || x.type === measurement) && partOf(x));
     limitCheck = { min: limits.min ?? null, max: limits.max ?? null, appliedTo, readings, notCompared, intervals: beyond.length,
+      longestPause: longestPause([...limitReadings.values()].flatMap(x => x.list)),
       verdict: !readings ? 'not-checked' : beyond.length ? 'exceeded' : doubt ? 'incomplete' : 'within' };
   }
 
@@ -1417,7 +1443,7 @@ function sensorTraceAnomaly(documents, options = {}) {
       if (ordered && gapAllowed) {
         const reference = references.get(kindOf(key));
         if (baselineFrom !== undefined && !(reference?.length >= MIN_REFERENCE)) {
-          tell(alerts, 'REFERENCE_NOT_APPLIED', `the reference documents hold fewer than ${MIN_REFERENCE} readings of this measurement and unit`, key);
+          tell(alerts, 'REFERENCE_NOT_APPLIED', `the reference documents hold fewer than ${MIN_REFERENCE} readings of this measurement and unit with a device and a time of their own`, key);
         }
         const settings = { warmup, threshold, minShift, scaleFloor, timeGapFactor,
           ...(target !== undefined && applies(key) ? { target } : {}),
@@ -1712,7 +1738,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   // Nothing scored, nothing kept: true would read like a result.
   const focusPrefixMonotonic = method !== 'focus-online' ? undefined : !anyScored ? null
     : seriesOut.every(s => s.status !== 'unordered') && unitGapKeys.size === 0 && !lateChanged && !pauseMayPass;
-  if (!seriesOut.length && !limitCheck?.readings) tell(alerts, 'NO_READINGS', 'the selected events hold no numeric sensor reading that can be used');
+  if (!seriesOut.length && !limitCheck?.readings && !withheld.length) tell(alerts, 'NO_READINGS', 'the selected events hold no numeric sensor reading that can be used');
   for (const s of seriesOut) {
     if (s.status === 'unordered') tell(alerts, 'UNORDERED_SAMPLES', 'two samples of one series have the same time; the series was not scored', s.key);
     else if (s.status === 'insufficient') {
@@ -1738,6 +1764,20 @@ function sensorTraceAnomaly(documents, options = {}) {
       !/\.(?:sensorElementList|certificationInfo)\b/.test(where)) && 'alert',
   }, scope?.alerts);
   const review = { alerts: [...strip(alerts), ...noted.alerts], notices: [...strip(notices), ...noted.notices] };
+
+  const sourceAudit = withheld.length ? {
+    schema: 'epcis/sensor-source-audit/1.0',
+    reviewRequired: withheld.some(asks),
+    numericReports,
+    eligiblePointReports: numericReports - withheld.length,
+    withheldReports: withheld.length,
+    reasons: Object.fromEntries(Object.keys(WITHHELD).sort()
+      .map(reason => [reason, withheld.filter(x => x.row.reasons.includes(reason)).length]).filter(x => x[1])),
+    examples: withheld.map(x => x.row).sort((a, b) => compareText(a.eventID, b.eventID) ||
+      a.sensorElementIndex - b.sensorElementIndex || a.sensorReportIndex - b.sensorReportIndex).slice(0, 64),
+    omittedExamples: Math.max(0, withheld.length - 64),
+    caveat: 'Device IDs are declared identities, not verified identities. Location is not a substitute. Withheld reports are not scored or evidence of normality.',
+  } : null;
 
   const parameters = method === 'focus-online'
     ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
@@ -1765,6 +1805,7 @@ function sensorTraceAnomaly(documents, options = {}) {
     ...(limitCheck ? { limitCheck } : {}),
     series: seriesOut,
     anomalies,
+    ...(sourceAudit ? { sourceAudit } : {}),
     ...(classification ? { classification } : {}),
     ...(scoreAxesSummary ? { scoreAxes: scoreAxesSummary } : {}),
     disclosure: queryWindowDisclosure({
@@ -1778,7 +1819,10 @@ function sensorTraceAnomaly(documents, options = {}) {
         : { windowSize, step, k, minPoints },
       truncated: false,
       appliedBy: 'cli',
-      warnings: h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : [],
+      warnings: [
+        ...(h.unresolved?.length ? [{ code: 'UNRESOLVED_CORRECTIONS', eventIDs: h.unresolved }] : []),
+        ...(sourceAudit ? Object.entries(sourceAudit.reasons).map(([code, count]) => ({ code, count })) : []),
+      ],
     }),
   };
   if (envelopeWanted(options)) {

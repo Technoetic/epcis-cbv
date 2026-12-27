@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS audit.trace_events (
 -- Which rule produced row_hash. Version 1 joined the fields with '|' and wrote
 -- nothing for an absent before or after, so 'a|b' + 'c' and 'a' + 'b|c' gave one
 -- hash. Version 2 hashes a JSON array, where every field has its own quotes and
--- an absent one is null. Rows written before 0.16 keep their hash and version 1.
+-- an absent one is null. Rows written before 0.17 keep their hash and version 1.
 ALTER TABLE audit.trace_events
     ADD COLUMN IF NOT EXISTS hash_version SMALLINT NOT NULL DEFAULT 1 CHECK (hash_version IN (1, 2));
 ALTER TABLE audit.trace_events ALTER COLUMN hash_version DROP DEFAULT;

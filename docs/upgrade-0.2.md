@@ -1,6 +1,6 @@
 # EPCIS & CBV 제조 계보와 기존 변환 어댑터
 
-이 문서는 v0.2.0에 도입한 MES 계보와 매핑 동작을 설명합니다. v0.3.0에서 추가한 **다섯 유형 일반 수집**, 표준 조회와 이전 순서는 [EPCIS 안내](epcis.md)를 먼저 읽으세요. v0.16.0에서 바뀐 로트 출하, 월별 파티션, 감사 범위와 Superuser 없는 설치도 여기에 적었습니다.
+이 문서는 v0.2.0에 도입한 MES 계보와 매핑 동작을 설명합니다. v0.3.0에서 추가한 **다섯 유형 일반 수집**, 표준 조회와 이전 순서는 [EPCIS 안내](epcis.md)를 먼저 읽으세요. v0.17.0에서 바뀐 로트 출하, 월별 파티션, 감사 범위와 Superuser 없는 설치도 여기에 적었습니다.
 
 ## 선택할 변경 경로
 
@@ -8,8 +8,8 @@
 |---|---|
 | 새 Full DB | [install.sql](../kits/full/install.sql)로 월별 파티션과 업무 테이블 15개, 수신·EPCIS 테이블 3개, 감사 테이블 2개를 만듭니다. Superuser 계정이 없으면 [설치 조건](#managed)을 먼저 확인합니다. |
 | 표준 Full v0.1.0 | [이전 스크립트](../kits/full/migrations/from_0_1_0.sql)를 복구한 사본에서 먼저 실행합니다. 수집기와 조회 파일도 같은 버전으로 맞춥니다. |
-| 기본 Full v0.2.0 | [이전 스크립트](../kits/full/migrations/from_0_2_0.sql) 하나로 v0.16.0 스키마까지 옮깁니다. EPCIS 이력의 이전 기준은 [v0.3.0 이전 안내](epcis.md#upgrade)에 있습니다. |
-| 기본 Full v0.3.0부터 v0.15.x까지 | [이전 스크립트](../kits/full/migrations/from_0_3_0.sql)를 실행합니다. 이 구간의 배포판은 SQL이 같습니다. [바뀌는 내용](#schema-016)을 먼저 읽으세요. |
+| 기본 Full v0.2.0 | [이전 스크립트](../kits/full/migrations/from_0_2_0.sql) 하나로 v0.17.0 스키마까지 옮깁니다. EPCIS 이력의 이전 기준은 [v0.3.0 이전 안내](epcis.md#upgrade)에 있습니다. |
+| 기본 Full v0.3.0부터 v0.16.x까지 | [이전 스크립트](../kits/full/migrations/from_0_3_0.sql)를 실행합니다. 이 구간의 배포판은 SQL이 같습니다. [바뀌는 내용](#schema-017)을 먼저 읽으세요. |
 | 수정한 Full 스키마 | 기존 역할·소유자, 정책, 트리거, 열 이름과 자료형을 비교합니다. 사용자 변경을 보존한 이전 계획을 검토합니다. |
 | 기존 Lite | 스키마 변경은 없습니다. [질의 파일](../kits/lite/sql/queries)만 교체하고 조회 기준을 확인합니다. 로트 출하 수량을 보려면 `SHIP` 이벤트의 [속성](#lite-ship)도 맞춥니다. |
 
@@ -58,14 +58,14 @@ q07의 마지막 결과에서도 같은 값을 볼 수 있습니다. `drain_defa
 | `postgres_exporter`의 `pg_monitor` | 다른 사용자의 질의와 복제 상태가 빠집니다. | 관리자가 부여하거나 제공자의 모니터링을 씁니다. |
 | `pgbouncer.user_lookup` | PgBouncer가 DB에서 비밀번호를 찾지 못합니다. | `userlist.txt` 또는 제공자의 풀러를 씁니다. |
 
-이 경로에서는 `trace_ri_guard`에 `BYPASSRLS`를 줄 수 없어 같은 범위의 정책으로 대신합니다. 설치 로그인에는 모든 공장을 보는 정책이 생기므로 앱이 이 로그인을 쓰면 안 됩니다. `pg_partman` 구성은 Superuser로 설치합니다. [기존 DB의 이전](#schema-016)에는 더 넓은 권한이 필요하므로, 이 경로로 설치한 로그인만으로는 실행할 수 없습니다.
+이 경로에서는 `trace_ri_guard`에 `BYPASSRLS`를 줄 수 없어 같은 범위의 정책으로 대신합니다. 설치 로그인에는 모든 공장을 보는 정책이 생기므로 앱이 이 로그인을 쓰면 안 됩니다. `pg_partman` 구성은 Superuser로 설치합니다. [기존 DB의 이전](#schema-017)에는 더 넓은 권한이 필요하므로, 이 경로로 설치한 로그인만으로는 실행할 수 없습니다.
 
 ### 기존 Full 데이터베이스
 
 1. 파일 백업과 DB 백업을 확보하고 복구를 시험합니다. 수집기와 쓰기 작업을 멈춥니다. SQLite 대기열은 WAL을 포함해 보존합니다. 기존 로컬 시각에 UTC 오프셋이 없으면 원천 시각을 확인합니다.
 2. 공장별 공정 키 또는 측정 UUID가 여러 번 사용됐는지 확인합니다. 동일 키의 여러 행에서 어느 기록을 살릴지는 현장에서 판정합니다. 스크립트는 자동 삭제나 임의 병합을 하지 않습니다.
 3. 표준 `archive` 스키마의 분리된 월별 파티션까지 수신 기록을 만듭니다. 외부 파일 저장소에만 있는 과거 데이터는 접근할 수 없습니다. 재전송 허용 기간 안의 외부 키는 별도로 대조하고 보관 기록에서 수신 이력을 복구한 뒤 전송을 재개하세요.
-4. 이전 스크립트는 하나의 트랜잭션에서 실행합니다. 실행 권한, 잠금 시간, 확인과 되돌리기는 [아래](#schema-016)에 있습니다. 다음은 v0.1.0에서 옮기는 예입니다. 전체 이력 검사와 수신 기록 적재에 시간과 저장 공간이 더 필요합니다.
+4. 이전 스크립트는 하나의 트랜잭션에서 실행합니다. 실행 권한, 잠금 시간, 확인과 되돌리기는 [아래](#schema-017)에 있습니다. 다음은 v0.1.0에서 옮기는 예입니다. 전체 이력 검사와 수신 기록 적재에 시간과 저장 공간이 더 필요합니다.
 
 ```text
 psql -X -v ON_ERROR_STOP=1 -d pgtrace_restored -f kits/full/migrations/from_0_1_0.sql
@@ -79,11 +79,11 @@ SELECT count(*) AS legacy_bad_gtin FROM master.items WHERE NOT mes.valid_gtin14(
 ALTER TABLE master.items VALIDATE CONSTRAINT ck_items_gtin14_check_digit;
 ```
 
-<a id="schema-016"></a>
+<a id="schema-017"></a>
 
-### v0.16.0 스키마로 이전
+### v0.17.0 스키마로 이전
 
-지금 DB에 맞는 파일 **하나만** 실행합니다. 어느 파일을 쓰든 v0.16.0 스키마까지 한 번에 옮깁니다. 버전을 모르면 이 질의로 확인하세요.
+지금 DB에 맞는 파일 **하나만** 실행합니다. 어느 파일을 쓰든 v0.17.0 스키마까지 한 번에 옮깁니다. 버전을 모르면 이 질의로 확인하세요.
 
 ```sql
 SELECT to_regclass('trace.ingest_receipts') IS NOT NULL AS since_0_2_0,
@@ -95,8 +95,8 @@ SELECT to_regclass('trace.ingest_receipts') IS NOT NULL AS since_0_2_0,
 |---|---|---|
 | `f`, `f` | v0.1.0 | [from_0_1_0.sql](../kits/full/migrations/from_0_1_0.sql) |
 | `t`, `f` | v0.2.0 | [from_0_2_0.sql](../kits/full/migrations/from_0_2_0.sql) |
-| `t`, `t`, `schema_version`이 비어 있음 | v0.3.0부터 v0.15.x까지 | [from_0_3_0.sql](../kits/full/migrations/from_0_3_0.sql) |
-| `t`, `t`, `… database schema 0.16` | 이미 옮긴 DB | 없음 |
+| `t`, `t`, `schema_version`이 비어 있음 | v0.3.0부터 v0.16.x까지 | [from_0_3_0.sql](../kits/full/migrations/from_0_3_0.sql) |
+| `t`, `t`, `… database schema 0.17` | 이미 옮긴 DB | 없음 |
 
 맞지 않는 파일은 아무것도 바꾸지 않고 오류로 멈춥니다. `from_0_3_0.sql`은 이미 옮긴 DB에서 다시 실행해도 되고, 이때 바뀌는 것은 새로 필요해진 월별 파티션뿐입니다.
 
@@ -108,7 +108,7 @@ SELECT to_regclass('trace.ingest_receipts') IS NOT NULL AS since_0_2_0,
 2. 백업을 다른 DB로 복구해 이전 스크립트를 실행하고, 걸린 시간과 `WARNING`을 적습니다.
 3. 운영 DB의 앱과 수집기를 멈춥니다. 정지 시간은 2번에서 잰 시간으로 정합니다.
 4. 이전 스크립트를 실행하고 아래 표로 확인합니다.
-5. 질의 파일, 수집기와 [파티션 작업](#partitions)을 v0.16.0으로 교체한 뒤 앱과 수집기를 다시 켭니다.
+5. 질의 파일, 수집기와 [파티션 작업](#partitions)을 v0.17.0으로 교체한 뒤 앱과 수집기를 다시 켭니다.
 
 질의 파일을 먼저 바꾸면 안 됩니다. 새 질의 파일은 q05를 빼고 모두 옮기지 않은 DB에서 오류로 멈춥니다. v0.3.0의 질의 파일은 옮긴 DB에서도 실행되지만 로트로 나간 출하와 `ALERT`를 보여 주지 않습니다.
 
@@ -122,7 +122,7 @@ psql -X -v ON_ERROR_STOP=1 -d pgtrace_restored -f kits/full/migrations/from_0_3_
 
 | 실행할 것 | 정상일 때 |
 |---|---|
-| 위의 버전 질의 | `schema_version`이 `EPCIS & CBV Full kit, database schema 0.16`입니다. |
+| 위의 버전 질의 | `schema_version`이 `EPCIS & CBV Full kit, database schema 0.17`입니다. |
 | [감사 원장 검사 q06](../kits/full/sql/queries/q06_audit_integrity_verify.sql) | 0행이고, 검사한 행 수를 `NOTICE`로 알립니다. Superuser나 `trace_owner`로 실행합니다. |
 | `SELECT * FROM trace.cross_plant_links;` | 0행입니다. 행이 있으면 원천과 대조해 고칩니다. |
 | `SELECT * FROM trace.partition_health();` | `warning`이 비어 있습니다. |
@@ -205,7 +205,7 @@ ROLLBACK;
 | `LOT_USE_NOT_RECORDED` | 로트의 입고량에서 재고를 뺀 양이 장착·변환·출하로 기록된 양보다 많습니다. 기록이 없는 양을 함께 알려 줍니다. 공정 손실이나 재고 조사로 줄인 양도 기록이 없으면 여기에 나오므로, **손실을 기록하지 않는 공장에서는 이 경고가 자주 나옵니다.** 허용하는 차이는 소수점 반올림뿐입니다. | 빠진 사용이나 출하를 채웁니다. 손실이면 그 양이 맞는지 현장 기록과 대조합니다. |
 | `LOT_USE_NOT_COMPARED` | 참고 사항입니다. 위의 비교를 하지 못한 로트입니다. 기록의 단위가 다르거나, 생산 수량이나 시리얼이 있는 제품 로트이거나, 반품이나 반영하지 않은 기록이 있어 나간 양이 줄어든 재고보다 많습니다. 단위는 환산하지 않고 `KG`와 `KGM`처럼 같은 단위의 다른 이름만 같게 봅니다. | 단위를 맞추거나, 반품과 재고를 현장 기록과 대조합니다. |
 | `SCRAPPED_LOT` | 참고 사항입니다. 로트가 폐기 상태이므로 기록이 없는 양을 폐기한 것으로 봅니다. | 폐기한 양을 현장 기록과 대조합니다. |
-| `CROSS_PLANT_LINK` | 다른 공장으로 이어진 연결이 있습니다. 이 회수는 그 공장을 찾지 않습니다. 다른 공장이 저장한 연결은 건수만 알려 줍니다. | 그 공장에서 회수를 따로 실행하고, [이전 안내](#schema-016)대로 연결을 고칩니다. |
+| `CROSS_PLANT_LINK` | 다른 공장으로 이어진 연결이 있습니다. 이 회수는 그 공장을 찾지 않습니다. 다른 공장이 저장한 연결은 건수만 알려 줍니다. | 그 공장에서 회수를 따로 실행하고, [이전 안내](#schema-017)대로 연결을 고칩니다. |
 | `SHIPMENT_WITHOUT_LINE` | 참고 사항입니다. 시리얼도 로트도 적지 않은 출하가 있습니다. | 무엇이 나갔는지 확인해 채웁니다. |
 | `EPCIS_DEPARTURES_NOT_READ` | 참고 사항입니다. [EPCIS로만 받은 출하](#epcis-scope)가 있습니다. 건수는 1,000까지만 셉니다. | `epcis trace`로도 조회합니다. |
 
@@ -254,9 +254,9 @@ python kits/full/edge/edge_store_and_forward.py requeue --id 3
 
 `status`는 기다리는 행, 거절된 행과 충돌 행의 수를 알려 줍니다. `requeue --all`은 모두 다시 넣습니다. 넣은 행이 여전히 규칙에 맞지 않으면 `stillRejected`로 세고 종료 코드 2로 끝납니다. 세 명령은 읽은 저장소의 전체 경로를 `store`에 적고, 저장소가 없으면 만들지 않고 종료 코드 3으로 끝납니다.
 
-**접속 주소:** 다른 컴퓨터의 서버에 접속할 때는 `EDGE_PG_DSN`에 `sslmode=verify-full` 또는 `verify-ca`가 있어야 합니다. 없으면 수집기가 시작하지 않습니다. 암호화하지 않는 내부망을 그대로 써야 하면 `--allow-plaintext`나 `EDGE_PG_ALLOW_PLAINTEXT=1`로 허용하며, 시작할 때마다 경고합니다. 기존 수집기를 v0.16.0으로 바꾸기 전에 이 값을 먼저 확인하세요. 비밀번호에 `/`나 `@`가 있으면 `%2F`, `%40`으로 적습니다.
+**접속 주소:** 다른 컴퓨터의 서버에 접속할 때는 `EDGE_PG_DSN`에 `sslmode=verify-full` 또는 `verify-ca`가 있어야 합니다. 없으면 수집기가 시작하지 않습니다. 암호화하지 않는 내부망을 그대로 써야 하면 `--allow-plaintext`나 `EDGE_PG_ALLOW_PLAINTEXT=1`로 허용하며, 시작할 때마다 경고합니다. 기존 수집기를 v0.17.0으로 바꾸기 전에 이 값을 먼저 확인하세요. 비밀번호에 `/`나 `@`가 있으면 `%2F`, `%40`으로 적습니다.
 
-`flush_batch_report`가 `inserted`, `replayed`, `quarantined`, `rejected` 네 수치를 돌려줍니다. v0.15.x까지는 세 개였으므로 값을 순서대로 받는 코드는 고쳐야 합니다. 기존 `flush_batch_to_postgres`는 확인된 신규·재전송 수를 반환하며, 격리가 있으면 `MeasurementConflict`를, 거절이 있으면 `MeasurementRejected`를 발생시킵니다. `enqueue_local`도 이미 대기 중인 ID와 내용이 다르면 충돌 원문을, 서버가 받을 수 없는 값이면 거절 원문을 저장하고 각각 같은 예외를 발생시킵니다. 동일한 로컬 대기열에는 전역 고유한 UUID를 사용하세요. 기존 원본, 격리 행과 백업은 접근을 제한하고 보존 기한을 정하세요.
+`flush_batch_report`가 `inserted`, `replayed`, `quarantined`, `rejected` 네 수치를 돌려줍니다. v0.16.x까지는 세 개였으므로 값을 순서대로 받는 코드는 고쳐야 합니다. 기존 `flush_batch_to_postgres`는 확인된 신규·재전송 수를 반환하며, 격리가 있으면 `MeasurementConflict`를, 거절이 있으면 `MeasurementRejected`를 발생시킵니다. `enqueue_local`도 이미 대기 중인 ID와 내용이 다르면 충돌 원문을, 서버가 받을 수 없는 값이면 거절 원문을 저장하고 각각 같은 예외를 발생시킵니다. 동일한 로컬 대기열에는 전역 고유한 UUID를 사용하세요. 기존 원본, 격리 행과 백업은 접근을 제한하고 보존 기한을 정하세요.
 
 공정 함수는 같은 요청에 `DUPLICATE_IGNORED`와 최초 실행 ID를, 같은 키의 다른 내용에는 `IDEMPOTENCY_CONFLICT`와 기존 실행 ID를 반환합니다. 충돌 시 새 키로 자동 재시도하지 마세요. 장기 보관으로 원본이 분리된 측정은 `ORIGINAL_UNAVAILABLE`로 격리합니다. `capacity`는 수신 기록이 장기 누적되는 비용을 포함합니다. 감사·EPCIS·로컬 격리 용량은 현장 자료로 별도 산정합니다.
 

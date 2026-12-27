@@ -275,7 +275,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | 오류 선언이 가리키는 원래 사건이나 대체 사건이 없습니다. | 그 사건을 먼저 저장하거나 같은 문서에 넣습니다. |
 | 이미 다른 선언으로 취소한 사건입니다. | 대체 사건도 틀렸다면 대체 사건을 취소합니다. |
 | 접두사가 이 공장에 다른 주소로 저장돼 있습니다. | 이 문서에서는 다른 접두사를 씁니다. |
-| 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-016)를 실행하고 다시 저장합니다. |
+| 데이터베이스의 함수가 이 버전보다 오래됐습니다(`Unavailable`). | [이전 스크립트](upgrade-0.2.md#schema-017)를 실행하고 다시 저장합니다. |
 
 <a id="sql-kit"></a>
 ### SQL 키트의 회수 질의
@@ -309,7 +309,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. | 3 |
 | `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
 
-`limitCheck.appliedTo`에는 어느 측정과 단위를 한계와 비교했는지 나옵니다(예: `Temperature CEL`). 단위는 바꿔 계산하지 않으므로 먼저 보세요. `limitCheck.notCompared`는 비교하지 못한 건수입니다.
+`limitCheck.appliedTo`에는 어느 측정과 단위를 한계와 비교했는지 나옵니다(예: `Temperature CEL`). 단위는 바꿔 계산하지 않으므로 먼저 보세요. `limitCheck.notCompared`는 비교하지 못한 건수입니다. `limitCheck.longestPause`는 비교한 값 사이의 가장 긴 공백입니다. 길면 그동안의 값은 아무도 모릅니다.
 
 한계를 주지 않으면 이상 후보만 찾고 0으로 끝납니다. 후보는 `anomalies`에 있습니다.
 
@@ -330,7 +330,9 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
-| `SUMMARY_NOT_SCORED` | 최솟값, 최댓값, 백분위만 있는 보고는 이상 후보를 찾을 때 쓰지 않습니다. 한계와 비교했거나 한계를 준 측정이 아니면 `notices`에 나옵니다. | `--min`, `--max` 사용 |
+| `SENSOR_SOURCE_UNKNOWN` | 기기 번호(`deviceID`)가 없는 값은 여러 기기의 것일 수 있어 이상 후보를 찾을 때 쓰지 않습니다. 이 값들 사이의 공백도 찾지 않습니다. 한계와 비교했거나 한계를 준 측정이 아니면 `notices`에 나옵니다. 아래 두 줄도 같습니다. | 기기 번호를 적거나 `--min`, `--max` 사용 |
+| `SENSOR_AGGREGATE_NOT_POINT` | 평균, 최솟값, 최댓값, 백분위만 있는 보고라 이상 후보를 찾을 때 쓰지 않습니다. | `--min`, `--max` 사용 |
+| `SENSOR_POINT_TIME_UNRESOLVED` | 잰 기간만 있고 잰 시각이 없는 값이라 이상 후보를 찾을 때 쓰지 않습니다. | 잰 시각을 적거나 `--min`, `--max` 사용 |
 | `POSSIBLE_RECOVERY` | 처음 값이 비정상이었고 그 뒤에 정상으로 돌아온 것일 수 있습니다. | 처음 값들을 제품의 한계와 비교 |
 | `NOT_COMPARED` | 한계와 비교하지 못한 보고가 있습니다. `count`가 건수이고 `examples`의 `why`에 이유가 있습니다. | 숫자가 없는 보고, 단위, 최솟값이나 최댓값이 빠진 요약, 기간 밖의 사건 |
 | `UNRESOLVED_CORRECTIONS` | 취소된 측정값을 대신할 새 기록이 파일에 없습니다. 한계를 주었으면 판정은 `within`이 되지 않습니다. | 빠진 파일 |

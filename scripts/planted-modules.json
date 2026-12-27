@@ -17,6 +17,7 @@
     "kits/full/epcis/fold.cjs",
     "kits/full/epcis/digitallink.cjs",
     "kits/full/epcis/contracts.cjs",
+    "kits/full/epcis/coverage.cjs",
     "kits/full/epcis/extras.cjs",
     "kits/full/epcis/assurance.cjs",
     "kits/full/epcis/withdrawal.cjs",

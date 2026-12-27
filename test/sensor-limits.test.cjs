@@ -136,7 +136,7 @@ test('every number of a summary is compared', () => {
   const parts = (...reports) => { const r = run(instead(...reports)); return [...verdict(r), r.alerts.find(x => x.reason === 'NOT_COMPARED')?.examples[0].why]; };
   assert.deepEqual([parts(least), parts(most)], [['incomplete', 7, 1, 'without a maximum'], ['incomplete', 7, 1, 'without a minimum']]);
   const whole = run(instead(least, most, { ...T, meanValue: 5, uom: 'CEL' }));
-  assert.deepEqual([verdict(whole), whole.alerts, told(whole.notices)], [['within', 10, 0], [], ['SUMMARY_NOT_SCORED 2']]);
+  assert.deepEqual([verdict(whole), whole.alerts, told(whole.notices)], [['within', 10, 0], [], ['SENSOR_AGGREGATE_NOT_POINT 3']]);
   assert.deepEqual(parts(least, { ...most, component: 'x' }), ['incomplete', 7, 2, 'without a maximum']);
   assert.deepEqual(parts(least, { ...most, exception: 'ERROR_CONDITION' }), ['incomplete', 7, 2, 'without a maximum']);
   assert.deepEqual(parts(least, most, { ...T, uom: 'CEL', exception: 'ERROR_CONDITION' }), ['incomplete', 9, 1, 'no number']);

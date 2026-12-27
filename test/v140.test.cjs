@@ -634,10 +634,14 @@ test('statusBasis decomposes direct, transformation, container-inferred and retr
   assert.equal(cliBasis.summary.weakBasisPromotions, 1);
 });
 
-test('cold-chain fixture works cleanly with focus-online and interval-weighted via CLI', () => {
+test('cold-chain interval average is disclosed but not treated as a point via CLI', () => {
   const res = cliJson(['contracts', 'sensorTraceAnomaly', '--file', coldFile,
     '--method', 'focus-online', '--interval-weighted', '--warmup', '3']);
-  assert.equal(res.prefixMonotonic, null); // one sample: nothing was scored
+  assert.equal(res.prefixMonotonic, null); // nothing was scored
+  assert.equal(res.insufficient, true);
+  assert.equal(res.sourceAudit.reasons.SENSOR_AGGREGATE_NOT_POINT, 1);
+  assert.equal(res.series.length, 0);
+  assert.equal(res.reviewRequired, true);
   assert.equal(res.parameters.intervalWeighted, true);
   assert.equal(Object.hasOwn(res.parameters, 'windowSize'), false);
 });

@@ -36,15 +36,15 @@ test('a minimum and a maximum belong together for one moment and one substance',
   const low = more => ({ ...T, minValue: 3, uom: 'CEL', ...more }), high = more => ({ ...T, maxValue: 6, uom: 'CEL', ...more });
   const single = (...reports) => document([event(120, reports, 0, {})]), at = m => ({ time: iso(m) });
   // Two hours in one element. Nobody knows how warm the second one was.
-  answer('no maximum for the second hour', single({ ...low(at(60)), maxValue: 6 }, low(at(120))), LIMITS, 'incomplete 1 1 | NOT_COMPARED 1, SUMMARY_NOT_SCORED 1 | SUMMARY_NOT_SCORED 1');
-  answer('both hours', single({ ...low(at(60)), maxValue: 6 }, { ...low(at(120)), maxValue: 6 }), LIMITS, 'within 2 0 | | SUMMARY_NOT_SCORED 2');
-  answer('both hours in four reports', single(low(at(60)), high(at(60)), low(at(120)), high(at(120))), LIMITS, 'within 4 0 | | SUMMARY_NOT_SCORED 4');
-  answer('one moment in two spellings', single(low(at(60)), high({ time: '2026-12-01T10:00:00+09:00' })), LIMITS, 'within 2 0 | | SUMMARY_NOT_SCORED 2');
-  answer('one moment, once in the metadata', document([event(60, [low(), high(at(60))], 0)]), LIMITS, 'within 2 0 | | SUMMARY_NOT_SCORED 2');
+  answer('no maximum for the second hour', single({ ...low(at(60)), maxValue: 6 }, low(at(120))), LIMITS, 'incomplete 1 1 | NOT_COMPARED 1, SENSOR_AGGREGATE_NOT_POINT 1 | SENSOR_AGGREGATE_NOT_POINT 1');
+  answer('both hours', single({ ...low(at(60)), maxValue: 6 }, { ...low(at(120)), maxValue: 6 }), LIMITS, 'within 2 0 | | SENSOR_AGGREGATE_NOT_POINT 2');
+  answer('both hours in four reports', single(low(at(60)), high(at(60)), low(at(120)), high(at(120))), LIMITS, 'within 4 0 | | SENSOR_AGGREGATE_NOT_POINT 4');
+  answer('one moment in two spellings', single(low(at(60)), high({ time: '2026-12-01T10:00:00+09:00' })), LIMITS, 'within 2 0 | | SENSOR_AGGREGATE_NOT_POINT 2');
+  answer('one moment, once in the metadata', document([event(60, [low(), high(at(60))], 0)]), LIMITS, 'within 2 0 | | SENSOR_AGGREGATE_NOT_POINT 2');
   const lead = { type: 'MassConcentration', uom: 'KMQ' }, a = 'https://example.com/a', b = 'https://example.com/b';
   for (const field of ['chemicalSubstance', 'microorganism']) {
-    answer(field, single({ ...lead, [field]: a, minValue: 3 }, { ...lead, [field]: b, maxValue: 6 }), LIMITS, 'not-checked 0 2 | NOT_COMPARED 2, NO_READINGS 1, SUMMARY_NOT_SCORED 2 |');
-    answer(field, single({ ...lead, [field]: a, minValue: 3 }, { ...lead, [field]: a, maxValue: 6 }), LIMITS, 'within 2 0 | | SUMMARY_NOT_SCORED 2');
+    answer(field, single({ ...lead, [field]: a, minValue: 3 }, { ...lead, [field]: b, maxValue: 6 }), LIMITS, 'not-checked 0 2 | NOT_COMPARED 2, SENSOR_AGGREGATE_NOT_POINT 2 |');
+    answer(field, single({ ...lead, [field]: a, minValue: 3 }, { ...lead, [field]: a, maxValue: 6 }), LIMITS, 'within 2 0 | | SENSOR_AGGREGATE_NOT_POINT 2');
   }
 });
 
@@ -138,11 +138,11 @@ test('limits for one measurement raise no alert about the samples of another', (
   // SensorDataExample2 and 4 of the standard have such records.
   const range = each(v => [temp(v), { type: 'RelativeHumidity', minValue: 50, maxValue: 60, uom: 'P1' }]), single = eight((i, v) => [temp(v), ...(i === 4 ? [wet(60)] : [])]);
   for (const options of [NAMED, { ...LIMITS, uom: 'CEL' }]) {
-    answer('summary', range, options, 'within 8 0 | | OTHER_MEASUREMENT 1, SUMMARY_NOT_SCORED 8');
+    answer('summary', range, options, 'within 8 0 | | OTHER_MEASUREMENT 1, SENSOR_AGGREGATE_NOT_POINT 8');
     answer('one sample', single, options, 'within 8 0 | | INSUFFICIENT_SAMPLES 1, OTHER_MEASUREMENT 1');
   }
   // Nobody judged them without limits.
-  answer('summary', range, {}, 'no verdict | SUMMARY_NOT_SCORED 8 | COMPARED_WITH_ITSELF 1');
+  answer('summary', range, {}, 'no verdict | SENSOR_AGGREGATE_NOT_POINT 8 | COMPARED_WITH_ITSELF 1');
   answer('one sample', single, {}, 'no verdict | INSUFFICIENT_SAMPLES 1 | COMPARED_WITH_ITSELF 1');
 });
 

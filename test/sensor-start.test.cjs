@@ -55,7 +55,8 @@ test('stated limits judge every sample from the first one, with both methods', (
     assert.deepEqual(beyond(warm).map(a => [a.interval.start, a.interval.end, a.direction, a.readings, a.extreme]),
       [[iso(0), iso(70), 'up', 8, 8.3]]);
     assert.equal(beyond(check(flat(36, () => 4.2)))[0].readings, 36);
-    assert.deepEqual(check(flat(36)).limitCheck, { min: 2, max: 8, appliedTo: ['Temperature CEL'], readings: 36, notCompared: 0, intervals: 0, verdict: 'within' });
+    assert.deepEqual(check(flat(36)).limitCheck, { min: 2, max: 8, appliedTo: ['Temperature CEL'], readings: 36, notCompared: 0, intervals: 0,
+      longestPause: { start: iso(0), end: iso(10), minutes: 10 }, verdict: 'within' });
     // The limit itself is allowed; one sample is enough; below zero works.
     assert.equal(check([8, 2]).limitCheck.verdict, 'within');
     assert.equal(check([8.01]).limitCheck.verdict, 'exceeded');
@@ -70,9 +71,9 @@ test('limits also read the extremes of a summary', () => {
   assert.equal(summary({ meanValue: 5, minValue: 3, maxValue: 12 }).limitCheck.verdict, 'exceeded');
   const only = summary({ maxValue: 12 });
   assert.equal(only.limitCheck.verdict, 'exceeded');
-  assert.ok(reasons(only.notices).includes('SUMMARY_NOT_SCORED'));
+  assert.ok(reasons(only.notices).includes('SENSOR_AGGREGATE_NOT_POINT'));
   // Without limits nobody looked at that number.
-  assert.ok(reasons(sensorTraceAnomaly([document([{ maxValue: 12 }])]).alerts).includes('SUMMARY_NOT_SCORED'));
+  assert.ok(reasons(sensorTraceAnomaly([document([{ maxValue: 12 }])]).alerts).includes('SENSOR_AGGREGATE_NOT_POINT'));
 });
 
 test('one number is never applied to two measurements or two units', () => {
@@ -187,7 +188,7 @@ test('noise and correlation raise few false alarms, and the detector still finds
     }
     return hits / runs;
   };
-  assert.ok(share(.3, .8, 36) <= .05); // 0.52 before v0.16.0
+  assert.ok(share(.3, .8, 36) <= .05); // 0.52 before v0.17.0
   assert.ok(share(.3, .8, 144) <= .08); // 0.90
   assert.ok(share(.5, 0, 36) <= .10); // 0.27
   assert.ok(share(.12, 0, 36, i => i >= 15 && i < 22 ? 1.05 : 0) >= .85);

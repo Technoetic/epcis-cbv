@@ -209,7 +209,11 @@ const commands = {
       ['min-shift', 'N', 'focus-online: smallest shift that counts, in standard deviations (default 1.5)'],
       ['scale-floor', 'N', 'focus-online: smallest standard deviation assumed (default 0.25)'],
       ['interval-weighted', null, 'add averages weighted by the time between values'],
-      AT, KNOWN_AT, CONTENT_ORDER, ENVELOPE,
+      AT, KNOWN_AT, CONTENT_ORDER, ENVELOPE, REVIEW,
+    ] },
+
+    expectedEventCoverage: { does: 'Compare explicitly declared expected counts with attributed local EPCIS records.', guide: 'docs/expected-event-coverage.md', options: [
+      ['manifest', 'coverage.json', 'declared sources, scopes and counts', 'required'], SOME_DOCS,
     ] },
 
     // the tool itself

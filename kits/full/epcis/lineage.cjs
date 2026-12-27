@@ -141,7 +141,7 @@ function totalsByUom(list) {
 
 // 2: shares and balances per process instead of per event, contents of
 // containers as inputs, and supply gaps that spread over every path.
-// 3: identifiers and events without an ID are read by the rules of 0.16.0, and
+// 3: identifiers and events without an ID are read by the rules of 0.17.0, and
 // the alerts and notices include what the reader of the documents noticed.
 const LINEAGE_CALCULATION = 'process-lineage/3';
 
