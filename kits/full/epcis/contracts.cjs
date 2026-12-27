@@ -1043,6 +1043,8 @@ const NUMBERS = ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'];
 // With a substance the truth value says whether it is there at all.
 const isPresence = report => 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
 const isQuantity = (report, type) => !isPresence(report) && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType';
+// No sender can have a term of its own there, so https://gs1.org/vocab/Temperature is a wrong address.
+const ON_GS1 = /^https?:\/\/(?:[^/?#]*[.@])?gs1\.org\.?(?::\d*)?(?:[/?#]|$)/i;
 
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
@@ -1144,14 +1146,19 @@ function sensorTraceAnomaly(documents, options = {}) {
   const device = id => { const key = id && keyOf(id); if (key && !devices.has(key)) devices.set(key, id); return key ? devices.get(key) : null; };
   const kind = report => ({ type: name('MeasurementType', report.type), component: report.component !== undefined ? name('Comp', report.component) : null });
   // A name that is neither in the standard nor declared may be a misspelt one, so
-  // its report may be what the limits are about. The reader looked at each document
+  // its report may be what the limits or the target are about. The reader looked at each document
   // with its own prefixes; a copy of a history no longer has all of its findings.
   const unknown = new Set(), place = (ei, ri, field) => `sensorElementList[${ei}].sensorReport[${ri}].${field}`;
-  if (limits) passOn(h, id => id, { UNKNOWN_SENSOR_TERM: (id, where) => { unknown.add(id + ' ' + where?.replace(/^.*?(?=sensorElementList\[)/, '')); } });
+  const referred = limits || target !== undefined;
+  if (referred) passOn(h, id => id, { UNKNOWN_SENSOR_TERM: (id, where) => { unknown.add(id + ' ' + where?.replace(/^.*?(?=sensorElementList\[)/, '')); } });
   const odd = (ev, report, ei, ri) => {
-    const strange = (group, field) => limits !== null && report[field] !== undefined && !isPresence(report) &&
-      lookup(expand(String(report[field]), h.context?.[1]))?.entry.group !== group &&
-      (unknown.has(ev.eventID + ' ' + place(ei, ri, field)) || !!readTerm(group, report[field], h.context?.[1]).error);
+    const strange = (group, field) => {
+      // A truth value about a substance is no measured value, but a number beside it is.
+      if (!referred || report[field] === undefined || (isPresence(report) && !NUMBERS.some(k => k in report))) return false;
+      const full = expand(String(report[field]), h.context?.[1]);
+      return lookup(full)?.entry.group !== group && (ON_GS1.test(full) ||
+        unknown.has(ev.eventID + ' ' + place(ei, ri, field)) || !!readTerm(group, report[field], h.context?.[1]).error);
+    };
     return { oddType: strange('MeasurementType', 'type'), oddComponent: strange('Comp', 'component') };
   };
   // A declaration takes readings away, and the replacement that it names may not be here.
@@ -1313,8 +1320,11 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const other of new Set(keys.filter(k => same(k) && !applies(k)).map(seriesName))) {
       tell(alerts, 'REFERENCE_NOT_APPLIED', 'readings in another unit were not compared with the limits or the target', other);
     }
-    for (const other of new Set([...numeric.values()].filter(x => !same(x.key) && !misspelt({ ...x, ...x.key, hasNumber: true })).map(x => seriesName(x.key)))) {
-      tell(notices, 'OTHER_MEASUREMENT', 'the limits or the target are not for these measurements', other);
+    const others = maybe => new Set([...numeric.values()].filter(x => !same(x.key) && !!misspelt({ ...x, ...x.key, hasNumber: true }) === maybe).map(x => seriesName(x.key)));
+    for (const other of others(false)) tell(notices, 'OTHER_MEASUREMENT', 'the limits or the target are not for these measurements', other);
+    // Limits count these reports one by one, see NOT_COMPARED.
+    for (const other of limits ? [] : others(true)) {
+      tell(alerts, 'REFERENCE_NOT_APPLIED', 'readings under a type or component that may be a misspelt one were not compared with the target', other);
     }
   }
   // Who states limits for one measurement does not ask about the samples of another.
@@ -1331,7 +1341,7 @@ function sensorTraceAnomaly(documents, options = {}) {
       notCompared++;
       tell(alerts, 'NOT_COMPARED', 'reports that the limits could not be compared with; the verdict does not cover them. ' +
         'If they are about another measurement, name the one that the limits are for', { ...x.example,
-        why: named ? x.why : 'the ' + (x.oddType ? 'type' : 'component') + ' is not in the standard and its prefix is not declared, so it may be a misspelt one' });
+        why: named ? x.why : 'the ' + (x.oddType ? 'type' : 'component') + ' is not in the standard, and nothing shows that it is a term of the sender, so it may be a misspelt one' });
     } else if (x.why === 'no number') tell(notices, 'NOT_A_NUMBER', NOT_A_NUMBER, x.example);
   }
   let limitCheck = null;
@@ -1765,7 +1775,7 @@ function sensorTraceAnomaly(documents, options = {}) {
   for (const s of seriesOut) {
     if (s.status === 'unordered') tell(alerts, 'UNORDERED_SAMPLES', 'two samples of one series have the same time; the series was not scored', s.key);
     else if (s.status === 'insufficient') {
-      tell(limitCheck && (applies(s.key) || notAsked(s.key.type)) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
+      tell(limitCheck && (applies(s.key) || !measured(s.key) || notAsked(s.key.type)) ? notices : alerts, 'INSUFFICIENT_SAMPLES', 'too few samples to look for changes; that none was found says nothing about the product', s.key);
     } else if (method === 'knn' && !limitCheck) {
       tell(notices, 'COMPARED_WITH_ITSELF', 'a series is compared with itself; a level that was wrong throughout is not seen. State limits to check that', s.key);
     }

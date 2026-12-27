@@ -25,7 +25,7 @@ const good = [1, 2, 3, 4].map(n => event(n, [{ type: 'Temperature', value: 4, uo
 const fifth = (...reports) => document([...good, event(5, reports)]);
 const warm = (type, more) => ({ type, value: 25, uom: 'CEL', ...more });
 const NAMED = { measurement: 'Temperature', limits: { min: 2, max: 8 } };
-const MISSPELT = 'the type is not in the standard and its prefix is not declared, so it may be a misspelt one';
+const MISSPELT = 'the type is not in the standard, and nothing shows that it is a term of the sender, so it may be a misspelt one';
 
 // verdict readings notCompared | alerts | notices without the one about few samples
 function answer(name, documents, options, expected) {
@@ -55,6 +55,52 @@ test('a reading under an unknown type may be the one that the limits are for', (
   answer('nothing else', document([event(5, [warm('gs1:Temprature')])]), NAMED, 'not-checked 0 1 | NOT_COMPARED 1, REFERENCE_NOT_APPLIED 1, UNKNOWN_SENSOR_TERM 1 |');
   // Beyond the limits stays beyond the limits.
   answer('exceeded', fifth(warm('Temperature', { value: 9 }), warm('gs1:Temprature')), NAMED, 'exceeded 5 1 | ANOMALIES_FOUND 1, NOT_COMPARED 1, UNKNOWN_SENSOR_TERM 1 |');
+});
+
+// Everybody can write any address. One on the host of GS1 is the standard,
+// written with a wrong path, and never a term of the sender.
+test('an address of GS1 that is no term is as open as a misspelt name', () => {
+  for (const type of ['https://gs1.org/vocab/Temperature', 'http://www.gs1.org/Temperature', 'https://GS1.org./Temperature', 'https://ref.gs1.org/v/Temperature', 'https://gs1.org']) {
+    const r = answer(type, fifth(warm(type)), NAMED, `incomplete 4 1 | NOT_COMPARED 1${/ref\./.test(type) ? ', UNKNOWN_SENSOR_TERM 1' : ''} |${/ref\./.test(type) ? '' : ' OWN_SENSOR_TERM 1'}`);
+    assert.deepEqual(r.alerts.find(x => x.reason === 'NOT_COMPARED').examples, [{ eventID: id(5), type, why: MISSPELT }]);
+  }
+  answer('with a prefix', JSON.parse(JSON.stringify(document([...good, event(5, [warm('gsv:Temperature')])], { gsv: 'https://gs1.org/vocab/' }))), NAMED, 'incomplete 4 1 | NOT_COMPARED 1 | OWN_SENSOR_TERM 1');
+  // The real address is the temperature, and percent is none.
+  answer('the real one', fifth(warm('https://gs1.org/voc/Temperature')), NAMED, 'exceeded 5 0 | ANOMALIES_FOUND 1 |');
+  answer('percent', fifth(warm('https://gs1.org/vocab/Humidity', { uom: 'P1' })), NAMED, 'within 4 0 | | OTHER_MEASUREMENT 1, OWN_SENSOR_TERM 1');
+  // Other hosts belong to others, whatever they are called.
+  for (const type of ['https://example.com/gs1.org/Temperature', 'https://mygs1.org/Temperature', 'https://gs1.org.example.com/Temperature', 'https://gs1.org@example.com/Temperature']) {
+    answer(type, fifth(warm(type)), NAMED, 'within 4 0 | | OTHER_MEASUREMENT 1, OWN_SENSOR_TERM 1');
+  }
+});
+
+test('a number beside the truth value of a substance is a reading', () => {
+  const substance = { chemicalSubstance: 'https://example.com/v#ammonia', booleanValue: true };
+  answer('with a number', fifth(warm('gs1:Temprature', substance)), NAMED, `incomplete 4 1 | ${OPEN} |`);
+  const late = document([...good, event(5, [warm('gs1:Temprature', substance)], { eventTime: iso(5000) })]);
+  answer('outside the window', late, { ...NAMED, window: { lt: iso(1000) } }, 'incomplete 4 1 | NOT_COMPARED 1 |');
+  // That a substance is there says nothing about a temperature.
+  answer('without one', fifth({ type: 'gs1:Temprature', ...substance }), NAMED, 'within 4 0 | UNKNOWN_SENSOR_TERM 1 | NOT_A_NUMBER 1');
+});
+
+test('a target tells which readings it was not compared with', () => {
+  const TARGET = { method: 'focus-online', target: 4, measurement: 'Temperature' };
+  const told = report => {
+    const r = sensorTraceAnomaly([fifth(report)], TARGET), of = list => list.find(x => x.reason === 'REFERENCE_NOT_APPLIED' || x.reason === 'OTHER_MEASUREMENT');
+    return [of(r.alerts)?.examples ?? null, of(r.notices)?.examples ?? null];
+  };
+  for (const type of ['gs1:Temprature', 'https://gs1.org/vocab/Temperature']) assert.deepEqual(told(warm(type)), [[type + ' CEL'], null]);
+  assert.deepEqual(told(warm('ext:DoorTemp')), [null, ['ext:DoorTemp CEL']]);
+  assert.deepEqual(told(warm('RelativeHumidity', { uom: 'P1' })), [null, ['RelativeHumidity P1']]);
+});
+
+test('few samples of an axis that nobody asked about are no alert', () => {
+  const shocks = axes => document(good.map((_, i) => event(i + 1, axes.map(component => ({ type: 'Acceleration', value: 1, uom: 'MSK', component })))));
+  const few = (axes, more) => sensorTraceAnomaly([shocks(axes)], { measurement: 'Acceleration', component: 'x', limits: { max: 2 }, ...more });
+  const said = r => [r.limitCheck?.verdict, r.reviewRequired, r.alerts.map(x => x.reason), r.notices.filter(x => x.reason === 'INSUFFICIENT_SAMPLES').map(x => x.count)];
+  assert.deepEqual(said(few(['x', 'y'])), ['within', false, [], [2]]);
+  // Without limits the samples are the question.
+  assert.deepEqual(sensorTraceAnomaly([shocks(['x', 'y'])]).alerts.map(x => [x.reason, x.count]), [['INSUFFICIENT_SAMPLES', 2]]);
 });
 
 test('what cannot be a temperature, and what the sender declared, stays quiet', () => {
