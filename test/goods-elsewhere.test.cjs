@@ -15,17 +15,19 @@ const W = 'https://id.gs1.org/', digit = n => (10 - [...n].reduce((sum, x, i) =>
 const gln = n => W + '414/' + n + digit(n); // from twelve digits
 const PLANT = gln('952123400001'), STORE = gln('952123400002'), MAKER = gln('952444400001'), CUSTOMER = gln('952999900001'), LAB = gln('952555500001');
 const RAW = W + '01/09521000000001/10/RAW1', UNIT = W + '01/09521234543213', LOT = UNIT + '/10/L1', PALLET = W + '00/095201234567891235';
-const S = n => UNIT + '/21/' + n, Z = n => W + '01/09521000000001/21/Z' + n;
+const S = n => UNIT + '/21/' + n, Z = n => W + '01/09521000000001/21/Z' + n, OF_LOT = n => LOT + '/21/' + n, PART = n => W + '01/09521234000013/21/P' + n;
+const CASES = W + '01/19521234543210/10/L1', BOX = W + '00/095201234567891242', BOTH = { readPoint: { id: PLANT }, bizLocation: { id: CUSTOMER } };
 let count = 0;
 const event = (type, hour, place, more) => ({ type, eventID: 'urn:uuid:00000000-0000-4000-8000-' + String(++count).padStart(12, '0'),
   eventTime: '2026-12-01T' + String(hour).padStart(2, '0') + ':00:00Z', eventTimeZoneOffset: '+00:00',
-  ...(place && { readPoint: { id: place }, bizLocation: { id: place } }), ...more });
+  ...(typeof place === 'object' ? place : place && { readPoint: { id: place }, bizLocation: { id: place } }), ...more });
 const kg = quantity => [{ epcClass: RAW, quantity, uom: 'KGM' }], pieces = quantity => ({ quantityList: [{ epcClass: LOT, quantity }] });
 const make = (hour, place, out = [S(1)], more = {}) => event('TransformationEvent', hour, place, { bizStep: 'commissioning', inputQuantityList: kg(5), outputEPCList: out, ...more });
 const lot = (hour, place, quantity = 40) => event('TransformationEvent', hour, place, { bizStep: 'commissioning', inputQuantityList: kg(5), outputQuantityList: [{ epcClass: LOT, quantity }] });
 const scan = (hour, bizStep, place, what = [S(1)], more = {}) => event('ObjectEvent', hour, place, { action: 'OBSERVE', ...(bizStep && { bizStep }), ...(Array.isArray(what) ? { epcList: what } : what), ...more });
 const pack = (hour, place, parentID, childEPCs, action = 'ADD') => event('AggregationEvent', hour, place, { action, parentID, ...(childEPCs && { childEPCs }), bizStep: action === 'DELETE' ? 'unpacking' : 'packing' });
 const raw = (hour, bizStep, place, quantity = 5, action = 'OBSERVE') => scan(hour, bizStep, place, { quantityList: kg(quantity) }, { action });
+const build = (hour, place, inputEPCList, out = [S(1)], more = {}) => make(hour, place, out, { inputQuantityList: undefined, inputEPCList, ...more });
 const doc = eventList => ({ '@context': ['https://ref.gs1.org/standards/epcis/epcis-context.jsonld', { ext: 'https://example.com/ns/' }], type: 'EPCISDocument',
   schemaVersion: '2.0', creationDate: '2026-12-10T00:00:00Z', epcisBody: { eventList } });
 const home = 'https://mes.acme.example/hall/1', shed = 'https://wms.acme.example/bay/2', away = 'https://wms.other.example/bay/9';
@@ -60,7 +62,46 @@ const cases = {
   'two domains': () => [[make(1, home), scan(5, 'storing', away)], [S(1), away]],
   'a hall with an address and the number of its site': () => [[{ ...make(1, PLANT), bizLocation: { id: home } }, scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
   'to a laboratory and on to a customer': () => [[make(1, PLANT), scan(3, 'inspecting', LAB), scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
+  // A record that names the places of two companies does not make them one site.
+  'somebody else was scanned at the door of one company and in the hall of another': () => [[make(1, PLANT), scan(3, 'storing', BOTH, [Z(9)]), scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
+  'another unit was shipped with the customer as its bizLocation': () => [[make(1, PLANT, [S(1), S(2)]), scan(3, 'shipping', BOTH, [S(2)]), scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
+  // What a process takes with a container is there as well.
+  'used there inside a pallet': () => [[make(1, PLANT), pack(2, PLANT, PALLET, [S(1)]), build(5, CUSTOMER, [PALLET], [Z(1)])], [S(1), CUSTOMER]],
+  'a lot used there in a box on a pallet': () => [[lot(1, PLANT), event('AggregationEvent', 2, PLANT, { action: 'ADD', parentID: BOX, childQuantityList: pieces(40).quantityList, bizStep: 'packing' }),
+    pack(3, PLANT, PALLET, [BOX]), build(5, CUSTOMER, [PALLET], [Z(1)])], [LOT, CUSTOMER]],
+  // A lot and its serials.
+  'a lot made by amount, one of its serials there': () => [[lot(1, PLANT), scan(5, 'storing', CUSTOMER, [OF_LOT(1)])], [S(1), CUSTOMER]],
+  'the same, the lot was only commissioned': () => [[scan(1, 'commissioning', PLANT, pieces(40), { action: 'ADD' }), scan(5, 'storing', CUSTOMER, [OF_LOT(1)])], [S(1), CUSTOMER], [], LOT],
+  'more of a lot there than had left': () => [[lot(1, PLANT), scan(3, 'shipping', PLANT, pieces(15)), scan(4, 'receiving', CUSTOMER, pieces(15)), scan(5, 'storing', LAB, pieces(25))], [LOT, LAB]],
+  'one serial shipped, the whole lot there': () => [[lot(1, PLANT), scan(3, 'shipping', PLANT, [OF_LOT(1)]), scan(5, 'storing', CUSTOMER, pieces(40))], [LOT, CUSTOMER]],
+  'a weight that is more than another scale explains': () => [[raw(1, 'receiving', PLANT, 1000), raw(2, 'shipping', PLANT, 500), raw(5, 'storing', CUSTOMER, 560)], [RAW, CUSTOMER]],
+  'more units there than went into the cases that left': () => [[lot(1, PLANT), make(2, PLANT, undefined, { bizStep: 'packing', inputQuantityList: pieces(20).quantityList, outputEPCList: undefined, outputQuantityList: [{ epcClass: CASES, quantity: 2 }] }),
+    scan(3, 'shipping', PLANT, { quantityList: [{ epcClass: CASES, quantity: 2 }] }), scan(5, 'stocking', CUSTOMER, pieces(30))], [LOT, CUSTOMER]],
+  // A part in a product.
+  'a part seen there, its product not seen leaving': () => [[make(1, PLANT, [PART(1)]), build(2, PLANT, [PART(1)]), scan(5, 'inspecting', CUSTOMER, [PART(1)])], [PART(1), CUSTOMER]],
+  'a part taken out of the product there, then at a third company': () => [[make(1, PLANT, [PART(1)]), build(2, PLANT, [PART(1)]), scan(3, 'shipping', PLANT), build(5, CUSTOMER, [S(1)], [PART(1), Z(3)], { bizStep: 'disassembling' }), scan(6, 'storing', LAB, [PART(1)])], [PART(1), LAB]],
+  // Other ways out.
+  'collected, and stored there without an arrival': () => [[make(1, PLANT), scan(3, 'collecting', PLANT), scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
+  'sold, brought back, and then at another company': () => [[make(1, PLANT), scan(2, 'retail_selling', PLANT), scan(3, 'receiving', PLANT, undefined, { disposition: 'returned' }), scan(5, 'storing', CUSTOMER)], [S(1), CUSTOMER]],
+  // The making was written down in the evening.
+  'stored there before it was booked as made': () => [[scan(3, 'storing', CUSTOMER), make(6, PLANT)], [S(1), CUSTOMER]],
+  'the same, asked for itself': () => [[scan(3, 'storing', CUSTOMER), make(6, PLANT)], [S(1), CUSTOMER], [], S(1)],
   // Complete, or nobody can tell.
+  'a contract maker whose records name the door of the owner': () => [[make(1, BOTH), scan(3, 'storing', CUSTOMER)], null],
+  'material on a pallet of its maker, stored and used here': () => [[raw(0, 'commissioning', MAKER, 5, 'ADD'), event('AggregationEvent', 1, MAKER, { action: 'ADD', parentID: PALLET, childQuantityList: kg(5), bizStep: 'packing' }), scan(2, 'storing', PLANT, [PALLET]), build(3, PLANT, [PALLET])], null],
+  'a lot shipped by amount, one of its serials seen here and there': () => [[lot(1, PLANT), scan(2, 'inspecting', PLANT, [OF_LOT(1)]), scan(3, 'shipping', PLANT, pieces(40)), scan(5, 'storing', CUSTOMER, [OF_LOT(1)])], null],
+  'serials shipped, the customer counts them as an amount': () => [[lot(1, PLANT), scan(3, 'shipping', PLANT, [OF_LOT(1), OF_LOT(2)]), scan(5, 'cycle_counting', CUSTOMER, pieces(2))], null],
+  'a weight that another scale reads': () => [[raw(1, 'receiving', PLANT, 1000), raw(2, 'shipping', PLANT, 500), raw(5, 'storing', CUSTOMER, 503.5)], null],
+  'units that a process put into cases, and the customer opens them': () => [[lot(1, PLANT), make(2, PLANT, undefined, { bizStep: 'packing', inputQuantityList: pieces(40).quantityList, outputEPCList: undefined, outputQuantityList: [{ epcClass: CASES, quantity: 4 }] }),
+    scan(3, 'shipping', PLANT, { quantityList: [{ epcClass: CASES, quantity: 4 }] }), scan(5, 'stocking', CUSTOMER, pieces(40))], null],
+  'one lot number made at two companies': () => [[lot(1, PLANT), lot(2, MAKER), scan(3, 'storing', MAKER, pieces(40))], null],
+  ...Object.fromEntries([['', RAW], [', asked for itself', PART(1)]].map(([more, root]) => ['a part in a product that was shipped' + more, () => [[make(1, PLANT, [PART(1)]), build(2, more ? undefined : PLANT, [PART(1)], [S(2)]), build(3, PLANT, [S(2)]),
+    scan(4, 'shipping', PLANT), scan(5, 'inspecting', CUSTOMER, [PART(1)])], null, [], root]])),
+  'sold, then at a service': () => [[make(1, PLANT), scan(2, 'retail_selling', PLANT), scan(5, 'inspecting', LAB)], null],
+  'sold and brought back to another company': () => [[make(1, PLANT), scan(2, 'retail_selling', PLANT), scan(4, 'receiving', LAB, undefined, { disposition: 'returned' }), scan(5, 'storing', LAB)], null],
+  'collected at a customer and received by a recycler': () => [[scan(1, 'collecting', CUSTOMER), scan(2, 'receiving', LAB), scan(3, 'storing', LAB)], null, [], S(1)],
+  'the number was printed by another company, asked for itself': () => [[scan(0, 'encoding', LAB, undefined, { action: 'ADD' }), make(1, PLANT), scan(3, 'storing', PLANT)], null, [], S(1)],
+  'a box that was there on a pallet and is back': () => [[make(1, PLANT), pack(2, PLANT, BOX, [S(1)]), pack(3, PLANT, PALLET, [BOX]), pack(5, CUSTOMER, PALLET, [Z(9)]), pack(7, PLANT, BOX, [Z(8)])], null],
   'only made': () => [[make(1, PLANT)], null],
   'halls of one site': () => [[make(1, PLANT + '/254/line-1'), scan(5, 'storing', PLANT + '/254/store')], null],
   'two sites under one company prefix': () => [[make(1, PLANT), scan(5, 'storing', STORE)], null],
@@ -147,6 +188,17 @@ test('goods that were not seen leaving say where they were last seen', () => {
   // Of a lot that has left in part, the rest is where it had been, not at the customer.
   const part = [lot(1, PLANT), scan(2, 'storing', STORE, pieces(40)), scan(3, 'shipping', STORE, pieces(15)), scan(4, 'receiving', CUSTOMER, pieces(15)), scan(5, 'storing', CUSTOMER, pieces(15))];
   assert.deepEqual([ask(part)[0].lastSeen, ask(part)[1].alerts], [[{ place: STORE, count: 1 }], []]);
+  // A lot can be in several places: back from the last record, until the amounts are all of it.
+  const spots = events => ask(events)[0].lastSeen.map(x => [x.place, x.count]);
+  assert.deepEqual(spots([lot(1, PLANT), scan(3, 'storing', away, pieces(15)), scan(5, 'cycle_counting', PLANT, pieces(25))]), [[PLANT, 1], [away, 1]]);
+  assert.deepEqual(spots([lot(1, PLANT), scan(3, 'storing', away, pieces(15))]), [[PLANT, 1], [away, 1]]);
+  assert.deepEqual(spots([lot(1, PLANT), scan(3, 'storing', STORE, pieces(40)), scan(5, 'storing', away, pieces(40))]), [[away, 1]]);
+  assert.deepEqual(spots([lot(1, PLANT), scan(2, 'shipping', PLANT, pieces(15)), scan(3, 'storing', away, pieces(25))]), [[away, 1]]);
+  // After the record the goods are in the hall, not at the door.
+  assert.deepEqual(spots([make(1, PLANT), scan(3, 'storing', BOTH)]), [[CUSTOMER, 1]]);
+  // More than five places are counted.
+  const wide = place => ask([make(1, PLANT, many), ...many.slice(0, place).map((id, i) => scan(3 + i, 'storing', gln('95212340010' + i), [id]))])[0];
+  assert.deepEqual([wide(4).lastSeen.length, wide(4).morePlaces, wide(7).lastSeen.length, wide(7).morePlaces], [5, undefined, 5, 3]);
   // As of an earlier moment.
   const both = history([doc([make(1, PLANT), scan(5, 'storing', CUSTOMER)])]);
   assert.deepEqual([trace(both, RAW, '2026-12-01T04:00:00Z').alerts, trace(both, RAW, '2026-12-01T04:00:00Z').notices[0].lastSeen], [[], [{ place: PLANT, count: 1 }]]);

@@ -144,9 +144,11 @@ function addUp(values) {
 
 // One key for the parts of a site: everything below one location number, and
 // the door and the hall that an event names together. A place that cannot be
-// read keeps its text, and is listed in lost: it may be any other one.
-function sitesOf(events) {
-  const up = new Map(), one = new Map(), lost = new Set(), known = new Map();
+// read keeps its text, and is listed in lost: it may be any other one. With
+// `apart`, places that surely belong to two companies stay two sites, and two
+// has the bizLocation of an event that names both.
+function sitesOf(events, apart = false) {
+  const up = new Map(), one = new Map(), two = new Map(), lost = new Set(), known = new Map();
   const top = x => { const path = []; while (up.has(x)) { path.push(x); x = up.get(x); } for (const y of path) up.set(y, x); return x; };
   const read = id => {
     const d = describe(id), near = d.problem || d.gs1 ? null : flaw(id);
@@ -162,10 +164,12 @@ function sitesOf(events) {
     if (a === undefined) lost.add(written[0]);
     one.set(ev.eventID, a ?? written[0]);
     if (b === undefined || top(a) === top(b)) continue;
+    if (apart && otherCompany(top(a), top(b))) { two.set(ev.eventID, b); continue; }
     // The location number stands for the site: it also says whose site it is.
     if (describe(top(a)).gs1 && !describe(top(b)).gs1) up.set(top(b), top(a)); else up.set(top(a), top(b));
   }
-  return { at: new Map([...one].map(([id, a]) => [id, top(a)])), lost };
+  const tops = map => new Map([...map].map(([id, a]) => [id, top(a)]));
+  return { at: tops(one), two: tops(two), lost };
 }
 
 // Whether two sites surely belong to two companies. No GS1 company prefix is
@@ -226,6 +230,8 @@ function otherCompany(a, b) {
  * siteOf      eventID -> one key for the site at which it happened, or null
  * lostSite    whether such a key may be any site: none was given, or none that
  *             can be read
+ * placesOf    eventID -> the sites that it names: none, one, or two when its
+ *             bizLocation (first) and its readPoint surely belong to two companies
  */
 function read(events, options = {}) {
   const until = options.until ?? null;
@@ -445,6 +451,12 @@ function read(events, options = {}) {
   let sites = null, atHand = null;
   const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).at.get(eventID) ?? null;
   const lostSite = site => site === null || sites.lost.has(site);
+  let whose = null;
+  function placesOf(eventID) {
+    whose ||= sitesOf(list.map(x => x.ev), true);
+    const site = whose.at.get(eventID);
+    return site === undefined || whose.lost.has(site) ? [] : [whose.two.get(eventID), site].filter(Boolean);
+  }
   for (const p of processes.values()) {
     const first = all => { const at = new Map(); for (const x of all) if (!(at.get(x.key)?.time <= x.time)) at.set(x.key, x); return at; };
     const used = first([...p.inputs, ...p.contents]);
@@ -464,7 +476,7 @@ function read(events, options = {}) {
     else if (near && !near.sure && !told.has(d.key)) { told.add(d.key); problems.push({ id: d.key, reason: near.reason, own: near.own }); }
     if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
-  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite };
+  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite, placesOf };
 }
 
 // Could this thing, or this much of a lot, have been at hand when it went into
