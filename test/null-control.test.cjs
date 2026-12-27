@@ -134,7 +134,7 @@ test('null-control: a real connection is found, and one that avoids chance the o
   const apart = look([doc(Array.from({ length: 100 }, (_, i) => run(i + 1, [i < 50 ? 'A' : 'B'], i < 4 || i >= 54 ? 'M1' : 'M2')))]);
   assert.deepEqual([apart.pair.runs, apart.pair.llr, apart.pair.adjustedPValue, apart.pair.disproportionalitySignal],
     [{ together: 4, withA: 50, withB: 50, compared: 100 }, 0, 1, false]);
-  assert.ok(apart.pair.empiricalPValue > 0.9);
+  assert.equal(apart.pair.empiricalPValue, 1);
   // The same beside another recipe. Salt and water always come from one lot, so
   // they meet in every shuffle too, and must not hide what lot A does.
   const recipes = look([doc(range(100).map(i => run(i + 1, [], i % 10 === 1 ? 'M1' : 'M' + pick(5), { inputQuantityList: (i % 2 ? [part(0, i % 10 === 1 ? 'A' : 'L' + pick(3)), part(1, 'SALT'), part(2, 'WATER')] :
@@ -187,6 +187,26 @@ test('null-control: shipments stay apart, though they share a truck, a crate or 
     assert.ok(got.independentRuns >= least, name + ': ' + got.independentRuns + ' runs');
     assert.deepEqual([got.alerts, got.warnings], [undefined, []], name);
   }
+});
+
+test('null-control: two runs are preliminary, and as many as the limit says are enough', () => {
+  const two = look([doc([...runs(2), ...others(10, 8)])]);
+  assert.deepEqual([says(two), two.pair.independentContexts, two.pair.disproportionalitySignal], ['preliminary BELOW_MIN_INDEPENDENT_RUNS', 2, false]);
+  const documents = [doc([...runs(3), ...others(10, 60)])], three = look(documents), four = look(documents, { minIndependentRuns: 4 });
+  assert.deepEqual([says(three), three.pair.runs.together, three.pair.disproportionalitySignal], ['corroborated MULTI_CONTEXT_CORROBORATED', 3, true]);
+  assert.deepEqual([says(four), four.pair.disproportionalitySignal], ['preliminary BELOW_MIN_INDEPENDENT_RUNS', false]);
+  // The item without a lot does not say that two processes made one thing.
+  const item = look([doc([...runs(4, () => ({ outputQuantityList: [amount('https://id.gs1.org/01/09520123456788')] })), ...others(10, 8)])]);
+  assert.deepEqual([says(item), item.pair.independentContexts, item.independentRuns], ['corroborated MULTI_CONTEXT_CORROBORATED', 4, 12]);
+});
+
+test('null-control: a signal is an adjusted p-value of 0.05 or less', () => {
+  // Lot A is in 3 of 12 runs, always with machine M1, which is in 4. One of 39
+  // shuffles that is as strong makes exactly 2 / 40.
+  const events = 'A1 A1 A1 B1 B2 B2 B2 B2 C3 C3 C3 C3'.split(' ').map((x, i) => run(i + 1, [x[0]], 'M' + x[1]));
+  const got = range(60).map(seed => look([doc(events)], { seed, permutations: 39 }).pair);
+  for (const x of got) assert.equal(x.disproportionalitySignal, x.adjustedPValue <= 0.05, 'p ' + x.adjustedPValue);
+  for (const p of [0.025, 0.05, 0.075]) assert.ok(got.some(x => x.adjustedPValue === p), 'no seed gives ' + p);
 });
 
 test('null-control: the numbers agree with a calculation by hand', () => {
