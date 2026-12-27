@@ -61,6 +61,8 @@ const GOODS = {
   // own where they occur, so the address alone is a normal fact.
   CONTEXT_NOT_READ: () => 'notice',
   IDENTIFIER_PREFIX_NOT_READ: shortForm, IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: shortForm, IDENTIFIER_LOOKS_THE_SAME: shortForm,
+  // Two names that somebody may have typed for one thing. Both are told where they stand.
+  IDENTIFIER_ALMOST_THE_SAME: asked,
   LOT_IN_LIST_OF_UNITS: asked, CONTAINER_WITHOUT_SERIAL: asked, UNIT_IN_LIST_OF_AMOUNTS: asSaid,
   DERIVED_EVENT_ID: named, EVENT_ID_FROM_SAME_CONTENT: named, DUPLICATE_EVENT: named, EVENT_IN_TWO_SPELLINGS: named, IDENTIFIER_PREFIX_EXPANDED: named,
   // An amount that is counted once and may have been there twice, or the other way round.

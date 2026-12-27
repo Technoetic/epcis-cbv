@@ -10,7 +10,7 @@ const path = require('node:path');
 
 const kit = name => require(path.join(__dirname, '..', 'kits', 'full', 'epcis', name));
 const { history } = kit('history.cjs'), { foldState } = kit('fold.cjs'), { trace, lineageLeadTime } = kit('trace.cjs'), { statusBasis } = kit('basis.cjs');
-const { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge } = kit('lineage.cjs'), { keyOf } = kit('identity.cjs'), { eventHash } = kit('hash.cjs');
+const { blastRadius } = kit('blast.cjs'), { weightedBlastRadius, judge } = kit('lineage.cjs'), { keyOf, almostTheSame } = kit('identity.cjs'), { eventHash } = kit('hash.cjs');
 const { lotCooccurrence } = kit('contracts.cjs'), { expectedEventCoverage } = kit('coverage.cjs'), { TERMS } = kit('profile.cjs');
 
 const CONTEXT = 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', UNREAD = 'https://partner.example.com/context.jsonld';
@@ -200,6 +200,72 @@ test('two names that nobody can tell apart on a screen are two, and somebody is 
   // One form everywhere, other letters, and a name of something else.
   for (const [a, b] of [[one, one], [parts, encodeURI(parts)], [one, PART + '\uBD80\uD480'], [PART + 'cafe', PART + 'caf\u00E9']]) assert.deepEqual(history(two(a, b)).alerts, [], a);
   assert.deepEqual(history([doc([make([some(RAW, 1)], [one]), scan('shipping', [one], { readPoint: { id: parts } })])]).alerts, []);
+});
+
+const TYPED = 'IDENTIFIER_ALMOST_THE_SAME', LOTS = GTIN + '09521000000001/10/', UNITS = GTIN + '09521000000001/21/', PLACE = 'https://example.com/lot/';
+test('one number that was typed in two ways is known by its letters and digits', () => {
+  const wide = encodeURIComponent('\uFF32\uFF2D\uFF0D\uFF17\uFF17'), lot = encodeURIComponent('\uB85C\uD2B8');
+  const one = [['RM-77', 'rm-77'], ['RM-77', 'RM77'], ['RM-77', 'RM_77'], ['RM-77', 'RM.77'], ['RM-77', 'RM-077'], ['RM-77', 'rm0077'], ['0000012345', '12345'], ['2026-12-01', '20261201'], ['26.12.01-3', '261201-03'], ['26-1-11', '26_1_11']];
+  for (const [a, b] of [...one.flatMap(([a, b]) => [LOTS, UNITS, PLACE].map(x => [x + a, x + b])), [LOTS + 'RM-77', LOTS + 'RM%2F77'], ['urn:epc:class:lgtin:9521000.000000.RM-77', LOTS + 'rm77'],
+    [PLACE + 'RM-77', PLACE + 'RM%2077'], [PLACE + 'RM-77', PLACE + 'RM-77%20'], [PLACE + 'RM-77', PLACE + 'RM%C2%A077'], [PLACE + 'RM-77', PLACE + 'RM-77/'], [PLACE + 'RM-77', 'http://example.com/lot/RM-77'], [PLACE + wide, PLACE + 'RM-77'],
+    [PLACE + lot + '%207', PLACE + lot + '7'], ['acme:drum:7', 'ACME:drum:07'], ['urn:example:lot:RM-77', 'urn:example:lot:rm-77'], [CRATE + 'A-1', CRATE + 'a1'], ['https://id.gs1.org/8004/9521234A-1', 'https://id.gs1.org/8004/9521234a1']]) {
+    assert.deepEqual([almostTheSame(a, b), almostTheSame(b, a), keyOf(a) === keyOf(b)], [true, true, false], a + ' ' + b);
+  }
+  // A part of a lot, a counter behind a sign, a sign in another place, zeros in another place, another number.
+  const two = [['L1-1', 'L11'], ['1-11', '11-1'], ['1-1', '11'], ['1.10', '11.0'], ['v1.0', 'v10'], ['AB-1', 'A-B1'], ['A01B1', 'A1B01'], ['A001B1', 'A1B01'], ['RM-77', 'RM-78'], ['RM-77', 'RM-770'], ['100', '10'], ['2026-13-01', '20261301'], ['RM-77', 'RM-77']];
+  for (const [a, b] of [...two.flatMap(([a, b]) => [LOTS, UNITS, PLACE].map(x => [x + a, x + b])), [LOTS + 'RM-77', UNITS + 'rm-77'], [LOTS + 'RM-77', ITEM + '/10/rm-77'], [PLACE + 'RM/77', PLACE + 'RM-77'], [PLACE + 'RM-77', 'https://other.example.com/lot/rm-77'],
+    ['https://a-b.example.com/1', 'https://ab.example.com/1'], ['acme:7', 'acne:7'], ['urn:uuid:00000000-0000-4000-8000-00000000a010', 'urn:uuid:00000000-0000-4000-8000-0000000a0010'], [PLACE + '00000a0001b00', PLACE + '0000a00001b00'], [PALLET, SECOND]]) {
+    assert.deepEqual([almostTheSame(a, b), almostTheSame(b, a)], [false, false], a + ' ' + b);
+  }
+});
+
+test('a number under two names cuts a trace, and somebody is asked on both sides', () => {
+  const RM = LOTS + 'RM-77', small = LOTS + 'rm77';
+  // Received under one name and used under the other: a trace of either sees a half.
+  const plant = (a, b) => [doc([scan('receiving', [some(a, 24)]), make([some(b, 24)], [A]), scan('shipping', [A])])];
+  assert.deepEqual([left(plant(RM, RM), RM), left(plant(RM, small), RM), left(plant(RM, small), small)], [[[A], [], []], [[], [], [TYPED]], [[A], [], [TYPED]]]);
+  for (const documents of [plant(RM, small), plant(small, RM), [doc(plant(RM, small)[0].epcisBody.eventList.slice(0, 1)), doc(plant(RM, small)[0].epcisBody.eventList.slice(1))]]) {
+    for (const root of [RM, small]) assert.deepEqual(said(TYPED, documents, root), everywhere('alerts'), root);
+  }
+  const documents = plant(RM, small), [first, second] = documents[0].epcisBody.eventList;
+  assert.deepEqual(history(documents).alerts.map(x => [x.reason, x.count, x.examples]), [[TYPED, 2, [{ eventID: first.eventID, path: 'eventList[0].quantityList[0].epcClass', id: RM, other: small },
+    { eventID: second.eventID, path: 'eventList[1].inputQuantityList[0].epcClass', id: small, other: RM }]]]);
+  // The part of a unit, a container, a process and the lot that master data give to units.
+  const PUMP = 'https://example.com/pump/P-1', BOX = 'https://example.com/box/', run = (transformationID, more) => ({ ...event('TransformationEvent', { bizStep: 'commissioning', transformationID }), ...more });
+  const label = { ilmd: { 'cbvmda:lotNumber': 'rm77' } }, unit = scan('commissioning', [UNITS + '1'], { action: 'ADD', ...label });
+  for (const [what, root, ...events] of [
+    ['a unit', RAW, make([some(RAW, 1)], [PUMP]), scan('shipping', ['https://example.com/pump/p1'])],
+    ['a container', RAW, make([some(RAW, 1)], [A]), pack(BOX + 'B-7', [A]), scan('shipping', [BOX + 'B07'])],
+    ['a process', RAW, run('https://example.com/run/R-7', { inputQuantityList: [some(RAW, 1)] }), run('https://example.com/run/r7', { outputEPCList: [A] })],
+    ['the lot of units', RM, scan('receiving', [some(RM, 1)]), unit],
+    ['the lot in a number', RM, scan('receiving', [some(RM, 1)]), scan('receiving', [LOTS + 'rm77/21/1'])],
+  ]) assert.deepEqual([reasons(history([doc(events)]).alerts).includes(TYPED), left([doc(events)], root)[2].includes(TYPED)], [true, true], what);
+  // Only the second copy of an event names the lot of the unit.
+  const plain = scan('storing', [UNITS + '1']), copies = history([doc([scan('receiving', [some(RM, 1)]), plain]), doc([{ ...plain, epcList: [LOTS + 'rm77/21/1'] }])]);
+  assert.deepEqual(copies.alerts.map(x => [x.reason, x.count, x.examples[1].document, x.examples[1].id]), [[TYPED, 2, 1, small]]);
+});
+
+test('a number under two names is no question where it changes nothing', () => {
+  const RM = LOTS + 'RM-77', small = LOTS + 'rm77', plant = [make([some(RM, 1)], [A]), make([some(small, 1)], [B])];
+  const OTHER = GTIN + '09521000000018/10/Q', apart = [...plant, make([some(OTHER, 1)], [PRODUCT]), scan('shipping', [PRODUCT])];
+  assert.deepEqual([said(TYPED, [doc(apart)], OTHER), left([doc(apart)], OTHER)], [everywhere(null), [[PRODUCT], [], []]]);
+  // Healthy numbers: parts of a lot, and one lot under one name.
+  for (const [a, b] of [['L1-1', 'L11'], ['L1', 'L1'], ['1-11', '11-1']]) assert.deepEqual(history([doc([make([some(LOTS + a, 1)], [A]), make([some(LOTS + b, 1)], [B])])]).alerts, [], a);
+  // A record that was withdrawn, one that came later than the time asked for, and one of a later day.
+  const wrong = { ...plant[1], errorDeclaration: { declarationTime: '2026-12-03T00:00:00Z', reason: 'incorrect_data' } };
+  assert.deepEqual(left([doc([...plant, wrong])], RM), [[], [], []]);
+  const recorded = plant.map((x, i) => ({ ...x, recordTime: '2026-12-0' + (3 + i) + 'T00:00:00Z' }));
+  const asOf = options => reasons(foldState([doc(recorded)], options).alerts);
+  assert.deepEqual([asOf({ recordTime: '2026-12-03T12:00:00Z' }), asOf({ recordTime: '2026-12-05T00:00:00Z' }), asOf({ eventTime: plant[0].eventTime })], [[], [TYPED], []]);
+});
+
+test('a lot under another name is not missing from a count, and a trace of a third name offers both', () => {
+  const RM = LOTS + 'RM-77', small = LOTS + 'rm77', used = [some(RM, 1), some(small, 1)].map((x, i) => scan('shipping', [x], { eventTime: '2026-12-01T0' + (i + 1) + ':00:00Z' }));
+  const cover = (lot, expectedCount) => { const r = expectedEventCoverage({ schema: 'epcis-coverage-manifest/v1', sources: [{ id: 's', plant: 'p', documentIndex: 0 }],
+    expected: [{ id: 'e', plant: 'p', lot, eventType: 'ObjectEvent', bizStep: 'shipping', window: { ge: '2026-12-01T00:00:00Z', lt: '2026-12-02T00:00:00Z' }, expectedCount }] }, [doc(used)]); return [r.verdict, r.scopes[0].observed, r.scopes[0].incompleteReasons]; };
+  assert.deepEqual([cover(RM, 2), cover(RM, 1), cover(LOTS + 'RM_077', 2)], [['incomplete', 1, ['identifier_not_read']], ['incomplete', 1, ['identifier_not_read']], ['incomplete', 0, ['identifier_not_read']]]);
+  assert.deepEqual(cover(LOTS + 'RM-78', 1), ['fail', 0, []]);
+  assert.deepEqual(trace(history([doc([used[0], scan('storing', [some(LOTS + 'A', 1)])])]), LOTS + 'RM077').alerts, [{ reason: 'ROOT_NOT_OBSERVED', candidates: [{ id: RM, why: 'other signs or zeros' }, { id: LOTS + 'A', why: 'same item' }] }]);
 });
 
 const SHORT = 'IDENTIFIER_PREFIX_NOT_READ', GUESS = 'IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT';

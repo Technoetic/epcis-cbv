@@ -17,7 +17,7 @@ const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant,
 const { validateDocument, SCHEMES } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
 const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { describe, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
+const { describe, keyOf, namesMany, namesOne, plain, typed, almostTheSame } = require('./identity.cjs');
 const { lotNumbers, things, addsUp, name } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
@@ -336,6 +336,57 @@ function possibleCopies(rows, events) {
   }
 }
 
+// The goods and the process that an event names, with the lots that its numbers
+// or its master data give to them: [{ x, kind, key, id, path }], x being the row.
+const NAMED = ['parentID', 'transformationID', 'epcList', 'childEPCs', 'inputEPCList', 'outputEPCList',
+  'quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'];
+function namesIn(x) {
+  const { event, path } = x, found = [];
+  const add = (kind, id, at) => {
+    const { key, lot } = describe(id);
+    found.push({ x, kind, key, id, path: at });
+    if (lot && lot !== key) found.push({ x, kind, key: lot, id: lot, path: at });
+  };
+  for (const k of NAMED) if (event[k] !== undefined) for (const y of identifiers(event[k], path + '.' + k, [], k)) add(y.kind, y.id, y.path);
+  const made = event.type === 'TransformationEvent' ? event.outputEPCList : event.action === 'ADD' ? event.epcList : undefined;
+  for (const item of new Set(event.ilmd ? (made || []).map(id => describe(id).item) : [])) {
+    if (item) for (const number of lotNumbers(event, item)) add('thing', keyOf(item + '/10/' + encodeURIComponent(number)), path + '.ilmd');
+  }
+  return found;
+}
+
+/**
+ * Names in use that may be one number, typed in two ways. They are compared as
+ * they are written, so a trace of one goes past the other. Both are told where
+ * they stand: a report hears only of the events that it went through.
+ */
+function typedTwice(rows, events) {
+  // One copy of an event may name a lot that the other one leaves out.
+  const all = events.map(ev => rows.get(ev.eventID).seen.original), known = new Set(), groups = new Map(), crowded = new Set();
+  for (const copies of all) for (const { kind, key } of copies.flatMap(namesIn)) {
+    const name = kind + ' ' + key;
+    if (known.has(name)) continue;
+    known.add(name);
+    const form = typed(key), group = form && kind + ' ' + form.group;
+    if (!form) continue;
+    if (!groups.has(group)) groups.set(group, key);
+    else { groups.set(group, [groups.get(group), key].flat()); crowded.add(group); }
+  }
+  // One sign of two letters is another question, which lookAlikes has asked.
+  const others = new Map(), asks = (a, b) => almostTheSame(a, b) && a.normalize('NFC') !== b.normalize('NFC');
+  for (const group of crowded) for (const key of groups.get(group)) {
+    const other = groups.get(group).find(x => asks(x, key));
+    if (other) others.set(group.split(' ', 1)[0] + ' ' + key, other);
+  }
+  if (!others.size) return;
+  const written = new Map(), told = all.map(copies => copies.flatMap(namesIn).filter(({ kind, key }) => others.has(kind + ' ' + key)));
+  for (const { key, id } of told.flat()) if (!written.has(key)) written.set(key, id);
+  for (const names of told) for (const [name, [{ x, id, path }]] of Map.groupBy(names, y => y.kind + ' ' + y.key)) {
+    x.tell('alert', 'IDENTIFIER_ALMOST_THE_SAME', 'two names differ only in capital letters, in signs or spaces between their parts, or in zeros in front of a number. They are compared as they are written, ' +
+      'so both may name one thing, and what follows from one of them is missing in an answer about the other. If they are one, write it in one way everywhere', { eventID: x.event.eventID, path, id, other: written.get(others.get(name)) });
+  }
+}
+
 // A trace goes by the lot, and the Event Hash does not see all of it: it names a
 // unit by its serial number alone, and reads lot 01 as lot 1.
 function lotsOf(event) {
@@ -449,4 +500,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, assertions, possibleCopies, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };
+module.exports = { records, assertions, possibleCopies, typedTwice, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };

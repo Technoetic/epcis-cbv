@@ -3,7 +3,7 @@
 const { TERMS, check, uri, expand, instant, byTime } = require('./profile.cjs');
 const { contentKey } = require('./hash.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
-const { describe, keyOf } = require('./identity.cjs');
+const { describe, keyOf, typed, almostTheSame } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
 const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, met, present, wasInside,
   quantityAt, addUp } = require('./joins.cjs');
@@ -1834,16 +1834,17 @@ function itemText(id) {
 
 // Up to three things in the documents that the reader may have meant.
 function lookalikes(reading, root) {
-  const wanted = describe(root), found = [];
+  const wanted = describe(root), group = typed(root)?.group, found = [];
   const fine = d => (d.parts?.length > 1 ? d.parts[1].join(' ').toLowerCase() : null);
   for (const id of new Set([...reading.seen, ...reading.lots.keys()])) {
     const d = describe(id);
     const why = id.toLowerCase() === root.toLowerCase() ? 'other letter case'
+      : group && typed(id)?.group === group && almostTheSame(id, root) ? 'other signs or zeros'
       : fine(wanted) && fine(d) === fine(wanted) ? 'same number, other item'
         : wanted.item && d.item === wanted.item ? 'same item' : null;
     if (why) found.push({ id, why });
   }
-  const rank = ['other letter case', 'same number, other item', 'same item'];
+  const rank = ['other letter case', 'other signs or zeros', 'same number, other item', 'same item'];
   found.sort((a, b) => rank.indexOf(a.why) - rank.indexOf(b.why) || compareText(a.id, b.id));
   return found.length ? { candidates: found.slice(0, 3) } : {};
 }
@@ -1859,7 +1860,7 @@ function roundMinutes(diff) { return Number((Number(diff) / 60000000).toFixed(6)
 // Alerts of a trace that can mean that a process is missing, although they are
 // not about the event of a process.
 const MAY_HIDE_A_PROCESS = new Set(['ROOT_NOT_OBSERVED', 'CLASS_ROOT_NOT_EXPANDED', 'CONTAINER_WITHOUT_SERIAL', 'UNRESOLVED_EPC_SCHEME', 'MISSING_ORIGINALS',
-  'OBSERVED_NOT_PACKED', 'UNMATCHED_DELETE', 'UNMATCHED_DELETE_ALL', 'ORDER_AT_SAME_TIME_UNKNOWN', 'PACKING_CYCLE']);
+  'OBSERVED_NOT_PACKED', 'UNMATCHED_DELETE', 'UNMATCHED_DELETE_ALL', 'ORDER_AT_SAME_TIME_UNKNOWN', 'PACKING_CYCLE', 'IDENTIFIER_ALMOST_THE_SAME']);
 
 /**
  * The lead time as a report of its own: what leadTimeOf() says, and why it may

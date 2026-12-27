@@ -194,4 +194,58 @@ function flaw(value) {
   return near ? { reason: near.reason, sure: false, own: near.own } : null;
 }
 
-module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, PRIMARY };
+// What becomes of a number when another system, a spreadsheet or a person
+// writes it again: small letters, other signs between its parts or none, a space
+// that came along, wide letters, no zeros in front. A sign between two digits
+// says something, because lot 1-1 is a part of lot 1 and lot 11 is another one.
+// Only a date is the same with signs and without.
+const NOT_SEEN = /%(?:0[9AD]|20|C2%A0|E2%80%(?:8[B-F]|AF)|E3%80%80|EF%BB%BF)/g;
+const DATE = /(?<!\d)(\d{4}|\d\d)([-_./ ])(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)/g;
+const ZEROS = /(?<!\d)0+(?=\d)/g;
+
+// The part of a name that has to be equal, the part that is typed, and the
+// signs in it that may differ. A UUID and a number of digits with a fixed length
+// have nothing to leave out.
+function halves(id) {
+  const { gs1, key, parts } = describe(id);
+  if (gs1) {
+    const [[ai, value], fine] = parts, { split = 0 } = PRIMARY[ai];
+    if (fine) return [ai + ' ' + value + ' ' + fine[0], fine[1], /[-_./ ]+/g];
+    return split || /\D/.test(value) ? [ai + ' ' + value.slice(0, split), value.slice(split), /[-_./ ]+/g] : null;
+  }
+  if (/^urn:uuid:/.test(key)) return null;
+  const [owner] = /^(?:https?:\/\/[^/?#]*|urn:[^:]*:|[^:]*:)/i.exec(key) || [''];
+  return [owner.toLowerCase().replace(/^https?:/, ''), key.slice(owner.length).replace(/\/+$/, ''), /[-_. ]+/g];
+}
+
+/**
+ * A name without what may differ when it is typed twice, or null. Names that may
+ * be one have the same group; almostTheSame() decides about the two.
+ */
+function typed(id) {
+  const [owner, text, signs] = halves(id) || [];
+  if (!text) return null;
+  const all = text.replace(NOT_SEEN, ' ').normalize('NFKC').toLowerCase().replace(DATE, '$1$3$4')
+    .replace(signs, (run, at, whole) => (/\d/.test(whole[at - 1]) && /\d/.test(whole[at + run.length]) ? '~' : '-'));
+  const short = all.replace(ZEROS, '');
+  return { group: owner + ' ' + short.replaceAll('-', ''), signs: short, zeros: all.replaceAll('-', '') };
+}
+
+// Whether one text is the other with some of these signs left out. Where each
+// has one that the other lacks, they are two numbers: AB-1 and A-B1.
+function leftOut(sign, a, b) {
+  const from = (more, less) => {
+    let i = 0;
+    for (let j = 0; j < more.length; j++) if (more[j] === less[i]) i++; else if (more[j] !== sign) return false;
+    return i === less.length;
+  };
+  return from(a, b) || from(b, a);
+}
+
+/** Whether two different names may be one number that was typed in two ways, such as RM-77, rm77 and RM_077. */
+function almostTheSame(a, b) {
+  const [x, y] = [typed(a), typed(b)];
+  return !!x && !!y && x.group === y.group && leftOut('-', x.signs, y.signs) && leftOut('0', x.zeros, y.zeros) && keyOf(a) !== keyOf(b);
+}
+
+module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, typed, almostTheSame, PRIMARY };
