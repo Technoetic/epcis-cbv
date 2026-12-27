@@ -228,7 +228,7 @@ const commands = {
     partnerReconcile: { does: 'Compare the EPCIS documents of two partners, separating explained differences from conflicts. Exit 3 if one side holds no event.', guide: 'docs/epcis.md#reconcile', options: [
       ['left', 'document.json', 'left-hand partner EPCIS document, up to 16', 'required repeat'],
       ['right', 'document.json', 'right-hand partner EPCIS document, up to 16', 'required repeat'],
-      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events (default 60)'],
+      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events or readings about one thing (default 60)'],
       ['unit-tolerance', 'fraction', 'accepted share of an amount or sensor value, from 0 to below 1; counts have to be equal (default 0.001)'],
       ['format', 'json|prov-json', 'export format (default: json)'],
       REVIEW,
@@ -236,7 +236,7 @@ const commands = {
     snapshotRevisit: { does: 'Compare an earlier EPCIS snapshot with a later one, flagging unexplained disappearances. Exit 3 if one side holds no event.', guide: 'docs/epcis.md#reconcile', options: [
       ['before', 'document.json', 'earlier snapshot EPCIS document, up to 16', 'required repeat'],
       ['after', 'document.json', 'later snapshot EPCIS document, up to 16', 'required repeat'],
-      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events (default 60)'],
+      ['clock-skew-sec', 'N', 'accepted time difference in seconds, unless it changes the order of events or readings about one thing (default 60)'],
       ['unit-tolerance', 'fraction', 'accepted share of an amount or sensor value, from 0 to below 1; counts have to be equal (default 0.001)'],
       ['format', 'json|prov-json', 'export format (default: json)'],
       REVIEW,

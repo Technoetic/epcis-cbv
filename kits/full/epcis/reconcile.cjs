@@ -372,9 +372,14 @@ function readSides(documents, sides) {
 }
 
 // The goods, containers and process of an event. The number of a kind of goods names none of them.
+// A reading without goods is about its device, or about the place when it names none.
 function goodsOf(ev) {
-  const ids = [ev.parentID, ev.transformationID, ...UNITS.flatMap(k => ev[k] || []), ...AMOUNTS.flatMap(k => (ev[k] || []).map(q => q.epcClass))];
-  return new Set(ids.filter(Boolean).flatMap(id => { const { key, lot, level } = describe(id); return level === 'class' ? [] : lot ? [key, lot] : [key]; }));
+  let ids = [ev.parentID, ev.transformationID, ...UNITS.flatMap(k => ev[k] || []), ...AMOUNTS.flatMap(k => (ev[k] || []).map(q => q.epcClass))].filter(Boolean);
+  if (!ids.length && ev.sensorElementList) {
+    ids = ev.sensorElementList.flatMap(el => [el.sensorMetadata, ...el.sensorReport]).flatMap(x => x?.deviceID ?? []);
+    if (!ids.length && ev.readPoint) ids = [ev.readPoint.id];
+  }
+  return new Set(ids.flatMap(id => { const { key, lot, level } = describe(id); return level === 'class' ? [] : lot ? [key, lot] : [key]; }));
 }
 
 // Within the tolerance two events about the same goods may stand in another
@@ -527,7 +532,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
     { check: 'clock_skew_tolerance', status: status(late, skewed), count: skewed + late,
       detail: `tolerance=${clockSkewSec}s; ${skewed} within tolerance, ${late} exceeded` },
     { check: 'event_order', status: status(turned.size, 0, inUse.length), count: turned.size,
-      detail: `${turned.size} event(s) changed places with another one about the same goods` },
+      detail: `${turned.size} event(s) changed places with another one about the same goods, device or place` },
     { check: 'unit_conversion_equivalence', status: status(unlike, converted, measured), count: measured,
       detail: measured ? `tolerance=${unitTolerance}; ${converted} equal after conversion or within tolerance, ${unlike} disagreement(s)` : 'no shared events contained quantity lists or sensor reports' },
     { check: 'payload_integrity', status: status(payload, 0), count: payload,

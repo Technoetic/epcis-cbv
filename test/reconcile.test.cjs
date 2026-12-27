@@ -407,6 +407,14 @@ test('the clock tolerance hides neither the order of events nor a wrong date', (
   const made = (id, eventTime) => doc(event(3, { action: 'ADD', bizStep: 'commissioning', disposition: 'active', eventTime, epcList: [id] }), sent);
   const [link, urn] = [made(lot + '/21/7', '2026-03-01T10:00:00Z'), made('urn:epc:id:sgtin:9520123.045678.7', '2026-03-01T10:00:40Z')];
   for (const sides of [[link, urn], [urn, link]]) assert.deepEqual(partner(...sides).unexplainedConflicts.map(z => z.code), ['EVENT_ORDER_EXCHANGED']);
+  // Two readings of a cold room name no goods. Two devices have two clocks.
+  const room = (first, second, ...devices) => doc(...[[first, 4], [second, 9]].map(([time, value], i) => event(5 + i, { epcList: undefined, eventTime: `2026-03-01T10:00:${time}Z`, bizStep: 'sensor_reporting',
+    disposition: undefined, sensorElementList: [{ ...(devices[i] ? { sensorMetadata: { deviceID: 'https://id.gs1.org/8004/9520123456788' + devices[i] } } : {}), sensorReport: [{ type: 'Temperature', value, uom: 'CEL' }] }] })));
+  for (const devices of [[], ['D1', 'D1']]) {
+    assert.deepEqual(partner(room('00', '30', ...devices), room('30', '00', ...devices)).unexplainedConflicts.map(z => z.code), ['EVENT_ORDER_EXCHANGED', 'EVENT_ORDER_EXCHANGED']);
+    assert.deepEqual(partner(room('00', '30', ...devices), room('20', '50', ...devices)).alerts, []);
+  }
+  assert.deepEqual(partner(room('00', '30', 'D1', 'D2'), room('30', '00', 'D1', 'D2')).alerts, []);
 
   const [x, y] = [doc(event(1)), doc(event(1, { eventTime: '2026-03-02T10:00:00Z' }))];
   assert.deepEqual(partner(x, y).unexplainedConflicts.map(z => z.code), ['CLOCK_SKEW_EXCEEDED']);
