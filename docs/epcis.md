@@ -430,8 +430,8 @@ node scripts/epcis.cjs dte verify --file credential.json --source kits/full/exam
 **운영 전에는** 거래처별 필드 공개 범위, 위임 인증, 전송 암호화, 작업 큐 복구, 동시성·성능·백업 복구를 실제 환경에서 시험해야 합니다. 이 도구는 외부 거래처 전송, WebSocket·웹훅 구독, SOAP, XML 읽기와 변환, 마스터데이터 교환과 GS1 적합성 인증을 제공하지 않습니다. [대신 쓸 도구](../README.md#scope)를 README에 적었습니다. 전체 JSON Schema·SHACL 검사와 현장별 필수 데이터 검사는 외부 교환 절차에 포함하세요. **서명은 여러분이 준 공개키로 오프라인에서 확인합니다**([사용법](signing.md)). 그 키가 누구 것인지 DID 문서나 폐지 목록에서 찾지 않으며, 회사 코드 등기도 조회하지 않습니다. 값을 숨긴 채 조건만 증명하는 영지식 증명도 없습니다. 관련 자료는 [참고문헌](references.md)에 정리했습니다.
 
 
-## 선언된 기록 범위 및 별도 표준 검증 (v0.16.0)
+## 빠진 기록 찾기와 GS1 원본 파일로 하는 검사
 
-`contracts expectedEventCoverage --manifest coverage.json --file capture.json`는 선언한 공장/제품 로트/사건 유형/업무 단계/시간창/예상 건수와 읽은 원본 사건을 대조합니다. 알려지지 않은 분모를 100%로 만들지 않으며, 지적과 미확인 사유를 따로 기록합니다. [기록 완전성 안내](expected-event-coverage.md).
+`contracts expectedEventCoverage --manifest coverage.json --file capture.json`은 있어야 할 사건을 적은 목록과 문서를 대조합니다. 목록에는 공장, 로트, 사건 유형, 업무 단계, 기간, 건수를 적습니다. 읽지 못해 알 수 없는 것은 빠졌다고 하지 않고 이유를 따로 적습니다. [기록 완전성 안내](expected-event-coverage.md)
 
-[pinned GS1 SHACL 진단](shacl-diagnostic.md)은 별도 Python 시험 환경에서만 실행합니다. JSON Schema 검사, 원본 SHACL의 로딩 오류, 검사 대상 범위 및 격리된 시간 규칙을 구별합니다. 기본 `validate`나 GS1 인증을 대체하지 않습니다.
+GS1이 공개한 JSON Schema와 SHACL 파일로 따로 검사하는 [파이썬 프로그램](shacl-diagnostic.md)도 있습니다. 선택 사항이며 `validate`나 GS1 인증을 대신하지 않습니다.
