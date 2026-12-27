@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { sensorTraceAnomaly } = require('../kits/full/epcis/contracts.cjs');
-const { analyzePeriodicDefrost, pdrsLinearDetect, crossSensorCoherenceAudit } = require('../kits/full/epcis/sensor-periodic.cjs');
+const { analyzePeriodicDefrost, pdrsLinearDetect, crossSensorCoherenceAudit, computeVus } = require('../kits/full/epcis/sensor-periodic.cjs');
 
 const iso = t => new Date(Date.UTC(2026, 0, 1) + t * 60_000).toISOString();
 const device = n => 'https://id.gs1.org/8004/9521234SENSOR0' + n;
@@ -299,6 +299,13 @@ test('many devices with many readings are compared within seconds', () => {
   assert.equal(crowd.pairsNotCompared, true);
   assert.equal(crowd.groups[0].pairs.length + crowd.groups[0].omittedPairs, 20_000);
   assert.ok(Date.now() - started < 5000);
+  // More pairs than are listed: those with a device that drifts come first.
+  const one = Array.from({ length: 50 }, (_, d) => ({ type: 'Temperature', component: null, uom: 'CEL', deviceID: 'd' + String(d).padStart(2, '0'), points: Array.from({ length: 6 }, (_, i) => ({ t: i, value: d === 49 ? 9 : 4 })) }));
+  const { groups: [{ pairs, omittedPairs, counts }] } = crossSensorCoherenceAudit(one);
+  assert.deepEqual([pairs.length, omittedPairs, counts.single_device_drift], [1000, 225, 49]);
+  assert.deepEqual([pairs.slice(0, 49).every(x => x.status === 'single_device_drift'), new Set(pairs.map(x => x.deviceA + x.deviceB)).size], [true, 1000]);
+  // A series without a device is compared with nothing.
+  assert.equal(crossSensorCoherenceAudit([one[0], { ...one[49], deviceID: null }]).multiDeviceGroups, 0);
 });
 
 test('pdrs-linear tells a pause among few samples', () => {
@@ -323,6 +330,18 @@ test('pdrs-linear says what it cannot see and refuses the options of others', ()
   for (const options of [{ windowSize: 6 }, { step: 2 }, { k: 5 }, { distance: 'dtw' }, { normalize: 'none' }, { calibration: [[1, 2]] }, { scoreBands: { high: 3, medium: 1 } }, { target: 4 }, { scoreAxes: true }, { warmup: 8 }]) {
     assert.throws(() => sensorTraceAnomaly(documents(series(1, () => 4)), { ...PDRS, ...options }), { code: 'InvalidInput' }, Object.keys(options)[0]);
   }
+});
+
+test('limits that make no sense are refused by each function too', () => {
+  const points = [0, 1, 2, 3].map(t => ({ t, value: 4 }));
+  for (const options of [{ threshold: 0 }, { threshold: -1 }, { threshold: 'x' }, { scaleFloor: 0 }]) assert.throws(() => pdrsLinearDetect(points, options), { code: 'InvalidInput' }, JSON.stringify(options));
+  for (const options of [{ fapThreshold: 0 }, { fapThreshold: 1 }, { harmonics: 4 }]) assert.throws(() => analyzePeriodicDefrost(points, options), { code: 'InvalidInput' }, JSON.stringify(options));
+});
+
+test('an excursion that lasts to the end of the record counts in the benchmark', () => {
+  const labels = [0, 0, 0, 0, 0, 0, 1, 1, 1], good = labels.map(x => 0.1 + 9 * x), { vusRoc, vusPr } = computeVus(good, labels, 1);
+  assert.ok(vusRoc > 0.9 && vusPr > 0.9, vusRoc + ' ' + vusPr);
+  assert.ok(computeVus(good.map(x => 10 - x), labels, 1).vusRoc < 0.2);
 });
 
 test('a slow rise that no method finds does not pass without a word', () => {

@@ -367,6 +367,45 @@ test('odd claims are answered with an error code, never with a raw error', () =>
   assert.equal(presentSdJwt(unnamed, { hide: ['readPoint'] }).hidden[0].eventID, null);
 });
 
+test('what breaks the format is refused, shown or not', () => {
+  const place = { id: PLACE }, odd = {
+    'no salt': b64(['', 'readPoint', place]), 'a salt that is a number': b64([7, 'readPoint', place]), 'four parts': b64(['0123456789abcdef', 'readPoint', place, 1]),
+    'one part': b64(['0123456789abcdef']), 'no list': b64({ readPoint: place }), 'padding at the end': hideable('readPoint', place) + '=',
+  };
+  for (const [name, text] of Object.entries(odd)) {
+    const digest = crypto.createHash('sha256').update(text).digest('base64url'), report = verify(token(payload({ ...event(), _sd: [digest] }), [text]));
+    assert.deepEqual([report.valid, report.authenticated, codes(report).includes('INVALID_DISCLOSURE')], [false, false, true], name);
+  }
+  assert.throws(() => hashDisclosure('YQ=='), { code: 'InvalidInput' });
+  for (const digest of [7, null, 'YQ==', '']) assert.ok(codes(verify(token(payload({ ...event(), _sd: [digest] })))).includes('INVALID_SD_DIGEST'), String(digest));
+  // A file that is bound to the key of a receiver cannot be cut down again.
+  const bound = sign(r7).compact + 'e30.e30.AAAA';
+  assert.throws(() => sdDisclose(bound, { hide: ['readPoint'] }), /key-binding/);
+  assert.deepEqual(codes(verify(bound)), ['UNSUPPORTED_KB_JWT']);
+});
+
+test('the dates of the token count to the second', () => {
+  const now = Date.parse(NOW) / 1000, status = more => { const { valid, authenticated, validity } = verify(token(payload(event(), more))); return [valid, authenticated, validity.status]; };
+  assert.deepEqual(status({ exp: now + 1 }), [true, true, 'current']);
+  assert.deepEqual(status({ exp: now }), [false, false, 'expired'], 'RFC 7519: not on the second of exp or after it');
+  assert.deepEqual(status({ nbf: now }), [true, true, 'current']);
+  assert.deepEqual(status({ nbf: now + 1 }), [false, false, 'not-yet-valid']);
+  const { validFrom, validUntil } = sign(r7, { validFrom: '2026-12-01T00:00:00Z' });
+  assert.deepEqual([validFrom, validUntil], ['2026-12-01T00:00:00Z', undefined], 'the file says what was asked for');
+});
+
+test('a key signs for its owner only', () => {
+  const other = 'did:web:other.example.org', { issuer } = wrapDte([documentOf(event())], about);
+  // The whole credential names somebody else, and the key is ours.
+  const foreign = verify(token(payload(event(), { iss: other }, { issuer: { ...issuer, id: other } })));
+  assert.deepEqual([foreign.valid, foreign.authenticated, foreign.signer, codes(foreign)], [false, false, 'differs-from-issuer', ['SIGNER_NOT_ISSUER']]);
+  // The credential is ours, and the name of the key is that of somebody else.
+  const borrowed = verify(token(payload(event()), [], { kid: other + '#key-1' }));
+  assert.deepEqual([borrowed.authenticated, borrowed.signer, codes(borrowed)], [false, 'differs-from-issuer', ['SIGNER_NOT_ISSUER']]);
+  const own = 'did:key:' + multikeyOf(keys.publicKey), plain = verify(token(payload(event()), [], { kid: own }));
+  assert.deepEqual([plain.authenticated, plain.signer], [true, 'matches-issuer'], 'a did:key says nothing about the owner, the caller does');
+});
+
 test('a field that another issuer hid inside of a field goes with it, whatever its name', () => {
   const kind = hideable('type', 'owning_party'), outer = hideable('ext:own', { a: 1, _sd: [hashDisclosure(kind)] });
   const [ctx, vocabulary, gs1] = wrapDte([documentOf(event())], about)['@context'];
@@ -472,6 +511,9 @@ test('a hidden place that also stands in another field is named', async () => {
   assert.equal(code, 0);
   assert.match(err, /HIDDEN_VALUE_STILL_SHOWN \(event\[0\]\.bizLocation is in event\[0\]\.readPoint\)/);
   assert.doesNotMatch(out, /HIDDEN_VALUE|bizLocation/);
+  // The other field was signed in the clear.
+  const clear = sign(documentOf(event({ readPoint: { id: PLACE }, bizLocation: { id: PLACE } })), { discloseFields: ['bizLocation'] });
+  assert.deepEqual(presentSdJwt(clear, { hide: ['bizLocation'] }).alerts.map(a => [a.reason, a.examples]), [['HIDDEN_VALUE_STILL_SHOWN', ['event[0].bizLocation is in event[0].readPoint']]]);
   // The same with a prefix of the document.
   const own = sign(documentOf(event({ readPoint: { id: 'ex:plant-1' }, bizLocation: { id: 'ex:plant-1' } }), { ex: 'https://example.org/id/' }));
   assert.deepEqual(reasons(presentSdJwt(own, { hide: ['bizLocation'] }).alerts), ['HIDDEN_VALUE_STILL_SHOWN']);
