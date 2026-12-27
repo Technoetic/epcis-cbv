@@ -2,13 +2,16 @@
 'use strict';
 
 // Run the commands that the documentation shows and compare the exit codes. Check every relative link and anchor.
-// Each document gets its own temporary copy of the repository, so that its commands can use files that
-// earlier ones wrote. The checkout is never modified. Every command that is not run is listed with the reason.
+// The commands run in temporary copies of the repository, never in the checkout, and several at the same time.
+// A command waits for the earlier ones of its document that name the same file, because it may need what they wrote.
+// A document whose commands name files of their own gets its own copy, so two documents can use the same file name.
+// Every command that is not run is listed with the reason.
 //
 // The expected exit code is 0. Another one is stated in a comment at the end of the command or on the line above it:
 //   node scripts/epcis.cjs hash --file other.json   # 종료 코드 2          (or: exit code 2)
 // A block that cannot run here, for example because it uses the reader's own file, is marked on the line before it:
 //   <!-- verify-docs: skip needs your own events -->
+// A mark without a reason, or with another word, is reported as wrong.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,6 +19,7 @@ const { spawn } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const TIMEOUT = 90000;
+const AT_ONCE = 4; // a GitHub runner has 4 CPUs
 const SHELLS = new Set(['sh', 'bash', 'shell', 'console']);
 const PLACES = { '<plugin-root>': '.', '<target-root>': '../target' };
 const NOT_RUN = [
@@ -58,8 +62,10 @@ function extract(text) {
     const fence = /^\s*```(\w*)/.exec(line);
     if (fence) { block = block === null ? fence[1] || 'text' : null; note = ''; if (block === null) skip = ''; return; }
     if (block === null) {
-      const marked = /<!-- verify-docs: skip (.+?) -->/.exec(line);
-      if (marked) skip = marked[1]; else if (line.trim()) skip = '';
+      // Between backticks a mark is only talked about.
+      const [mark, reason] = /<!--\s*verify-docs\b(?::\s*skip\s+(?!-->)(.*?\S)\s*-->)?/.exec(line.replace(/`[^`]*`/g, '')) || [];
+      if (line.trim()) skip = reason || '';
+      if (mark && !reason) found.push({ line: index + 1, command: line.trim(), exit: 0, broken: 'a mark that is not "skip" with a reason' });
       const inline = [...line.matchAll(/`((?:node scripts\/|npm (?:run|test))[^`]*)`/g)];
       for (const [, command] of inline) {
         found.push({ line: index + 1, command, exit: (inline.length === 1 && statedExit(line)) || 0 });
@@ -79,7 +85,8 @@ function extract(text) {
 }
 
 // The arguments for node, or the reason why the command is not run.
-function plan({ command, skip }) {
+function plan({ command, skip, broken }) {
+  if (broken) return { broken };
   if (skip) return { skip };
   let text = command;
   for (const [from, to] of Object.entries(PLACES)) text = text.replaceAll(from, to);
@@ -104,6 +111,22 @@ function plan({ command, skip }) {
   return { args: words.slice(1), out, env };
 }
 
+// The paths among the words of a command. `own` are the ones that the repository does not have, and every file that the
+// command is told to write. Code after node -e or -p can use any file, so nothing is known about it (null).
+function paths({ args, out }) {
+  if (/^-(?:e|p|pe|-eval|-print)$/.test(args[0])) return null;
+  const words = args.map(word => word.replace(/^--[\w-]+=/, ''));
+  const written = [out, ...words.filter((word, i) => args[i - 1] === '--out' || args[i].startsWith('--out='))].filter(Boolean);
+  const named = words.filter(word => /[./\\]/.test(word) && !/^--|:\/\/|^(?:urn|did):|^[\d.]+$/.test(word));
+  const full = word => path.resolve(ROOT, word);
+  const known = word => within(full(word), ROOT) && fs.existsSync(full(word));
+  return { all: [...words, ...written].map(full), own: [...named.filter(word => !known(word)), ...written].map(full) };
+}
+const within = (file, dir) => file === dir || file.startsWith(dir + path.sep);
+const meet = (some, others) => some.some(a => others.some(b => within(a, b) || within(b, a)));
+// Whether two commands keep the order in which the document shows them.
+const inOrder = (a, b) => !a || !b || meet(a.own, b.all) || meet(a.all, b.own);
+
 function run(cwd, { args, out, env }) {
   // Tokens and database settings of the caller do not belong in a documented example.
   const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PG|TOKEN|SECRET|PASSWORD/i.test(key)));
@@ -122,32 +145,52 @@ function run(cwd, { args, out, env }) {
   });
 }
 
-async function checkCommands(docs = commandDocs(), { workers = 4, text = read } = {}) {
+async function checkCommands(docs = commandDocs(), { workers = AT_ONCE, text = read } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-docs-'));
-  const results = docs.map(() => []);
+  let free = workers;
+  const queue = [];
+  // The command with the longest row behind it goes first. Otherwise that row would be left over at the end.
+  const slot = async (row, work) => {
+    if (free) free--; else await new Promise(go => queue.push({ row, go }));
+    try { return await work(); } finally { if (queue.length) queue.sort((a, b) => b.row - a.row).shift().go(); else free++; }
+  };
+  const copies = {};
+  const copy = name => copies[name] ||= (async () => {
+    const cwd = path.join(base, name, 'repo');
+    await fs.promises.cp(ROOT, cwd, { recursive: true, filter: from => !/[\\/](?:\.git|node_modules)$/.test(from) });
+    return cwd;
+  })();
+  const check = async (command, p, cwd) => {
+    const project = p.args[p.args.indexOf('--project') + 1];
+    if (/^\.\.\/[\w-]+$/.test(project)) fs.mkdirSync(path.join(cwd, project), { recursive: true });
+    const { status, stderr } = await run(cwd, p);
+    return { ...command, ok: status === command.exit, got: status, ...(status !== command.exit && { stderr: stderr.trim().slice(0, 300) }) };
+  };
+  const start = (doc, n) => {
+    const commands = extract(text(doc)).map(({ broken, ...command }) => ({ command: { doc, ...command }, plan: plan({ ...command, broken }) }));
+    const running = commands.filter(c => c.plan.args);
+    running.forEach((c, i) => {
+      c.paths = paths(c.plan);
+      c.before = running.slice(0, i).filter(earlier => inOrder(earlier.paths, c.paths));
+      c.row = 0;
+    });
+    for (const c of running.toReversed()) for (const earlier of c.before) earlier.row = Math.max(earlier.row, c.row + 1);
+    const name = running.some(c => !c.paths || c.paths.own.length) ? String(n) : 'shared';
+    return commands.map(({ command, plan: p }, i) => {
+      if (!p.args) return { ...command, ...(p.skip ? { skip: p.skip } : { ok: false, got: p.broken }) };
+      const { before, row } = commands[i];
+      return commands[i].end = Promise.all(before.map(earlier => earlier.end)).then(() => copy(name)).then(cwd => slot(row, () => check(command, p, cwd)));
+    });
+  };
   try {
-    let next = 0;
-    await Promise.all(Array.from({ length: Math.min(workers, docs.length) }, async () => {
-      while (next < docs.length) {
-        const n = next++;
-        const commands = extract(text(docs[n])).map(command => ({ doc: docs[n], ...command, plan: plan(command) }));
-        const cwd = path.join(base, String(n), 'repo');
-        if (commands.some(c => c.plan.args)) {
-          fs.cpSync(ROOT, cwd, { recursive: true, filter: from => !/[\\/](?:\.git|node_modules)$/.test(from) });
-        }
-        for (const { plan: p, ...command } of commands) {
-          if (!p.args) { results[n].push({ ...command, ...(p.skip ? { skip: p.skip } : { ok: false, got: p.broken }) }); continue; }
-          const project = p.args[p.args.indexOf('--project') + 1];
-          if (/^\.\.\/[\w-]+$/.test(project)) fs.mkdirSync(path.join(cwd, project), { recursive: true });
-          const { status, stderr } = await run(cwd, p);
-          results[n].push({ ...command, ok: status === command.exit, got: status, ...(status !== command.exit && { stderr: stderr.trim().slice(0, 300) }) });
-        }
-      }
-    }));
+    // Every command has ended before the copies are removed, also when one of them could not be started.
+    const ends = await Promise.allSettled(docs.flatMap(start));
+    const failed = ends.find(end => end.status === 'rejected');
+    if (failed) throw failed.reason;
+    return ends.map(end => end.value);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  return results.flat();
 }
 
 // The anchor GitHub gives a heading.
@@ -221,4 +264,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => { console.error(error.message); process.exitCode = 1; });
 }
 
-module.exports = { extract, plan, split, checkCommands, checkLinks, anchors, main };
+module.exports = { extract, plan, split, paths, inOrder, checkCommands, checkLinks, anchors, main };

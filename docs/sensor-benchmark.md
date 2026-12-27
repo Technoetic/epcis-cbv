@@ -171,7 +171,8 @@ v0.16.0까지 `focus-online`은 처음 6개 표본으로 잰 수준과 잡음을
 `limitCheck.longestPause`를 보세요.
 
 ```sh
-node scripts/epcis.cjs contracts sensorTraceAnomaly --file capture.json --method focus-online --fail-on-review
+# 예제 파일에는 온도가 오른 구간이 있으므로 종료 코드 2
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --fail-on-review
 ```
 
 JSON은 표준 출력에 남고, 검토 사유는 표준 오류로 알립니다. 선택 옵션 `--fail-on-review`는

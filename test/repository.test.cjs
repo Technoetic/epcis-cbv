@@ -118,6 +118,9 @@ test('CI runs the checks exactly as written, and no step can be skipped or ignor
   has('unit-and-parity', 'python3 -m unittest discover -s test -v');
   for (const kit of ['full', 'lite']) has('unit-and-parity', `node scripts/epcis.cjs check --project kits/${kit} --profile ${kit} --fail-on-finding`);
   has('planted-sample', 'node scripts/verify-planted.cjs --modules');
+  has('documented-commands', 'node scripts/verify-docs.cjs');
+  const newest = /\n +node: \["[\d.]+", "(\d+)"\]/.exec(jobsOf(text).platforms)[1];
+  assert.ok(jobsOf(text)['documented-commands'].includes(`node-version: "${newest}"\n`));
   has('platforms', 'npm test');
   has('platforms', 'python -m unittest discover -s test -v');
   // The last two steps of the live job: all scenarios run, and their report is compared with the written ones.
@@ -253,6 +256,85 @@ test('the documented commands run in a copy, and a wrong exit code is reported',
   const { error } = console;
   console.error = () => {};
   try { assert.equal(await main(['no-such.md']), 1); } finally { console.error = error; }
+});
+
+test('a command waits only for the earlier ones that name the same file', () => {
+  const { plan, paths, inOrder } = require('../scripts/verify-docs.cjs');
+  const together = (a, b) => !inOrder(...[a, b].map(command => paths(plan({ command: 'node scripts/epcis.cjs ' + command }))));
+  const r7 = '--file kits/full/examples/epcis/r7.json';
+  for (const [a, b] of [['demo', 'demo'], [`hash ${r7}`, `validate ${r7}`], [`trace ${r7} --root https://example.com/1`, 'trace --root https://example.com/1'],
+    [`hash ${r7} > a.json`, `hash ${r7} > b.json`], ['convert --value 0.5', 'convert --value 0.5'], ['demo --out a.html', 'cbv demo --out b.html']]) {
+    assert.ok(together(a, b), a + ' and ' + b);
+  }
+  for (const [a, b] of [[`hash ${r7} > a.json`, 'hash --file a.json'], ['demo --out a.html', 'show ./a.html'], ['demo --out=page', 'show page'],
+    ['secret --out ../keys/one.txt', 'check --project ../keys'], ['demo --out kits/full/new.html', 'check --project kits/full'], ['demo > a.html', 'check --project .'],
+    ['demo > README.md', 'show README.md'], ['show mine.json', 'show mine.json']]) {
+    assert.ok(!together(a, b), a + ' and ' + b);
+    assert.ok(!together(b, a), b + ' and ' + a);
+  }
+  // Nobody can see which files such code uses.
+  assert.equal(paths(plan({ command: 'node -e "x()"' })), null);
+  assert.ok(inOrder(null, paths(plan({ command: 'node scripts/epcis.cjs demo' }))));
+});
+
+test('the documentation check tells right from wrong, on a small repository of its own', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-docs-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, ...lines) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), lines.join('\n') + '\n');
+  };
+  for (const rel of ['docs/releases', 'skills']) fs.mkdirSync(path.join(dir, rel), { recursive: true });
+  for (const rel of ['package.json', 'scripts/verify-docs.cjs']) write(rel, read(rel));
+  // Prints a program that ends with the given code, but not at once.
+  write('scripts/make.cjs', "setTimeout(() => console.log('process.exitCode = ' + process.argv[2]), 300);");
+  // Ends well only when the other one runs at the same time.
+  write('scripts/meet.cjs', "const fs = require('node:fs'), [mine, other] = process.argv.slice(2), end = Date.now() + 60000;", "fs.writeFileSync(mine, '');",
+    'const look = () => { if (fs.existsSync(other)) return; if (Date.now() > end) process.exit(1); setTimeout(look, 20); };', 'look();');
+  // Ends with 1 when more than four of them run.
+  write('scripts/count.cjs', "const fs = require('node:fs'), mine = 'running-' + process.pid;", "fs.writeFileSync(mine, '');",
+    "setTimeout(() => { process.exitCode = fs.readdirSync('.').filter(n => n.startsWith('running-')).length > 4 ? 1 : 0; fs.rmSync(mine); }, 300);");
+  const check = () => {
+    const run = spawnSync(process.execPath, [path.join(dir, 'scripts/verify-docs.cjs')], { encoding: 'utf8' });
+    return { status: run.status, lines: run.stdout.trim().split('\n'), stderr: run.stderr };
+  };
+  const sh = (...lines) => ['```sh', ...lines, '```'];
+  const same = code => sh(`node scripts/make.cjs ${code} > same.cjs`, `node same.cjs   # exit code ${code}`);
+
+  // Two blocks that use the same file name, and commands that need no order.
+  write('README.md', '[a](docs/a.md)', ...same(3), ...same(4));
+  write('CONTRIBUTING.md', ...sh('node scripts/meet.cjs one two', 'node scripts/meet.cjs two one', ...Array(5).fill('node scripts/count.cjs')));
+  write('docs/a.md', '<!-- verify-docs: skip needs your own file -->', '', ...sh('node yours.cjs'));
+  assert.deepEqual(check(), { status: 0, stderr: '', lines: ['not run  docs/a.md:4  needs your own file: node yours.cjs',
+    'Commands: 11 ran, 0 wrong, 1 not run', 'Links: 1 relative ones checked, 0 broken. 0 to other sites are not checked.'] });
+
+  // Everything that must be noticed, in the order of the documents. Only another document writes same.cjs.
+  write('README.md', '[a](docs/b.md)', ...sh('node scripts/make.cjs 0 > same.cjs   # exit code 2'));
+  write('CONTRIBUTING.md', ...sh('node missing.cjs'));
+  write('docs/a.md', '<!-- verify-docs: skip -->', ...sh('node same.cjs'));
+  const { status, lines } = check();
+  assert.equal(status, 2);
+  assert.deepEqual(lines.filter(line => /^(?:WRONG|BROKEN|Commands:|Links:)/.test(line)), [
+    'WRONG    README.md:3  stated 2, got 0: node scripts/make.cjs 0 > same.cjs   # exit code 2',
+    'WRONG    CONTRIBUTING.md:2  stated 0, got 1: node missing.cjs',
+    'WRONG    docs/a.md:1  stated 0, got a mark that is not "skip" with a reason: <!-- verify-docs: skip -->',
+    'WRONG    docs/a.md:3  stated 0, got 1: node same.cjs', 'BROKEN   README.md:1  docs/b.md: no such file',
+    'Commands: 4 ran, 4 wrong, 0 not run', 'Links: 1 relative ones checked, 1 broken. 0 to other sites are not checked.']);
+
+  // Nothing ran, so nothing is confirmed.
+  for (const rel of ['README.md', 'CONTRIBUTING.md', 'docs/a.md']) write(rel, '# Nothing');
+  assert.equal(check().status, 3);
+});
+
+test('a mark that skips a block needs a reason', () => {
+  const { extract } = require('../scripts/verify-docs.cjs');
+  const read = mark => extract([mark, '```sh', 'node a.cjs', '```'].join('\n')).map(c => c.broken ? 'wrong' : c.skip || 'runs');
+  assert.deepEqual(read('<!-- verify-docs: skip needs your file -->'), ['needs your file']);
+  assert.deepEqual(read('<!--verify-docs:skip needs your file-->'), ['needs your file']);
+  for (const mark of ['<!-- verify-docs: skip -->', '<!-- verify-docs: skip   -->', '<!-- verify-docs: later -->', '<!-- verify-docs -->', '<!-- verify-docs: skip needs']) {
+    assert.deepEqual(read(mark), ['wrong', 'runs'], mark);
+  }
+  for (const text of ['Write `<!-- verify-docs: skip -->`.', '<!-- another comment -->']) assert.deepEqual(read(text), ['runs'], text);
 });
 
 test('every module is in a planted-error set or has a reason why not', () => {
