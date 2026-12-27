@@ -1314,10 +1314,14 @@ function sensorTraceAnomaly(documents, options = {}) {
       tell(notices, 'UNIT_NOT_STATED', 'the readings name no unit, so the limits or the target were compared with the bare numbers', bare);
     }
     // 2 to 8 are the limits of a refrigerator in Celsius, and all of it is frozen in Fahrenheit.
-    const other = options.uom !== undefined ? [] : [...limitReadings.values()].filter(({ key }) => key.type === 'Temperature' && key.uom !== null && key.uom !== 'CEL');
+    // Only temperatures have these units, also under a type of the sender.
+    const temperature = ({ type, uom }) => type === 'Temperature' || (!Object.hasOwn(MEASUREMENTS, type) && MEASUREMENTS.Temperature.codes.includes(uom));
+    const compared = limits ? [...limitReadings.values()].map(({ key, list }) => ({ key, count: list.length }))
+      : [...seriesMap.values()].filter(applies).map(key => ({ key, count: key.points.length }));
+    const other = options.uom !== undefined ? [] : compared.filter(({ key }) => key.uom !== null && key.uom !== 'CEL' && temperature(key));
     if (other.length) {
-      tell(alerts, 'LIMIT_UNIT_NOT_STATED', 'the limits were compared as numbers with temperatures in ' + other[0].key.uom + ', the unit of the record, and not in degrees Celsius (CEL). ' +
-        'Say with --uom which unit the limits are in. Readings in another unit are not converted', seriesName(other[0].key), other.reduce((sum, x) => sum + x.list.length, 0));
+      tell(alerts, 'LIMIT_UNIT_NOT_STATED', 'the limits or the target were compared as numbers with temperatures in ' + other[0].key.uom + ', the unit of the record, and not in degrees Celsius (CEL). ' +
+        'Say with --uom which unit they are in. Readings in another unit are not converted', seriesName(other[0].key), other.reduce((sum, x) => sum + x.count, 0));
     }
     // The unit alone may single out the temperature. Then the humidity is another measurement, not one in the wrong unit.
     const same = k => measured(k) && (stated === undefined || k.type === stated);

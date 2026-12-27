@@ -198,11 +198,27 @@ test('limits without a unit are told apart from temperatures that are not in Cel
   // The answer stays what it is: beyond the number is beyond it in any unit.
   const beyond = run(document([[temp(41, { uom: 'FAH' })], [temp(5, { uom: 'FAH' })]]));
   assert.deepEqual([verdict(beyond), told(beyond.alerts)], [['exceeded', 2, 0], ['ANOMALIES_FOUND 1', 'LIMIT_UNIT_NOT_STATED 2']]);
-  // Silent: Celsius, no unit at all, another measurement, and a target, which is no limit.
-  for (const doc of [eight(), other('CEL'), JSON.parse(JSON.stringify(other(undefined))), other('P1', { type: 'RelativeHumidity' }), other('BAR', { type: 'Pressure' })]) {
-    assert.deepEqual([verdict(run(doc)), run(doc).alerts], [['within', 8, 0], []]);
+  // A temperature under a type of the sender is one too.
+  for (const uom of ['FAH', 'KEL']) assert.deepEqual(told(run(other(uom, { type: 'ext:CoreTemperature' })).alerts), [FAHRENHEIT], uom);
+  // Silent: Celsius, no unit at all, and another measurement.
+  const quiet = [eight(), other('CEL'), JSON.parse(JSON.stringify(other(undefined))), other('P1', { type: 'RelativeHumidity' }), other('BAR', { type: 'Pressure' }),
+    other('CEL', { type: 'ext:CoreTemperature' }), other('MTR', { type: 'ext:Depth' })];
+  for (const doc of quiet) assert.deepEqual([verdict(run(doc)), run(doc).alerts], [['within', 8, 0], []]);
+  // A target of 4 is a number in some unit as well.
+  const target = { ...FOCUS, target: 4 };
+  for (const more of [{}, { type: 'ext:CoreTemperature' }]) {
+    const r = run(other('FAH', more), target);
+    assert.deepEqual([told(r.alerts), r.reviewRequired], [[FAHRENHEIT], true]);
+    assert.deepEqual([run(other('FAH', more), { ...target, uom: 'FAH' }).alerts, told(run(other('FAH', more), { ...target, ...LIMITS }).alerts)], [[], [FAHRENHEIT]]);
   }
-  assert.ok(!told(run(other('FAH'), { ...FOCUS, target: 4 }).alerts).some(x => x.startsWith('LIMIT_UNIT')));
+  for (const doc of quiet) assert.deepEqual(run(doc, target).alerts, []);
+  // The temperature beside the measurement that the target is for was not compared.
+  const beside = eight(i => [{ type: 'RelativeHumidity', value: good(i), uom: 'P1' }, temp(39, { uom: 'FAH' })]);
+  for (const options of [target, LIMITS]) assert.deepEqual(run(beside, { ...options, measurement: 'RelativeHumidity' }).alerts, []);
+  // A reference run brings its unit along, and without a reference there is nothing to state.
+  for (const options of [{}, FOCUS, { ...FOCUS, baselineFrom: [document(Array.from({ length: 14 }, (_, i) => [temp(good(i), { uom: 'FAH' })]))] }]) {
+    assert.deepEqual(run(other('FAH'), options).alerts, []);
+  }
 });
 
 test('a pause among the first samples is reported', () => {

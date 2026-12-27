@@ -356,7 +356,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
 | `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정과 성분이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
 | `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이나 이름을 알 수 없는 측정이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
-| `LIMIT_UNIT_NOT_STATED` | `--uom` 없이 한계를 주었는데 기록의 온도가 섭씨(`CEL`)가 아닙니다. 화씨(`FAH`) 같은 기록의 숫자와 한계를 그대로 비교했습니다. 판정과 종료 코드는 그 비교의 결과입니다. 비교한 값의 수는 `count`에, 단위는 `examples`에 있습니다. | 한계가 어느 단위의 값인지 확인하고 `--uom`을 붙여 다시 실행 |
+| `LIMIT_UNIT_NOT_STATED` | `--uom` 없이 한계(`--min`, `--max`)나 정상 수준(`--target`)을 주었는데 기록의 온도가 섭씨(`CEL`)가 아닙니다. 화씨(`FAH`) 같은 기록의 숫자와 그대로 비교했습니다. 판정과 종료 코드는 그 비교의 결과입니다. 직접 만든 측정 종류도 단위가 화씨나 켈빈(`KEL`)이면 온도로 봅니다. 비교한 값의 수는 `count`에, 단위는 `examples`에 있습니다. | 준 숫자가 어느 단위의 값인지 확인하고 `--uom`을 붙여 다시 실행 |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
