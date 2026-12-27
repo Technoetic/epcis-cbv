@@ -142,8 +142,9 @@ test('what is another address stays another thing', () => {
     assert.deepEqual(left(two(PART + a, PART + b))[0], [], a + ' ' + b);
   }
   // Nor does a broken encoding, a user name or a port get another text.
-  for (const same of ['%EB%B6', '%80', '%C1%81', '%ED%A0%80', '%2541', '%2F', '%20', 'a+b']) assert.equal(keyOf(PART + same), PART + same);
-  assert.equal(keyOf('https://User@Example.com:8443/A?B=C#D'), 'https://User@example.com:8443/A?B=C#D');
+  // A full stop alone would lead to another folder.
+  for (const same of ['%EB%B6', '%80', '%C1%81', '%ED%A0%80', '%2541', '%2F', '%20', 'a+b', '%2E', '%2E%2E/x', '.%2E?y', 'a/%2E/b']) assert.equal(keyOf(PART + same), PART + same);
+  assert.equal(keyOf('https://User@Example.COM:8443/A?B=C#D'), 'https://User@example.com:8443/A?B=C#D');
   assert.equal(keyOf('acme:Drum:7'), 'acme:Drum:7');
   assert.equal(keyOf('urn:epc:id:gid:95100.12.7'), 'urn:epc:id:gid:95100.12.7');
 });

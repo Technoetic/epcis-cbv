@@ -336,7 +336,7 @@ function validateEvent(ev, ext = {}, path = 'event', note = ignore) {
   const ids = (key, qty) => {
     const single = uris(ev[key], name(key), at, unique);
     single.forEach((id, i) => {
-      if (namesMany(expand(id, at.ext))) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot or an item number stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity', name(key) + '[' + i + ']');
+      if (namesMany(expand(id, at.ext))) at.tell('alert', 'LOT_IN_LIST_OF_UNITS', 'a lot, an item number or the number of a kind stands in a list of single units, so its amount is not known. Write it in ' + qty + ' with its quantity, or give each unit its serial number', name(key) + '[' + i + ']');
     });
     return [...single, ...quantities(ev[qty], name(qty), at, key)];
   };

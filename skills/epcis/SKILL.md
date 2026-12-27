@@ -33,7 +33,9 @@ Stop and ask the user:
 
 - `observed: false`: which number was meant. `candidates` lists similar ones. Never take one of them on your own.
 - An alert that names a missing record: for the packing, unpacking, shipment or correction file. Then run the command again with all files.
-- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once.
+- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once. `POSSIBLE_COPY_OF_EVENT`: whether the event in `eventID` is a copy of `otherEventID`, because both were counted and the amounts may be double.
+- `CONTAINER_WITHOUT_SERIAL`: which of the cases with that number was packed or left. The answer takes the contents of all of them, so its amounts may be too high.
+- `IDENTIFIER_PREFIX_NOT_READ`: which full address the short name stands for. If it is the one in `other`, the trace stopped there too early.
 - `SERIAL_WITHOUT_LOT`, in a trace or in `blastRadius`: to which lot the serial in `id` belongs. It may be missing from the answer. `lotField` names a field that looks like a lot number and was not read. With `--fail-on-review` this ends with exit 2.
 - A sensor question without a known allowed range: for the limits of the product.
 - Before anything that writes to a database, or that signs or masks a file.

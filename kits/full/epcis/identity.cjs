@@ -64,8 +64,12 @@ function decodeRun(run) {
 function plain(value) {
   if (/^urn:/i.test(value)) value = /^urn:uuid:/i.test(value) ? value.toLowerCase() : value.replace(/^urn:[^:]*/i, x => x.toLowerCase());
   else value = value.replace(/^(https?:\/\/)([^/?#@]*@)?([^/?#]*)/i, (all, scheme, user = '', host) => scheme.toLowerCase() + user + host.toLowerCase());
-  return value.replace(/(?:%[0-9a-f]{2})+/gi, decodeRun)
-    .replace(/[^\0-\x7f]/gu, c => (VISIBLE.test(c) ? c : [...Buffer.from(c)].map(encodedByte).join('')));
+  const decoded = value.replace(/[^/?#]+/g, part => {
+    const text = part.replace(/(?:%[0-9a-f]{2})+/gi, decodeRun);
+    // A part of nothing but one or two full stops means another folder.
+    return /^\.\.?$/.test(text) ? part.toUpperCase() : text;
+  });
+  return decoded.replace(/[^\0-\x7f]/gu, c => (VISIBLE.test(c) ? c : [...Buffer.from(c)].map(encodedByte).join('')));
 }
 
 const other = (value, problem = null, more = {}) => ({ key: problem || more.scheme ? value : plain(value), gs1: false, scheme: null, level: 'unknown',
