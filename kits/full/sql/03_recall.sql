@@ -802,27 +802,37 @@ BEGIN
 END;
 $$;
 
--- The one mounted part that a rework removes. A position name may hold several
+-- The mounted row from which a rework takes a part. A position name may hold several
 -- parts (two bolts, four chips) and the schema cannot know how many belong
--- there. When it holds more than one, the caller has to say which one.
+-- there. When it holds more than one row, the caller has to say which one. One row
+-- may hold an amount, too (four bolts of a lot, 0.35 G of paste). Then the caller has
+-- to say how much came out: taking all of it would leave parts in the unit that no
+-- recall finds. held is the amount in the row, removed the part of it that came out.
 CREATE OR REPLACE FUNCTION trace.rework_slot(
     p_plant int, p_parent uuid, p_position text,
-    p_old_serial text DEFAULT NULL, p_old_lot text DEFAULT NULL, p_edge uuid DEFAULT NULL
-) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+    p_old_serial text DEFAULT NULL, p_old_lot text DEFAULT NULL, p_edge uuid DEFAULT NULL,
+    p_removed numeric DEFAULT NULL
+) RETURNS TABLE (edge_id uuid, held numeric, removed numeric) LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_edges uuid[];
     v_parts text;
     v_named boolean := nullif(p_old_serial,'') IS NOT NULL OR nullif(p_old_lot,'') IS NOT NULL OR p_edge IS NOT NULL;
+    v_row   record;
 BEGIN
-    SELECT array_agg(m.edge_id ORDER BY m.part, m.edge_id),
-           string_agg(m.part, ', ' ORDER BY m.part, m.edge_id) FILTER (WHERE m.n <= 10)
+    -- Two rows of one lot have the same name. Only edge_id tells them apart.
+    SELECT array_agg(m.edge_id ORDER BY m.n),
+           string_agg(m.part || CASE WHEN m.same = 1 THEN '' ELSE format(' (old_edge_id=%s, %s mounted at %s)',
+               m.edge_id, m.amount, m.mounted_at) END, ', ' ORDER BY m.n) FILTER (WHERE m.n <= 10)
+               || CASE WHEN count(*) > 10 THEN ', ...' ELSE '' END
     INTO v_edges, v_parts
     FROM (
-        SELECT g.edge_id, CASE WHEN u.unit_id IS NOT NULL THEN 'serial ' || u.serial_no ELSE 'lot ' || l.lot_no END AS part,
+        SELECT g.edge_id, g.mounted_at, trim_scale(g.consumed_qty) || coalesce(' ' || l.uom, '') AS amount, p.part,
+               count(*) OVER (PARTITION BY p.part) AS same,
                row_number() OVER (ORDER BY u.serial_no, l.lot_no, g.edge_id) AS n
         FROM trace.unit_genealogy g
         LEFT JOIN mes.serialized_units u ON u.plant_id = g.plant_id AND u.unit_id = g.child_unit_id
         LEFT JOIN mes.material_lots l ON l.plant_id = g.plant_id AND l.lot_id = g.child_lot_id
+        CROSS JOIN LATERAL (SELECT coalesce('serial ' || u.serial_no, 'lot ' || l.lot_no, 'a part of another plant') AS part) p
         WHERE g.plant_id = p_plant AND g.parent_unit_id = p_parent AND g.bom_position = p_position
           AND g.link_status = 'MOUNTED'
           AND (nullif(p_old_serial,'') IS NULL OR u.serial_no = p_old_serial)
@@ -840,7 +850,35 @@ BEGIN
         RAISE EXCEPTION 'Position % holds % matching parts: %. Name the one to remove', p_position, cardinality(v_edges), v_parts
             USING ERRCODE = '21000', HINT = 'Set old_serial_no, old_lot_no or old_edge_id.';
     END IF;
-    RETURN v_edges[1];
+
+    SELECT g.consumed_qty AS qty, g.child_unit_id, g.child_lot_id, trim_scale(g.consumed_qty) || coalesce(' ' || l.uom, '') AS amount,
+           coalesce('lot ' || l.lot_no, 'serial ' || u.serial_no, 'a part of another plant') AS part
+    INTO v_row
+    FROM trace.unit_genealogy g
+    LEFT JOIN mes.serialized_units u ON u.plant_id = g.plant_id AND u.unit_id = g.child_unit_id
+    LEFT JOIN mes.material_lots l ON l.plant_id = g.plant_id AND l.lot_id = g.child_lot_id
+    WHERE g.plant_id = p_plant AND g.edge_id = v_edges[1];
+    IF v_row.qty = 'NaN' THEN
+        RAISE EXCEPTION 'The amount of % at position % is NaN', v_row.part, p_position
+            USING ERRCODE = '22023', HINT = format('Correct consumed_qty in trace.unit_genealogy first, edge_id %s.', v_edges[1]);
+    END IF;
+    -- A serial number is one part, whatever amount its row has.
+    IF p_removed IS NULL AND v_row.child_lot_id IS NOT NULL AND v_row.qty <> 1 THEN
+        RAISE EXCEPTION 'Position % holds % of % in one row. Say how much of it came out', p_position, v_row.amount, v_row.part
+            USING ERRCODE = '22023', HINT = format('Set removed_qty, for example -v removed_qty=1. The rest stays mounted. removed_qty=%s takes out all of it.', trim_scale(v_row.qty));
+    END IF;
+    IF p_removed = 'NaN' OR p_removed <= 0 OR p_removed > v_row.qty OR p_removed <> round(p_removed, 4) THEN
+        RAISE EXCEPTION 'removed_qty % does not fit: position % holds % of %', p_removed, p_position, v_row.amount, v_row.part
+            USING ERRCODE = '22023', HINT = format('Give an amount above 0 and up to %s, with at most four decimals.', trim_scale(v_row.qty));
+    END IF;
+    IF v_row.child_unit_id IS NOT NULL AND p_removed <> v_row.qty THEN
+        RAISE EXCEPTION 'Position % holds a serial number, which cannot come out in part', p_position
+            USING ERRCODE = '22023', HINT = format('Set removed_qty=%s to take out the whole row.', trim_scale(v_row.qty));
+    END IF;
+    edge_id := v_edges[1];
+    held := v_row.qty;
+    removed := coalesce(p_removed, v_row.qty);
+    RETURN NEXT;
 END;
 $$;
 

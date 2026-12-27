@@ -352,6 +352,26 @@ function verifyRecallFacts({ run, query, checks }) {
   assert.match(run(second + q4, {}, true), /holds 2 matching parts: serial PCB-20261215-0003, serial PCB-SECOND/);
   assert.deepEqual(run(second + q4 + mounted, { old_serial_no: 'PCB-20261215-0003' }).slice(1), ['PCB-20261215-0099', 'PCB-SECOND']);
   assert.match(run(second + q4, { old_serial_no: 'PCB-20261215-0001' }, true), /named part is not mounted/);
+  // Two rows of one lot have one name, so the message has to give more than that.
+  const fg = '019b21c0-0001-7000-8000-000000000001', edge = '55555555-5555-4555-8555-0000000000e2';
+  const bolts = { bom_position: 'BOLT_FL', old_lot_no: 'LOT-BOLT-001' };
+  const two = `UPDATE trace.unit_genealogy SET consumed_qty=1 WHERE parent_unit_id='${fg}' AND bom_position='BOLT_FL';
+    INSERT INTO trace.unit_genealogy(edge_id,plant_id,parent_unit_id,child_lot_id,bom_position,mounted_at)
+      SELECT '${edge}',plant_id,parent_unit_id,child_lot_id,bom_position,'2026-12-16 01:00Z' FROM trace.unit_genealogy WHERE parent_unit_id='${fg}' AND bom_position='BOLT_FL';\n` + app;
+  assert.match(run(two + q4, bolts, true), new RegExp(`old_edge_id=[0-9a-f-]{36}, 1 EA mounted at 2026-12-15 [^)]+\\), lot LOT-BOLT-001 \\(old_edge_id=${edge}, 1 EA mounted at 2026-12-16 01:00:00`));
+  assert.ok(run(two + q4, { ...bolts, old_edge_id: edge })[0].startsWith(edge + '|'));
+
+  // Four bolts of one lot are one row. One of them comes out, three stay.
+  const held = `SELECT bom_position,trim_scale(consumed_qty),link_status,mounted_at='2026-12-15 00:10Z' FROM trace.unit_genealogy
+    WHERE parent_unit_id='${fg}' AND child_lot_id IS NOT NULL ORDER BY 2;\n`;
+  const bolt = { supplier_lot_no: 'SUP-LOT-55001', bom_position: 'BOLT_FL' }, hold = query('q03_contain_in_plant_holds');
+  assert.match(run(app + q4, bolt, true), /holds 4 EA of lot LOT-BOLT-001 in one row[^]*Set removed_qty, for example -v removed_qty=1/);
+  const one = run(app + q4 + held + hold + q2, { ...bolt, removed_qty: 1 });
+  assert.deepEqual(one.slice(1, 3), ['BOLT_FL|1|UNMOUNTED_REWORK|t', 'BOLT_FL|3|MOUNTED|t']);
+  assert.ok(one[3].endsWith('|' + fg) && one[4].startsWith('FG-MOD-01|MOUNTED|3|2|1|'), one.join('\n'));
+  assert.deepEqual(run(app + q4 + held + hold, { ...bolt, removed_qty: 4 }).slice(1), ['BOLT_FL|4|UNMOUNTED_REWORK|t']);
+  for (const qty of ['0', '-1', 'NaN', '4.5', '0.00001']) assert.match(run(app + q4, { ...bolt, removed_qty: qty }, true), /removed_qty \S+ does not fit/, qty);
+  assert.match(run(app + q4, { removed_qty: '0.5' }, true), /serial number, which cannot come out in part/);
   checks.push('full.41_rework_removes_only_the_named_part');
 
   // A lot is split in two and mixed again, 20 times: 2^20 ways back to the first
