@@ -1484,16 +1484,20 @@ function sensorTraceAnomaly(documents, options = {}) {
     }
     const scoredWindows = [];
     for (let i = 0; i < windows.length; i++) {
-      const dists = [];
+      // Only the nearest are kept: sorting all of them takes minutes for 16,000 readings.
+      const near = [];
       for (let j = 0; j < windows.length; j++) {
         if (i === j) continue;
         if (excludeOverlappingNeighbors &&
             windows[i].start <= windows[j].end && windows[j].start <= windows[i].end) continue;
-        dists.push({ d: distance(windows[i].vector, windows[j].vector), j });
+        const d = distance(windows[i].vector, windows[j].vector);
+        if (near.length === k && !(d < near[k - 1].d)) continue;
+        let place = near.length;
+        while (place && d < near[place - 1].d) place--;
+        near.splice(place, 0, { d, j });
+        if (near.length > k) near.pop();
       }
-      dists.sort((a, b) => a.d - b.d || a.j - b.j);
-      if (dists.length < k) continue;
-      const near = dists.slice(0, k);
+      if (near.length < k) continue;
       scoredWindows.push({ i, kth: near[k - 1].d, neighbors: near.map(x => x.j) });
     }
     const med = median(scoredWindows.map(item => item.kth));
