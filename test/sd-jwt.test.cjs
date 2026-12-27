@@ -160,6 +160,10 @@ test('--hide is refused when the value would leave in the clear', async () => {
     assert.equal(out, '', selector);
     assert.match(err, message, selector);
   }
+  // Fields with a prefix, of which only one was made hideable.
+  const own = sign(documentOf(event({ 'ext:cost': 12, 'ext:supplier': 'Secret GmbH' }), { ext: 'https://example.org/ext/' }), { discloseFields: ['ext:cost'] });
+  for (const selector of ['*ext', 'event[0].*ext']) assert.throws(() => sdDisclose(own, { hide: [selector] }), /ext:supplier is signed in the clear in event\[0\]/);
+  assert.equal(presentSdJwt(own, { hide: ['ext:cost'] }).hidden.length, 1);
   // One event was signed with the field in the clear, the other one was not.
   const mixed = hideable('bizLocation', { id: PLACE });
   const half = token(payload([{ ...event(), _sd: [hashDisclosure(mixed)] }, event({ bizLocation: { id: PLACE } }, 2)]), [mixed]);
@@ -355,6 +359,22 @@ test('odd claims are answered with an error code, never with a raw error', () =>
     for (const documents of [undefined, [r7]]) assert.equal(verify(token({ ...payload(event()), dte }), { documents }).valid, false, JSON.stringify(dte));
   }
   assert.ok(reasons(verify(token(payload(event(), { cnf: { jwk: {} }, aud: 'x' }))).notices).includes('FIELDS_NOT_EVALUATED'));
+  // JSON can hold an object that cannot be made into text.
+  const odd = { toString: 1 };
+  for (const [text, code] of [[token(payload(event(), { vct: odd })), 'INVALID_VCT'], [token(payload(event(), { _sd_alg: odd })), 'UNSUPPORTED_SD_ALG'],
+    [token(payload(event()), [], { typ: odd }), 'INVALID_TYP'], [token(payload(event()), [], { alg: odd }), 'UNSUPPORTED_ALG']]) assert.ok(codes(verify(text)).includes(code), code);
+  for (const header of [{ typ: odd }, { alg: odd }]) assert.throws(() => sdDisclose(token(payload(event()), [], header), { hide: ['*'] }), ProfileError);
+  const place = hideable('readPoint', { id: PLACE }), unnamed = token(payload({ ...event({ eventID: odd }), _sd: [hashDisclosure(place)] }), [place]);
+  assert.equal(presentSdJwt(unnamed, { hide: ['readPoint'] }).hidden[0].eventID, null);
+});
+
+test('a field that another issuer hid inside of a field goes with it, whatever its name', () => {
+  const kind = hideable('type', 'owning_party'), outer = hideable('ext:own', { a: 1, _sd: [hashDisclosure(kind)] });
+  const [ctx, vocabulary, gs1] = wrapDte([documentOf(event())], about)['@context'];
+  const issued = token(payload({ ...event(), _sd: [hashDisclosure(outer)] }, {}, { '@context': [ctx, vocabulary, gs1, { ext: 'https://example.org/ext/' }] }), [outer, kind]);
+  assert.deepEqual(verify(issued).reconstructed.credentialSubject[0]['ext:own'], { a: 1, type: 'owning_party' });
+  const cut = presentSdJwt(issued, { hide: ['ext:own'] });
+  assert.deepEqual([cut.hidden.map(d => d.claim), verify(cut.file).valid], [['ext:own', 'type'], true]);
 });
 
 test('--source gives the answer of dte verify, and partial only for what can be hidden', () => {
@@ -388,6 +408,15 @@ test('--source gives the answer of dte verify, and partial only for what can be 
   const hidden = sdDisclose(sign(doc), { hide: ['event[0].readPoint'] });
   assert.equal(verify(hidden, { documents: [doc] }).content, 'partial');
   assert.equal(verify(hidden, { documents: [cases['a field more in the source']] }).content, 'differs');
+});
+
+test('digests that stand for no field of the source are counted', () => {
+  const doc = documentOf(event({ disposition: 'recalled' })), less = documentOf(event());
+  const noted = report => report.notices.filter(n => n.reason === 'DIGESTS_BEYOND_SOURCE').map(n => n.count);
+  const hidden = verify(sdDisclose(sign(doc, { discloseAll: true }), { hide: ['disposition'] }), { documents: [less] });
+  assert.deepEqual([hidden.content, noted(hidden), hidden.sourceComparison.digestsBeyondSource], ['matches', [1], 1]);
+  assert.deepEqual(noted(verify(sign(doc, { decoys: 3 }), { documents: [doc] })), [3]);
+  for (const file of [sign(doc), sdDisclose(sign(doc, { discloseAll: true }), { hide: ['disposition'] })]) assert.deepEqual(noted(verify(file, { documents: [doc] })), []);
 });
 
 test('a source that cannot be compared never ends as a match', () => {
@@ -444,6 +473,19 @@ test('a hidden place that also stands in another field is named', async () => {
   assert.equal(code, 0);
   assert.match(err, /HIDDEN_VALUE_STILL_SHOWN \(event\[0\]\.bizLocation is in event\[0\]\.readPoint\)/);
   assert.doesNotMatch(out, /HIDDEN_VALUE|bizLocation/);
+  // The same with a prefix of the document.
+  const own = sign(documentOf(event({ readPoint: { id: 'ex:plant-1' }, bizLocation: { id: 'ex:plant-1' } }), { ex: 'https://example.org/id/' }));
+  assert.deepEqual(reasons(presentSdJwt(own, { hide: ['bizLocation'] }).alerts), ['HIDDEN_VALUE_STILL_SHOWN']);
+  // Two readings of one kind and two orders of one kind have only that in common.
+  const reading = type => ({ sensorElementList: [{ sensorReport: [{ type, value: 4, uom: 'CEL' }] }] }), order = (type, n) => ({ bizTransactionList: [{ type, bizTransaction: 'urn:epc:id:gdti:9521321.00001.' + n }] });
+  for (const type of ['https://ref.gs1.org/voc/Temperature', 'https://gs1.org/voc/Temperature', 'gs1:Temperature']) {
+    assert.deepEqual(presentSdJwt(sign(documentOf([event(reading(type)), event(reading(type), 2)])), { hide: ['event[0].sensorElementList'] }).alerts, [], type);
+  }
+  for (const type of ['https://ref.gs1.org/cbv/BTT-po', 'https://example.org/orders/internal', 'ex:internal']) {
+    assert.deepEqual(presentSdJwt(sign(documentOf([event(order(type, 1)), event(order(type, 2), 2)], { ex: 'https://example.org/orders/' })), { hide: ['event[0].bizTransactionList'] }).alerts, [], type);
+  }
+  const held = n => event({ disposition: 'ex:on_hold' }, n);
+  assert.deepEqual(presentSdJwt(sign(documentOf([held(1), held(2)], { ex: 'https://example.org/disp/' }), { discloseAll: true }), { hide: ['event[0].disposition'] }).alerts, []);
   // The words of the vocabulary are no secret.
   const words = sign(documentOf(event({ disposition: 'https://ref.gs1.org/cbv/Disp-in_transit', persistentDisposition: { set: ['https://ref.gs1.org/cbv/Disp-in_transit'] } })), { discloseAll: true });
   assert.deepEqual(presentSdJwt(words, { hide: ['persistentDisposition'] }).alerts, []);
@@ -454,6 +496,20 @@ test('an ID that is a hash of the event lets a hidden value be guessed, and the 
   assert.ok(hashed >= 0);
   assert.deepEqual(reasons(presentSdJwt(issued, { hide: [`event[${hashed}].readPoint`] }).alerts), ['HIDDEN_VALUE_GUESSABLE']);
   assert.deepEqual(presentSdJwt(sign(documentOf(event({ readPoint: { id: PLACE } }))), { hide: ['readPoint'] }).alerts, []);
+  // The hash covers no comment.
+  const comment = sign(documentOf(event({ eventID: 'ni:///sha-256;' + 'a'.repeat(64) + '?ver=CBV2.0', 'rdfs:comment': 'checked by hand', 'ext:note': 'x' }), { ext: 'https://example.org/ext/' }));
+  assert.deepEqual(presentSdJwt(comment, { hide: ['rdfs:comment'] }).alerts, []);
+  assert.deepEqual(reasons(presentSdJwt(comment, { hide: ['ext:note'] }).alerts), ['HIDDEN_VALUE_GUESSABLE']);
+});
+
+test('the screen says when @context names a hidden field, and shows no control characters', async () => {
+  const doc = documentOf(event({ 'ext:recipe': '2026-05-01', 'ext:note': 'x' }), { ext: 'https://example.org/ext/', 'ext:recipe': { '@type': 'xsd:date' } });
+  const both = await run('dte', 'sd-disclose', '--file', put('named.json', sign(doc)), '--hide', '*ext');
+  assert.match(both.err, /Of the hidden fields @context still has the names ext:recipe$/);
+  assert.doesNotMatch((await run('dte', 'sd-disclose', '--file', put('named.json', sign(doc)), '--hide', 'ext:note')).err, /@context/);
+  const odd = hideable('ext:a\u001b[2K\nepcis: hidden', 1), file = put('odd.txt', token(payload({ ...event(), _sd: [hashDisclosure(odd)] }), [odd]));
+  const { code, err } = await run('dte', 'sd-disclose', '--file', file, '--reveal', '*');
+  assert.deepEqual([code, err.split('\n').length, err.includes('\u001b')], [0, 1, false]);
 });
 
 test('what sd-sign writes for 1,000 events the other two commands can read', { timeout: 60000 }, async () => {

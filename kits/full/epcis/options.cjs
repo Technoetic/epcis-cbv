@@ -293,7 +293,7 @@ const commands = {
       ['verification-method', 'URI', 'key identifier (kid), for example did:web:example.org#key-1', 'required'],
       ['created', 'instant', 'issuance time to write down (default: now)'],
       ['disclose-field', 'name', 'make this event field hideable, and only the fields named so (default: places, parties, business documents, sensor data, certificates, ilmd and every field with a prefix)', 'repeat'],
-      ['disclose-all', null, 'make every event field hideable except type, eventID, times, action and errorDeclaration'],
+      ['disclose-all', null, 'make every event field hideable except type, eventID, eventTime, eventTimeZoneOffset, action and errorDeclaration'],
       ['decoys', 'N', 'number of decoy _sd digests to add per event (0..16, default 0)'],
     ] },
     'sd-disclose': { does: 'Derive a redacted SD-JWT keeping only chosen claims without breaking the issuer signature.', guide: 'docs/signing.md#sd-jwt', options: [

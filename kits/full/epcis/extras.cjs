@@ -379,10 +379,12 @@ function runDte(args) {
       ...(reps.hide && reps.hide.length ? { hide: reps.hide } : {}),
     });
     outputFile(report.file, 'sd-jwt');
-    // The file is for the partner, so what is hidden is said here only.
-    const count = new Map();
+    // The file is for the partner, so what is hidden is said here only. A name
+    // from the file of somebody else must not move the cursor.
+    const count = new Map(), plain = name => name.replace(/[^\x21-\x7e\xa1-\uffff]/g, '?');
     for (const { claim } of report.hidden) count.set(claim, (count.get(claim) || 0) + 1);
-    console.error('epcis: hidden — ' + ([...count].map(([claim, n]) => claim + ' (' + n + ')').join(', ') || 'nothing') + '. The receiver can read ' + report.shown.join(', '));
+    console.error('epcis: hidden — ' + ([...count].map(([claim, n]) => plain(claim) + ' (' + n + ')').join(', ') || 'nothing') + '. The receiver can read ' + report.shown.map(plain).join(', ') +
+      (report.declared.length ? '. Of the hidden fields @context still has the names ' + report.declared.map(plain).join(', ') : ''));
     reviewNamed(report);
     return;
   }

@@ -17,7 +17,7 @@
 
 const crypto = require('node:crypto');
 const { check, ProfileError, uri } = require('./profile.cjs');
-const { validateDocument, validateEvent } = require('./validate.cjs');
+const { validateDocument, validateEvent, SCHEMES } = require('./validate.cjs');
 const { parseJSON, MAX_RECEIPT_BYTES } = require('./input.cjs');
 const { wrapDte, verifyDte, credentialContext, canonicalJson } = require('./dte.cjs');
 const { loadPrivateKey, loadPublicKey, moment, entry, alertsFrom, multikeyOf } = require('./signing.cjs');
@@ -148,6 +148,11 @@ function checkAbsoluteUri(value, field) {
 function partyOf(id) {
   return id.split(id.startsWith('did:') ? /[/?#]/ : '#', 1)[0];
 }
+
+// For messages. A value in the file of somebody else can be anything, and an
+// object with a toString of its own cannot be made into text.
+const said = value => String(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 100);
+const idOf = ev => (typeof ev?.eventID === 'string' ? ev.eventID : null);
 
 function instantToEpochSeconds(isoString, field, { ceil = false } = {}) {
   const micros = moment(isoString, field);
@@ -378,12 +383,15 @@ function restore(payload, byDigest, err) {
   return { claims: visit(payload, '', undefined, undefined, 0), places };
 }
 
-// What names a thing or a place. The words of the vocabulary are in every file.
-const VOCABULARY = /^(?:https?:\/\/(?:ref\.gs1\.org\/cbv|(?:www\.)?gs1\.org\/voc)\/|urn:epcglobal:cbv:(?:bizstep|disp|btt|sdt|er|comp):)/i;
-const identifiersIn = value => [...JSON.stringify(value).matchAll(/"((?:https?|urn|did|geo):[^"]+)"(?!:)/gi)].map(m => m[1]).filter(x => !VOCABULARY.test(x));
+// What names a thing or a place, also with a prefix of the document. Terms are in
+// every file: those of GS1, and those of one's own in a field that holds a term.
+const TERM_FIELDS = ['bizStep', 'disposition', 'persistentDisposition'];
+const VOCABULARY = /^(?:https?:\/\/(?:ref\.gs1\.org\/(?:cbv|voc)|(?:www\.)?gs1\.org\/voc)\/|urn:epcglobal:cbv:(?:bizstep|disp|btt|sdt|er|comp):)/i;
+const identifiersIn = (claim, value, prefixes) => (TERM_FIELDS.includes(claim) ? [] : [...JSON.stringify(value).matchAll(/(?<!"(?:@?type|exception|component)":)"(([^"\s:]+):[^"\s]+)"(?!:)/g)]
+  .filter(m => (SCHEMES.test(m[2]) || prefixes.has(m[2])) && !VOCABULARY.test(m[1])).map(m => m[1]));
 
 // The Event Hash ID of CBV 2.0 covers every field but these.
-const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certificationInfo'];
+const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certificationInfo', 'rdfs:comment'];
 
 /**
  * Derive a selectively redacted SD-JWT presentation from an issued SD-JWT
@@ -393,9 +401,10 @@ const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certifica
  *   reveal: array of claim selectors (e.g. ['readPoint', 'event[0].ilmd', '*'])
  *   hide:   array of claim selectors to redact (mutually exclusive with reveal)
  *
- * Returns { file, hidden, shown, alerts, reviewRequired }. Only file is for the
- * partner: the names and the number of the hidden fields are what decoys are there
- * to hide. shown has the names of the fields that the partner can read.
+ * Returns { file, hidden, shown, declared, alerts, reviewRequired }. Only file is
+ * for the partner: the names and the number of the hidden fields are what decoys
+ * are there to hide. shown has the names of the fields that the partner can read,
+ * and declared those of the hidden ones that @context names all the same.
  */
 function presentSdJwt(sdJwtInput, options = {}) {
   const { jws, rawDisclosures, kbJwt } = splitCompact(extractCompact(sdJwtInput));
@@ -404,8 +413,8 @@ function presentSdJwt(sdJwtInput, options = {}) {
   check(jwsParts.length === 3, 'sdJwt', 'malformed issuer JWS in SD-JWT', 'InvalidInput');
   const header = decodeStrictJsonSegment(jwsParts[0], 'header');
   check(isPlainObject(header), 'header', 'JWS header must be a JSON object', 'InvalidInput');
-  check(header.alg === 'EdDSA', 'header.alg', `expected EdDSA, got ${String(header.alg)}`, 'InvalidInput');
-  check(header.typ === SD_JWT_TYPE, 'header.typ', `expected ${SD_JWT_TYPE}, got ${String(header.typ)}`, 'InvalidInput');
+  check(header.alg === 'EdDSA', 'header.alg', `expected EdDSA, got ${said(header.alg)}`, 'InvalidInput');
+  check(header.typ === SD_JWT_TYPE, 'header.typ', `expected ${SD_JWT_TYPE}, got ${said(header.typ)}`, 'InvalidInput');
   const payload = decodeStrictJsonSegment(jwsParts[1], 'payload');
   check(isPlainObject(payload), 'payload', 'JWS payload must be a JSON object', 'InvalidInput');
   const sigBytes = fromBase64Url(jwsParts[2], 'signature');
@@ -429,7 +438,7 @@ function presentSdJwt(sdJwtInput, options = {}) {
   for (const d of decoded) {
     check(places.has(d.digest), 'disclosure', `the disclosure of "${d.claimName}" belongs to no signed digest, and sd-verify refuses that`, 'InvalidInput');
     const { event, inside } = places.get(d.digest);
-    Object.assign(d, { eventIndex: event ?? null, eventID: events[event]?.eventID ?? null, claim: d.claimName, parent: byDigest.get(inside) });
+    Object.assign(d, { eventIndex: event ?? null, eventID: idOf(events[event]), claim: d.claimName, parent: byDigest.get(inside) });
   }
 
   const matches = (selector, { eventIndex, eventID, claim }) => {
@@ -441,7 +450,7 @@ function presentSdJwt(sdJwtInput, options = {}) {
   const matched = decoded.filter(d => around(d).some(x => selectors.some(selector => matches(selector, x))));
   const chosen = new Set(hasReveal ? matched.flatMap(around) : matched);
   // Version 0.17.0 made an error declaration hideable too.
-  const stays = d => chosen.has(d) === hasReveal || (d.eventIndex !== null && STRUCTURAL_EVENT_FIELDS.has(d.claim));
+  const stays = d => chosen.has(d) === hasReveal || (STRUCTURAL_EVENT_FIELDS.has(d.claim) && places.get(d.digest).path === `dte.credentialSubject[${d.eventIndex}]`);
   const kept = decoded.filter(stays), hidden = decoded.filter(d => !stays(d));
 
   // A selector that finds nothing is a typing error or a wrong belief about
@@ -449,15 +458,15 @@ function presentSdJwt(sdJwtInput, options = {}) {
   const idle = [];
   for (const selector of selectors) {
     const clear = events.flatMap((ev, i) => (!isPlainObject(ev) ? [] : Object.keys(ev)
-      .filter(key => key !== '_sd' && matches(selector, { eventIndex: i, eventID: ev.eventID, claim: key })).map(claim => ({ i, claim }))));
-    const named = decoded.filter(d => matches(selector, d)), several = /(?:^|[.#])\*(?:ext)?$/.test(selector);
+      .filter(key => key !== '_sd' && matches(selector, { eventIndex: i, eventID: idOf(ev), claim: key })).map(claim => ({ i, claim }))));
+    const named = decoded.filter(d => matches(selector, d)), all = /(?:^|[.#])\*$/.test(selector);
     if (hasReveal) {
       if (!named.length && !clear.length) idle.push(selector);
       continue;
     }
     const found = named.some(d => !stays(d)), open = clear.find(x => !STRUCTURAL_EVENT_FIELDS.has(x.claim));
     check(found || open || !(clear.length + named.length), 'hide', selector + ' cannot be hidden. Everybody can always read these fields: ' + ALWAYS_SHOWN + '. No file was made', 'InvalidInput');
-    check((found && several) || !open, 'hide', selector + (found ? ' can be hidden in some events only: ' : ' hides nothing: ') + open?.claim + ' is signed in the clear in event[' + open?.i + ']' +
+    check((found && all) || !open, 'hide', selector + (found ? ' can be hidden in some events only: ' : ' hides nothing: ') + open?.claim + ' is signed in the clear in event[' + open?.i + ']' +
       (clear.length > 1 ? ' and ' + (clear.length - 1) + ' more' : '') + '. It can only be hidden by signing the documents again with --disclose-field ' + open?.claim + '. No file was made', 'InvalidInput');
     check(found, 'hide', selector + ' hides nothing: no event shows such a field. Check the spelling, the case and the number of the event, which starts at 0' +
       ([...places.values()].some(x => !x.disclosed) ? '. It may also have been hidden before' : '') + '. No file was made', 'InvalidInput');
@@ -469,13 +478,13 @@ function presentSdJwt(sdJwtInput, options = {}) {
   }
   const at = d => (d.eventIndex === null ? d.claim : `event[${d.eventIndex}].${d.claim}`);
   // The place of an event often stands in two fields.
-  const readable = new Map();
-  const read = (where, value) => { for (const id of identifiersIn(value)) if (!readable.has(id)) readable.set(id, where); };
+  const readable = new Map(), declared = new Set([].concat(payload.dte?.['@context'] ?? []).flatMap(c => (isPlainObject(c) ? Object.keys(c) : [])));
+  const read = (d, value) => { for (const id of identifiersIn(d.claim, value, declared)) if (!readable.has(id)) readable.set(id, at(d)); };
   events.forEach((ev, eventIndex) => {
-    for (const [claim, value] of Object.entries(isPlainObject(ev) ? ev : {})) if (claim !== '_sd') read(at({ eventIndex, claim }), value);
+    for (const [claim, value] of Object.entries(isPlainObject(ev) ? ev : {})) if (claim !== '_sd') read({ eventIndex, claim }, value);
   });
-  for (const d of kept) read(at(d), d.claimValue);
-  const elsewhere = hidden.map(d => [d, identifiersIn(d.claimValue).find(id => readable.has(id))]).filter(x => x[1] !== undefined);
+  for (const d of kept) read(d, d.claimValue);
+  const elsewhere = hidden.map(d => [d, identifiersIn(d.claim, d.claimValue, declared).find(id => readable.has(id))]).filter(x => x[1] !== undefined);
   if (elsewhere.length) {
     alerts.push(entry('HIDDEN_VALUE_STILL_SHOWN', 'an identifier in these hidden fields also stands in a field that the receiver can read. Where it has to stay secret, hide that field too',
       { count: elsewhere.length, examples: elsewhere.slice(0, 5).map(([d, id]) => at(d) + ' is in ' + readable.get(id)) }));
@@ -503,7 +512,7 @@ function presentSdJwt(sdJwtInput, options = {}) {
   };
   const shown = new Set([...events.flatMap(ev => Object.keys(isPlainObject(ev) ? ev : {})), ...kept.map(d => d.claim)]);
   shown.delete('_sd');
-  return { file, hidden: hidden.map(item), shown: [...shown], alerts, reviewRequired: alerts.length > 0 };
+  return { file, hidden: hidden.map(item), shown: [...shown], declared: [...new Set(hidden.map(d => d.claim))].filter(claim => declared.has(claim)), alerts, reviewRequired: alerts.length > 0 };
 }
 
 /** The file of presentSdJwt alone, which is all that a partner may get. */
@@ -616,6 +625,7 @@ function compareDisclosedAgainstSources(dte, digests, sources, err) {
     extraEvents,
     omittedEvents: list.length - pairs.length,
     redactedFieldCount: pairs.reduce((n, x) => n + x.missing.length, 0),
+    digestsBeyondSource: pairs.reduce((n, x) => n + digests[x.i] - x.missing.length, 0),
     redactedByEvent: pairs.filter(x => x.missing.length).map(x => ({ eventIndex: x.i, eventID: x.event.eventID ?? null, redactedFields: x.missing })),
   };
 }
@@ -631,7 +641,8 @@ const statusClaim = status => (isPlainObject(status?.status_list)
  * Offline fail-closed RFC 9901 SD-JWT verification for EPCIS DTE credentials.
  * The answers mean the same as those of dte verify (see assessTrust in
  * signing.cjs). content is matches when the events show every field of the
- * documents, and partial when fields are hidden or events are missing.
+ * documents, and partial when fields are hidden or events are missing. The events
+ * can still hide a field that the documents lack, see DIGESTS_BEYOND_SOURCE.
  */
 function sdVerifyDte(sdJwtInput, options = {}) {
   const withKey = options.publicKey !== undefined || options.verifyKey !== undefined;
@@ -716,10 +727,10 @@ function sdVerifyDte(sdJwtInput, options = {}) {
   const kid = typeof header?.kid === 'string' ? header.kid : null;
   if (header) {
     if (header.alg !== 'EdDSA') {
-      err('UNSUPPORTED_ALG', 'header.alg', `expected EdDSA, got ${String(header.alg)}`);
+      err('UNSUPPORTED_ALG', 'header.alg', `expected EdDSA, got ${said(header.alg)}`);
     }
     if (header.typ !== SD_JWT_TYPE) {
-      err('INVALID_TYP', 'header.typ', `expected ${SD_JWT_TYPE}, got ${String(header.typ)}`);
+      err('INVALID_TYP', 'header.typ', `expected ${SD_JWT_TYPE}, got ${said(header.typ)}`);
     }
     if (header.crit !== undefined) {
       err('UNSUPPORTED_CRIT', 'header.crit', 'critical JWS header extensions (crit) are not supported offline');
@@ -774,10 +785,10 @@ function sdVerifyDte(sdJwtInput, options = {}) {
       }
     }
     if (claims.vct !== VCT_UNTP_DTE) {
-      err('INVALID_VCT', 'vct', `expected vct ${VCT_UNTP_DTE}, got ${String(claims.vct)}`);
+      err('INVALID_VCT', 'vct', `expected vct ${VCT_UNTP_DTE}, got ${said(claims.vct)}`);
     }
     if (payload._sd_alg !== undefined && payload._sd_alg !== 'sha-256') {
-      err('UNSUPPORTED_SD_ALG', '_sd_alg', `only sha-256 is supported, got ${String(payload._sd_alg)}`);
+      err('UNSUPPORTED_SD_ALG', '_sd_alg', `only sha-256 is supported, got ${said(payload._sd_alg)}`);
     }
   }
   const hidden = [...places.values()].filter(x => !x.disclosed);
@@ -896,6 +907,9 @@ function sdVerifyDte(sdJwtInput, options = {}) {
   if (comparison?.redactedFieldCount) {
     notices.push(entry('SELECTIVE_SUBSET', 'fields of the source documents that the events do not show. They have as many digests, so the fields are hidden, unless the issuer left them out and put decoys in their place',
       { redactedFieldCount: comparison.redactedFieldCount }));
+  }
+  if (comparison?.digestsBeyondSource) {
+    notices.push(entry('DIGESTS_BEYOND_SOURCE', 'hidden digests that stand for no field of the source documents. They are decoys, or fields that the signed events have and the documents do not', { count: comparison.digestsBeyondSource }));
   }
   if (content === 'partial' && comparison.omittedEvents) {
     warn('SOURCE_SUBSET', 'dte.credentialSubject', 'some source events are not included in the credential');
