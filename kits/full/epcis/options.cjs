@@ -188,7 +188,7 @@ const commands = {
       ['max', 'N', 'highest value the product may have; with a report that could not be compared, or an alarm or error of the sensor, it ends with 3'],
       ['measurement', 'type', 'what the limits or the target are for, when there is more than one, for example Temperature'],
       ['component', 'name', 'which component of a vector they are for, for example x (default: limits are for all of them)'],
-      ['uom', 'code', 'which unit they are in, for example CEL'],
+      ['uom', 'code', 'which unit they are in, for example CEL; readings in another unit are not compared (default: the unit of the record)'],
       ['method', 'knn|focus-online', 'compare with similar stretches, or watch for a lasting shift (default: knn)'],
       ['threshold', 'N', 'alarm above this score (default: 2.5, for focus-online 10)'],
       ['time-gap-factor', 'N', 'a pause this many times longer than usual cuts the series (default 3)'],

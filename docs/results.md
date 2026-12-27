@@ -338,7 +338,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `incomplete` | 비교하지 못한 값이 있거나 센서가 경보나 오류를 알렸습니다. | 3 |
 | `not-checked` | 비교할 값이 하나도 없습니다. | 3 |
 
-`limitCheck.appliedTo`에는 어느 측정과 단위를 한계와 비교했는지 나옵니다(예: `Temperature CEL`). 단위는 바꿔 계산하지 않으므로 먼저 보세요. `limitCheck.notCompared`는 비교하지 못한 건수입니다. `limitCheck.longestPause`는 비교한 값 사이의 가장 긴 공백입니다. 길면 그동안의 값은 아무도 모릅니다.
+`limitCheck.appliedTo`에는 어느 측정과 단위를 한계와 비교했는지 나옵니다(예: `Temperature CEL`). 단위는 바꿔 계산하지 않으므로 먼저 보세요. 한계가 어느 단위의 값인지는 `--uom CEL`처럼 적으세요. 적으면 다른 단위의 값을 한계와 비교하지 않고 `NOT_COMPARED`로 알립니다. 적지 않으면 기록에 적힌 단위의 숫자와 그대로 비교합니다. `limitCheck.notCompared`는 비교하지 못한 건수입니다. `limitCheck.longestPause`는 비교한 값 사이의 가장 긴 공백입니다. 길면 그동안의 값은 아무도 모릅니다.
 
 한계를 주지 않으면 이상 후보만 찾고 0으로 끝납니다. 후보는 `anomalies`에 있습니다.
 
@@ -356,6 +356,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `NO_READINGS` | 판정할 측정값이 없습니다. | 파일과 측정 종류 |
 | `INSUFFICIENT_SAMPLES` | 측정값이 적어 판정하지 않았습니다. 정상이라는 뜻이 아닙니다. 한계와 비교한 측정이거나 한계를 준 측정과 성분이 아니면 `notices`에 나옵니다. | 값을 더 모으거나 `--min`, `--max` 사용 |
 | `REFERENCE_NOT_APPLIED` | `--min`, `--max`, `--target`, `--baseline-from`으로 준 기준을 쓰지 못했습니다. 측정 종류, 성분, 단위가 맞는 값이 없거나, 다른 단위의 값이나 이름을 알 수 없는 측정이 섞여 있거나, 기준 파일의 값이 12개보다 적습니다. | [기준 정하기](sensor-benchmark.md#sensor-reference) |
+| `LIMIT_UNIT_NOT_STATED` | `--uom` 없이 한계를 주었는데 기록의 온도가 섭씨(`CEL`)가 아닙니다. 화씨(`FAH`) 같은 기록의 숫자와 한계를 그대로 비교했습니다. 판정과 종료 코드는 그 비교의 결과입니다. 비교한 값의 수는 `count`에, 단위는 `examples`에 있습니다. | 한계가 어느 단위의 값인지 확인하고 `--uom`을 붙여 다시 실행 |
 | `UNORDERED_SAMPLES` | 한 측정에 시각이 똑같은 값이 둘 있어 이상 후보를 찾지 않았습니다. | 장치의 시계, 중복된 값 |
 | `LATE_SAMPLES` | 늦게 저장된 값 때문에 앞서 낸 경보가 달라졌습니다. 달라지지 않았으면 `notices`에 나옵니다. | 앞서 낸 경보와 이번 결과의 차이 |
 | `MIXED_UNITS` | 한 장치가 같은 측정을 여러 단위로 보고해 이상 후보를 찾지 않았습니다. | 센서의 단위 설정 |
@@ -562,12 +563,22 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 | `code` | 무슨 일인가 |
 |---|---|
+| `CONTEXT` | 봉투의 `@context`가 정해진 순서가 아니거나, 이 도구가 모르는 주소가 들어 있습니다. |
 | `ISSUER_ID`, `ISSUER_NAME`, `ISSUER_TYPE` | 발행자의 ID, 이름, 종류가 없거나 형식이 틀렸습니다. |
 | `VALID_FROM`, `VALID_UNTIL`, `VALIDITY_ORDER` | 유효 기간의 시각이 틀렸거나 끝이 시작보다 이릅니다. |
 | `INVALID_CREDENTIAL`, `EPCIS_PROFILE` | 봉투의 형식이 틀렸거나, 안에 든 사건을 EPCIS로 읽을 수 없습니다. |
 | `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | `--source`로 준 원본과 비교해 사건이 바뀌었거나, 원본에 없는 사건이 있거나, 전체가 다릅니다. |
 
 원본의 일부만 든 봉투는 `SOURCE_SUBSET`으로 경고하고 0으로 끝납니다. 서명이 없는 봉투는 `UNSIGNED_ENVELOPE`로 알립니다.
+
+<a id="dte-wrap"></a>
+**봉투 만들기(`dte wrap`)**는 만든 봉투를 `dte verify`와 같은 방법으로 한 번 읽어 봅니다. 거절될 봉투는 내지 않고, 이유를 표준 오류에 적은 뒤 1로 끝납니다. 다음과 같은 때입니다.
+
+- 문서가 선언하지 않은 이름이나 접두사를 쓰고, 그 뜻이 적혀 있을지 모르는 다른 `@context` 주소가 문서에 있습니다. 이 도구는 그 주소를 내려받지 않고 봉투에도 담지 않습니다. 접두사를 문서에 직접 선언하세요.
+- 한 문서가 선언한 접두사를 다른 문서가 선언 없이 썼습니다. 두 문서에 똑같이 선언하세요.
+- `--verification-method`에 적은 `did:key`가 서명하는 키가 아닙니다. 서명하는 키의 `did:key`를 적으세요.
+
+`--valid-until`이 이미 지났거나(`EXPIRED`) `--created`가 지금보다 늦으면(`PROOF_FROM_FUTURE`) 봉투는 만들고 0으로 끝나지만, 표준 오류에 그 이름을 적습니다. 지금 `dte verify`로 확인하면 2로 끝나는 봉투입니다. 아직 시작하지 않은 유효 기간은 일부러 적은 것으로 보고 알리지 않습니다.
 
 **가리기**에서 `GUESSABLE_HASHES`는 비밀값 없이 가려서 번호를 하나씩 넣어 보면 맞힐 수 있다는 경고입니다. `UNMAPPED_PARTY`는 연결표에 없는 거래처가 있다는 알림입니다. `dte prove`의 `NO_GOODS_OR_EVENT_MATCHED`는 장소나 품목만 맞고 물건이나 사건은 맞지 않았다는 뜻입니다. `--original`로 준 문서에 사건이 없으면 비교한 것이 없으므로 `NO_EVENTS`로 알리고 3으로 끝납니다.
 

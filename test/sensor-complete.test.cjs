@@ -121,7 +121,8 @@ test('the answer says which measurement and unit it is about, and what stood bes
   assert.deepEqual([bare.limitCheck.appliedTo, bare.notices[0].examples], [['Temperature no unit'], ['Temperature no unit']]);
   answer('no unit, no limits', each(v => [{ ...T, value: v }]), {}, 'no verdict | | COMPARED_WITH_ITSELF 1');
   // 35 degrees Fahrenheit are not above 2 degrees Celsius.
-  assert.deepEqual(answer('Fahrenheit', each(() => [temp(35, { uom: 'FAH' })]), { limits: { min: 2 } }, 'within 8 0 | |').limitCheck.appliedTo, ['Temperature FAH']);
+  assert.deepEqual(answer('Fahrenheit', each(() => [temp(35, { uom: 'FAH' })]), { limits: { min: 2 } }, 'within 8 0 | LIMIT_UNIT_NOT_STATED 8 |').limitCheck.appliedTo, ['Temperature FAH']);
+  answer('Fahrenheit, stated', each(() => [temp(35, { uom: 'FAH' })]), { limits: { min: 32 }, uom: 'FAH' }, 'within 8 0 | |');
   assert.deepEqual(answer('nothing', eight(), { ...LIMITS, uom: 'KEL' }, 'not-checked 0 8 | * | *').limitCheck.appliedTo, []);
   // The device of the metadata holds for a report that names none of its own.
   const second = 'https://id.gs1.org/8004/9521234SENSOR02', two = each(v => [temp(v), temp(v, { deviceID: second })]);

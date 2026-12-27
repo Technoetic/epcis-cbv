@@ -1313,6 +1313,12 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const bare of new Set(meant.filter(k => k.uom === null).map(seriesName))) {
       tell(notices, 'UNIT_NOT_STATED', 'the readings name no unit, so the limits or the target were compared with the bare numbers', bare);
     }
+    // 2 to 8 are the limits of a refrigerator in Celsius, and all of it is frozen in Fahrenheit.
+    const other = options.uom !== undefined ? [] : [...limitReadings.values()].filter(({ key }) => key.type === 'Temperature' && key.uom !== null && key.uom !== 'CEL');
+    if (other.length) {
+      tell(alerts, 'LIMIT_UNIT_NOT_STATED', 'the limits were compared as numbers with temperatures in ' + other[0].key.uom + ', the unit of the record, and not in degrees Celsius (CEL). ' +
+        'Say with --uom which unit the limits are in. Readings in another unit are not converted', seriesName(other[0].key), other.reduce((sum, x) => sum + x.list.length, 0));
+    }
     // The unit alone may single out the temperature. Then the humidity is another measurement, not one in the wrong unit.
     const same = k => measured(k) && (stated === undefined || k.type === stated);
     for (const other of new Set(keys.filter(k => same(k) && !applies(k)).map(seriesName))) {

@@ -90,7 +90,7 @@ npm run --silent benchmark:sensor -- --input 내-라벨-자료.json > sensor-ben
 | `--target 4` | 정상 수준을 숫자로 줍니다. 처음 `warmup`개로 잡음 크기를 잰 뒤 함께 판정합니다. `--method focus-online`에서만 됩니다. | `warmup`번째 표본에서 경보하고 `changeStart`에 시작을 적음 |
 | 없음 | 처음 `warmup`개를 정상으로 봅니다. | **보이지 않습니다.** `notices`에 `BASELINE_FROM_FIRST_SAMPLES`가 나옵니다. 뒤에 값이 내려가 경보가 나면 `alerts`에 `POSSIBLE_RECOVERY`도 나옵니다. 처음이 높았다가 정상으로 돌아온 것일 수 있다는 뜻입니다. |
 
-측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다.
+측정이나 단위가 둘 이상이면 `--measurement Temperature --uom CEL`처럼 어느 것에 적용할지 적어야 합니다. 단위가 하나뿐이어도 온도의 한계에는 `--uom`을 적으세요. 적지 않으면 기록의 숫자와 그대로 견주므로, 화씨로 적힌 기록이 `--min 2 --max 8`을 통과할 수 있습니다. 이때 온도가 섭씨가 아니면 `LIMIT_UNIT_NOT_STATED`로 알립니다. 허용 범위는 그 측정의 모든 성분(`component`)에 적용하며, `--component x`로 하나만 고를 수 있습니다. 성분이 둘 이상인 측정에 `--target`을 쓰려면 `--component`도 적어야 합니다.
 
 허용 범위를 준 실행은 종료 코드로 판정합니다.
 
