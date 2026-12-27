@@ -2003,6 +2003,10 @@ function sensorTraceAnomaly(documents, options = {}) {
         // The list of pairs may be shorter than what was found.
         at ? 1 : 1 + counts.single_device_drift - apart.length);
       }
+      for (const pair of pairs.filter(x => x.apartBetweenReadings)) {
+        tell(notices, 'APART_BETWEEN_READINGS', 'one device was apart by the drift threshold only between two readings of the other, which may have missed it, for example a door that was open for a short time. This is not counted as a difference',
+          { ...key, devices: [pair.deviceA, pair.deviceB], readings: pair.apartBetweenReadings });
+      }
       const done = deviceDiagnostics.filter(d => d.alignedWithPeers), less = d => d.alignedWithPeers * 2 < d.readings;
       if (limit === null && done.length) {
         tell(judged ? notices : alerts, 'DRIFT_THRESHOLD_NOT_STATED', 'how far two good sensors may be apart is only known here for temperatures. These devices were compared, but not judged. State it with --drift-threshold, in the unit of the record',
@@ -2057,7 +2061,10 @@ function sensorTraceAnomaly(documents, options = {}) {
     caveat: 'Device IDs are declared identities, not verified identities. Location is not a substitute. Withheld reports are not scored or evidence of normality.',
   } : null;
 
-  const separated = { ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}), ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? 1.5 } : {}) };
+  // Without a stated one it depends on the unit; each group of the audit names its own.
+  const usedThresholds = [...new Set((crossSensorAudit?.groups || []).map(g => g.driftThreshold))];
+  const separated = { ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}),
+    ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? (usedThresholds.length > 1 ? null : usedThresholds.length ? usedThresholds[0] : 1.5) } : {}) };
   const parameters = method === 'focus-online'
     ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
         ...(target !== undefined ? { target } : {}),
