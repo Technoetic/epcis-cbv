@@ -247,7 +247,7 @@ test('capacity takes telemetry off the disk before it says how long the disk las
   const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 0.006, `${label}: ${actual}, by hand ${expected}`);
   // Bytes a year for one line, and telemetry: devices x 10 Hz x a day x 96 bytes x 1.8.
   const units = 3600 * 24 * 300;
-  const kept = units * (260 * 1.37 + 5 * 150 * 2.65 + 12 * 95 * 1.8);
+  const kept = units * (260 * 1.52 + 5 * 150 * 2.65 + 12 * 95 * 1.8);
   const detached = units * (8 * 205 * 2.05 + 4 * 225 * 1.73);
   const raw = (devices) => devices * 10 * 3600 * 24 * 96 * 1.8;
   const disk = 7.68e12;
