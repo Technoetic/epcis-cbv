@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 
 const kit = name => require(path.resolve(__dirname, '../kits/full/epcis', name));
@@ -65,7 +66,7 @@ async function service(t, store = memoryStore([1, 2, 3, 4, 5, 6, 7].map(event)),
       req.end(data);
     });
   const status = async (...args) => (await request(...args)).status;
-  return { store, clock, base, request, status };
+  return { store, clock, base, request, status, server };
 }
 const ids = r => r.data.epcisBody.queryResults.resultsBody.eventList.map(e => Number(e.eventID.slice(-12)));
 const next = r => /<([^>]+)>; rel="next"/.exec(r.headers.link)?.[1];
@@ -170,12 +171,56 @@ test('a body over 4 MiB is refused with and without a stated length', async t =>
   });
   assert.equal(await unfinished({ 'Content-Length': 4 * 1024 * 1024 + 1 }), 413);
   assert.equal(await unfinished({ 'Transfer-Encoding': 'chunked' }, raw), 413);
-  // An open connection, so that the answer is not lost while the client still writes.
-  const headers = { Connection: 'keep-alive' };
-  assert.equal(await status('/capture', { raw, headers }), 413);
-  assert.equal(await status('/capture', { raw, chunked: true, headers: { ...headers, 'Transfer-Encoding': 'chunked' } }), 413);
+  for (const headers of [{ Connection: 'keep-alive' }, { Connection: 'close' }]) {
+    assert.equal(await status('/capture', { raw, headers }), 413);
+    assert.equal(await status('/capture', { raw, chunked: true, headers: { ...headers, 'Transfer-Encoding': 'chunked' } }), 413);
+  }
   assert.equal(await status('/capture', { body: document(...Array.from({ length: 1001 }, (_, i) => event(i + 100))) }), 413);
   assert.equal(store.events.length, 7);
+});
+
+test('an early answer reaches a client that is still sending and then closes the connection', async t => {
+  const { store, request, status } = await service(t);
+  const raw = Buffer.alloc(6 * 1024 * 1024, 32); // far more than a socket buffers
+  for (const [expected, target, options] of [[413, '/capture', {}], [401, '/capture', { key: null }], [403, '/capture', { key: READER }],
+    [404, '/nowhere', {}], [405, '/capture', { method: 'PUT' }], [400, '/capture?x=1', {}], [406, '/capture', { headers: { Accept: 'text/html' } }],
+    [415, '/capture', { raw: raw.subarray(0, 3 * 1024 * 1024), headers: { 'Content-Type': 'text/xml' } }]]) {
+    for (let i = 0; i < 3; i++) { // the helper sends Connection: close
+      const r = await request(target, { raw, ...options });
+      assert.deepEqual([r.status, r.data.status], [expected, expected], target);
+    }
+  }
+  assert.equal(await status('/events'), 200);
+  assert.equal(store.events.length, 7);
+});
+
+test('a refused body that does not end is cut off after a time and an amount', async t => {
+  const { base, server, status } = await service(t);
+  const head = (line, connection) => 'POST /capture HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ' + WRITER +
+    '\r\nContent-Type: application/json\r\nConnection: ' + connection + '\r\n' + line + '\r\n\r\n';
+  const talk = (text, feed) => new Promise(resolve => {
+    const start = performance.now(), socket = net.connect(Number(new URL(base).port), '127.0.0.1');
+    let answer = '', answered, sent = 0;
+    const push = () => { while (feed && !socket.destroyed && socket.write(feed)) sent += feed.length; };
+    socket.on('connect', () => { socket.write(text); push(); });
+    socket.on('drain', () => { sent += feed ? feed.length : 0; push(); });
+    socket.on('data', d => { answered ??= performance.now() - start; answer += d; });
+    socket.on('error', () => {}); // the cut itself
+    socket.on('close', () => resolve({ answer, answered, sent, ended: performance.now() - start }));
+  });
+  server.requestTimeout = 600;
+  for (const connection of ['close', 'keep-alive']) {
+    const silent = await talk(head('Content-Length: 5000000', connection));
+    assert.match(silent.answer, /^HTTP\/1\.1 413 [^]*"status":413\}$/);
+    assert.ok(silent.ended - silent.answered > 300, 'the answer waited for the body: ' + silent.answered);
+    assert.ok(silent.ended < 5000, 'closed after ' + silent.ended);
+  }
+  server.requestTimeout = 60000;
+  const chunk = Buffer.concat([Buffer.from('100000\r\n'), Buffer.alloc(1024 * 1024, 32), Buffer.from('\r\n')]);
+  const endless = await talk(head('Transfer-Encoding: chunked', 'close'), chunk);
+  assert.ok(endless.ended < 30000, 'never cut off');
+  assert.ok(endless.sent > 60 * 1024 * 1024 && endless.sent < 100 * 1024 * 1024, 'read ' + endless.sent);
+  assert.equal(await status('/events'), 200);
 });
 
 test('one event is created once, a changed one under the same ID is a conflict', async t => {
