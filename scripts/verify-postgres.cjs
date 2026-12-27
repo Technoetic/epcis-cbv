@@ -326,6 +326,7 @@ function verifyRecallUpgrade(exec, db, kitSql, checks) {
       VALUES (20,'019b21c0-0009-7000-8000-000000000020','019b21c0-0002-7000-8000-000000000001','Y');
     INSERT INTO trace.test_measurements(plant_id,exec_id,unit_id,test_step_code,spec_version,overall_pass,measurements,measured_at)
       SELECT 10,gen_random_uuid(),gen_random_uuid(),'T','1',true,'{}',date_trunc('month',now()) + make_interval(months => m) FROM unnest(ARRAY[6,7]) m;
+    UPDATE mes.material_lots SET remaining_qty='NaN' WHERE lot_no='LOT-BOLT-001';
     SET app.user_id='qa|lead'; UPDATE trace.quality_holds SET reason_detail='old|rule';`);
   const totals = `SELECT (SELECT count(*) FROM mes.serialized_units),(SELECT count(*) FROM trace.unit_genealogy),
       (SELECT count(*) FROM trace.operation_executions),(SELECT count(*) FROM trace.test_measurements),(SELECT count(*) FROM trace.ingest_receipts);
@@ -340,6 +341,12 @@ function verifyRecallUpgrade(exec, db, kitSql, checks) {
   assert.deepEqual(sql(totals), before);
   assert.deepEqual(sql('SELECT table_name,column_name FROM trace.cross_plant_links ORDER BY 2 DESC; SELECT default_rows,warning FROM trace.partition_health(60);' +
     "SELECT count(*) FROM pg_proc WHERE oid='trace.recall_shipments(int,uuid)'::regprocedure;"), ['trace.unit_genealogy|child_unit_id', 'trace.unit_genealogy|child_lot_id', '0|', '0|', '1']);
+  // The old kit accepted NaN as a stock. The row stays, and the upgrade and a recall name it.
+  assert.ok(migrated.stderr.includes('1 row(s) of mes.material_lots hold NaN in remaining_qty'), migrated.stderr);
+  assert.deepEqual(sql("SELECT conname,convalidated FROM pg_constraint WHERE conname ~ '_qty_number$' ORDER BY 1;"),
+    ['ck_gen_consumed_qty_number|t', 'ck_lots_received_qty_number|t', 'ck_lots_remaining_qty_number|f']);
+  assert.ok(sql("SELECT level,reason,detail FROM trace.recall_gaps(10,trace.recall_root(10,'SUP-LOT-55001'));")
+    .some(r => /^ALERT\|AMOUNT_NOT_A_NUMBER\|.*: LOT-BOLT-001 remaining_qty$/.test(r)));
   // Plant 20 built a lot of plant 10 into its own board. The recall of plant 10
   // cannot see that row, and says so.
   const recall = sql("SET ROLE mes_app_rw; SET app.plant_id='10';\n" + fs.readFileSync(path.join(kitSql, 'queries', 'q02_forward_recall.sql'), 'utf8'));

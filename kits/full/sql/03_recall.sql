@@ -411,7 +411,7 @@ LANGUAGE sql STABLE AS $$
         SELECT l.lot_id, l.item_id, l.received_qty, l.remaining_qty, trace.uom_name(l.uom) AS uom, l.uom::text AS written
         FROM (SELECT DISTINCT n.id FROM unnest(p_lots) AS n(id)) n
         JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = n.id
-        WHERE l.remaining_qty < l.received_qty
+        WHERE l.remaining_qty < l.received_qty AND l.received_qty <> 'NaN'
     ), direct AS MATERIALIZED (
         -- Mounted, also when it was taken out again: it did not go back into stock.
         SELECT l.lot_id, g.parent_unit_id AS product, g.consumed_qty AS qty, true AS exact
@@ -493,7 +493,78 @@ LANGUAGE sql STABLE AS $$
         LEFT JOIN serials s ON s.lot_id = l.lot_id
     )
     SELECT t.lot_id, trim_scale(t.missing), t.written, t.exact AND t.missing > t.perhaps + t.allowed
-    FROM totals t WHERE t.missing > t.allowed OR (t.missing < -t.allowed AND t.exact AND NOT t.serials)
+    FROM totals t
+    -- NaN is above every number. recall_gaps names the row that has it.
+    WHERE t.missing <> 'NaN' AND (t.missing > t.allowed OR (t.missing < -t.allowed AND t.exact AND NOT t.serials))
+$$;
+
+-- Serials that have the item of one of these lots, no lot of their own and nothing on
+-- record that says what they were made from: no part and no transformation. They may
+-- be of such a lot, and no recall finds them. They are followed to where they are now:
+-- into the unit that holds them, and through a transformation into its products.
+-- left_plant: the unit or something that it went into has a shipment on record.
+-- shipments names them with the customer, inside is what it ended up in. When all of
+-- that was scrapped here it is not asked for: no customer has it and nobody needs to
+-- hold it.
+CREATE OR REPLACE FUNCTION trace.serials_without_lot(p_plant int, p_lots uuid[])
+RETURNS TABLE (unit_id uuid, serial_no text, item_code text, unit_status text, inside text, left_plant boolean, shipments text[])
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE places(unit_id, item_code, kind, place_id, from_kind, from_id) AS (
+        SELECT u.unit_id, i.item_code::text, 'U'::text, u.unit_id, NULL::text, NULL::uuid
+        FROM (SELECT DISTINCT l.item_id FROM mes.material_lots l WHERE l.plant_id = p_plant AND l.lot_id = ANY (p_lots)) k
+        JOIN master.items i ON i.item_id = k.item_id
+        JOIN mes.serialized_units u ON u.plant_id = p_plant AND u.item_id = k.item_id AND u.lot_id IS NULL
+        WHERE NOT EXISTS (SELECT FROM trace.unit_genealogy g WHERE g.plant_id = p_plant AND g.parent_unit_id = u.unit_id)
+          AND NOT EXISTS (SELECT FROM trace.epcis_materials m
+                          JOIN trace.epcis_events e ON e.plant_id = m.plant_id AND e.node_id = m.node_id
+                          WHERE m.plant_id = p_plant AND m.unit_id = u.unit_id AND m.side = 'output' AND e.declaration IS NULL)
+        UNION
+        SELECT p.unit_id, p.item_code, f.dst_type, f.dst_id, p.kind, p.place_id FROM places p
+        JOIN trace.flow_edges f ON f.plant_id = p_plant AND f.src_type = p.kind AND f.src_id = p.place_id
+        WHERE trace.link_visible(f.state, f.started_at, f.ended_at, 'current', NULL)
+    ), stops AS MATERIALIZED (
+        -- last: nothing took it up. One list and one GROUP BY instead of a join, because
+        -- nobody can estimate how many units there are.
+        SELECT v.unit_id, v.item_code, v.kind, v.place_id, NOT bool_or(v.taken) AS last
+        FROM (SELECT p.unit_id, p.item_code, p.kind, p.place_id, false AS taken FROM places p
+              UNION ALL
+              SELECT p.unit_id, p.item_code, p.from_kind, p.from_id, true FROM places p WHERE p.from_id IS NOT NULL) v
+        GROUP BY v.unit_id, v.item_code, v.kind, v.place_id
+    ), departures AS MATERIALIZED (
+        SELECT d.unit_id, d.whole, d.detail
+        FROM trace.unit_departures(p_plant, ARRAY(SELECT DISTINCT s.place_id FROM stops s WHERE s.kind = 'U' AND s.place_id <> s.unit_id)) d
+    ), facts(unit_id, item_code, own_no, own_status, inside, scrapped, gone, line) AS (
+        -- A shipment number in the unit itself counts when no shipment has a line for it.
+        SELECT s.unit_id, s.item_code, CASE WHEN o.own THEN u.serial_no::text END, CASE WHEN o.own THEN u.unit_status::text END,
+               CASE WHEN s.last AND NOT o.own THEN u.serial_no::text END, CASE WHEN s.last THEN u.unit_status = 'SCRAPPED' END,
+               trace.shipment_recorded(p_plant, u.unit_id, u.unit_status, u.shipped_at) OR u.shipment_no IS NOT NULL,
+               CASE WHEN u.shipment_no IS NOT NULL
+                     AND NOT EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id)
+                    THEN u.shipment_no || ' to ' || coalesce((SELECT h.customer_code FROM mes.shipments h
+                         WHERE h.plant_id = p_plant AND h.shipment_no = u.shipment_no), 'an unknown customer') END
+        FROM stops s JOIN mes.serialized_units u ON s.kind = 'U' AND u.plant_id = p_plant AND u.unit_id = s.place_id
+        CROSS JOIN LATERAL (SELECT s.place_id = s.unit_id AS own) o
+        UNION ALL
+        SELECT s.unit_id, s.item_code, NULL, NULL, CASE WHEN s.last THEN 'lot ' || l.lot_no END, l.qc_status = 'SCRAPPED', false, NULL
+        FROM stops s JOIN mes.material_lots l ON s.kind = 'L' AND l.plant_id = p_plant AND l.lot_id = s.place_id
+        UNION ALL
+        SELECT s.unit_id, s.item_code, NULL, NULL, NULL, NULL, true, h.shipment_no || ' to ' || h.customer_code
+        FROM stops s JOIN mes.shipment_units su ON s.kind = 'U' AND su.plant_id = p_plant AND su.unit_id = s.place_id
+        JOIN mes.shipments h ON h.plant_id = p_plant AND h.shipment_id = su.shipment_id
+        UNION ALL
+        SELECT s.unit_id, s.item_code, NULL, NULL, NULL, NULL, true, h.shipment_no || ' to ' || h.customer_code
+        FROM stops s JOIN mes.shipment_lots sl ON s.kind = 'L' AND sl.plant_id = p_plant AND sl.lot_id = s.place_id
+        JOIN mes.shipments h ON h.plant_id = p_plant AND h.shipment_id = sl.shipment_id
+        UNION ALL
+        SELECT s.unit_id, s.item_code, NULL, NULL, NULL, NULL, d.whole, d.detail
+        FROM stops s JOIN departures d ON s.kind = 'U' AND d.unit_id = s.place_id
+    )
+    SELECT f.unit_id, max(f.own_no), f.item_code, max(f.own_status),
+           trace.first_five(array_agg(DISTINCT f.inside) FILTER (WHERE f.inside IS NOT NULL)), bool_or(f.gone),
+           array_agg(DISTINCT f.line) FILTER (WHERE f.line IS NOT NULL)
+    FROM facts f
+    GROUP BY f.unit_id, f.item_code
+    HAVING bool_or(f.gone) OR NOT coalesce(bool_and(f.scrapped), false)
 $$;
 
 -- What a recall from this lot could not see, one row per reason. No row means
@@ -525,6 +596,22 @@ LANGUAGE sql STABLE AS $$
           AND (u.unit_status <> 'SHIPPED' AND u.shipped_at IS NULL
                OR EXISTS (SELECT FROM mes.shipment_units su WHERE su.plant_id = p_plant AND su.unit_id = u.unit_id))
         GROUP BY n.unit_id, n.item_no
+    ), kin(lot_id) AS (
+        -- Every lot whose amounts were used above: the reached ones, and for reached
+        -- units their lots with all lots of the same item above and below them.
+        SELECT a.node_id FROM items a WHERE a.node_type = 'L'
+        UNION
+        SELECT r.lot_id FROM (
+            WITH RECURSIVE same(lot_id) AS (
+                SELECT n.lot_id FROM numbers n
+                UNION
+                SELECT c.lot_id FROM same s
+                JOIN mes.material_lots p ON p.plant_id = p_plant AND p.lot_id = s.lot_id
+                JOIN mes.material_lots c ON c.plant_id = p_plant AND c.parent_lot_id = p.lot_id AND c.item_id = p.item_id
+            ) SELECT s.lot_id FROM same s
+        ) r
+    ), lotless AS MATERIALIZED (
+        SELECT s.* FROM trace.serials_without_lot(p_plant, ARRAY(SELECT a.node_id FROM items a WHERE a.node_type = 'L')) s
     ),
     gaps(level, reason, meaning, n, examples, more) AS (
         SELECT 'ALERT', 'SHIPPED_WITHOUT_SHIPMENT_LINE',
@@ -584,6 +671,34 @@ LANGUAGE sql STABLE AS $$
         ) AS c(pos, fits, level, reason, meaning) WHERE c.fits ORDER BY c.pos LIMIT 1) v
         GROUP BY v.level, v.reason, v.meaning
         UNION ALL
+        SELECT 'ALERT', 'AMOUNT_NOT_A_NUMBER',
+               'the amount is NaN, so a use or a shipment without a record cannot be seen; correct it and ask again', count(*),
+               array_agg(b.example ORDER BY b.example), ''
+        FROM (
+            SELECT l.lot_no || ' ' || v.col AS example
+            FROM kin k JOIN mes.material_lots l ON l.plant_id = p_plant AND l.lot_id = k.lot_id
+            CROSS JOIN LATERAL (VALUES ('received_qty', l.received_qty), ('remaining_qty', l.remaining_qty)) v(col, qty)
+            WHERE v.qty = 'NaN'
+            UNION ALL
+            SELECT a.item_no || ' consumed_qty, edge_id ' || g.edge_id
+            FROM items a JOIN trace.unit_genealogy g ON a.node_type = 'L' AND g.plant_id = p_plant AND g.child_lot_id = a.node_id
+            WHERE g.consumed_qty = 'NaN'
+        ) b
+        HAVING count(*) > 0
+        UNION ALL
+        SELECT 'ALERT', 'SERIAL_WITHOUT_LOT', v.meaning, count(*),
+               array_agg(l.serial_no || coalesce(' (in ' || l.inside || ')', '')
+                         || CASE WHEN l.left_plant AND l.shipments IS NULL THEN ' (in no shipment)' ELSE '' END ORDER BY l.serial_no),
+               coalesce((SELECT '; in ' || count(*) || CASE WHEN count(*) = 1 THEN ' shipment, ' ELSE ' shipments, ' END
+                                || trace.first_five(array_agg(s.line ORDER BY s.line))
+                         FROM (SELECT DISTINCT unnest(l2.shipments) AS line FROM lotless l2 WHERE l2.left_plant = l.left_plant) s
+                         HAVING count(*) > 0), '')
+        FROM lotless l
+        CROSS JOIN LATERAL (SELECT CASE WHEN l.left_plant
+            THEN 'left the plant, alone or inside other goods, with no lot and no parts on record, so they may be of a lot of this recall, and the results above may not name their customers'
+            ELSE 'no shipment, no lot and no parts on record, so they may be of a lot of this recall; look for them, q03 puts no hold on them' END AS meaning) v
+        GROUP BY l.left_plant, v.meaning
+        UNION ALL
         SELECT 'ALERT', 'CROSS_PLANT_LINK', 'linked to another plant, where this recall does not look', sum(c.n)::bigint,
                array_agg(c.example ORDER BY c.example), ''
         FROM (
@@ -626,7 +741,7 @@ LANGUAGE sql STABLE AS $$
         HAVING count(*) > 0
     )
     SELECT g.level, g.reason, g.n, g.meaning || ': ' || trace.first_five(g.examples) || g.more
-    FROM gaps g ORDER BY g.level, g.reason
+    FROM gaps g ORDER BY g.level, g.reason, g.meaning
 $$;
 
 -- Where a backward trace starts. An unknown number is an error: an empty
@@ -802,27 +917,37 @@ BEGIN
 END;
 $$;
 
--- The one mounted part that a rework removes. A position name may hold several
+-- The mounted row from which a rework takes a part. A position name may hold several
 -- parts (two bolts, four chips) and the schema cannot know how many belong
--- there. When it holds more than one, the caller has to say which one.
+-- there. When it holds more than one row, the caller has to say which one. One row
+-- may hold an amount, too (four bolts of a lot, 0.35 G of paste). Then the caller has
+-- to say how much came out: taking all of it would leave parts in the unit that no
+-- recall finds. held is the amount in the row, removed the part of it that came out.
 CREATE OR REPLACE FUNCTION trace.rework_slot(
     p_plant int, p_parent uuid, p_position text,
-    p_old_serial text DEFAULT NULL, p_old_lot text DEFAULT NULL, p_edge uuid DEFAULT NULL
-) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+    p_old_serial text DEFAULT NULL, p_old_lot text DEFAULT NULL, p_edge uuid DEFAULT NULL,
+    p_removed numeric DEFAULT NULL
+) RETURNS TABLE (edge_id uuid, held numeric, removed numeric) LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_edges uuid[];
     v_parts text;
     v_named boolean := nullif(p_old_serial,'') IS NOT NULL OR nullif(p_old_lot,'') IS NOT NULL OR p_edge IS NOT NULL;
+    v_row   record;
 BEGIN
-    SELECT array_agg(m.edge_id ORDER BY m.part, m.edge_id),
-           string_agg(m.part, ', ' ORDER BY m.part, m.edge_id) FILTER (WHERE m.n <= 10)
+    -- Two rows of one lot have the same name. Only edge_id tells them apart.
+    SELECT array_agg(m.edge_id ORDER BY m.n),
+           string_agg(m.part || CASE WHEN m.same = 1 THEN '' ELSE format(' (old_edge_id=%s, %s mounted at %s)',
+               m.edge_id, m.amount, m.mounted_at) END, ', ' ORDER BY m.n) FILTER (WHERE m.n <= 10)
+               || CASE WHEN count(*) > 10 THEN ', ...' ELSE '' END
     INTO v_edges, v_parts
     FROM (
-        SELECT g.edge_id, CASE WHEN u.unit_id IS NOT NULL THEN 'serial ' || u.serial_no ELSE 'lot ' || l.lot_no END AS part,
+        SELECT g.edge_id, g.mounted_at, trim_scale(g.consumed_qty) || coalesce(' ' || l.uom, '') AS amount, p.part,
+               count(*) OVER (PARTITION BY p.part) AS same,
                row_number() OVER (ORDER BY u.serial_no, l.lot_no, g.edge_id) AS n
         FROM trace.unit_genealogy g
         LEFT JOIN mes.serialized_units u ON u.plant_id = g.plant_id AND u.unit_id = g.child_unit_id
         LEFT JOIN mes.material_lots l ON l.plant_id = g.plant_id AND l.lot_id = g.child_lot_id
+        CROSS JOIN LATERAL (SELECT coalesce('serial ' || u.serial_no, 'lot ' || l.lot_no, 'a part of another plant') AS part) p
         WHERE g.plant_id = p_plant AND g.parent_unit_id = p_parent AND g.bom_position = p_position
           AND g.link_status = 'MOUNTED'
           AND (nullif(p_old_serial,'') IS NULL OR u.serial_no = p_old_serial)
@@ -834,13 +959,41 @@ BEGIN
             RAISE EXCEPTION 'The named part is not mounted at position % of this parent', p_position USING ERRCODE = 'P0002';
         END IF;
         RAISE WARNING 'Nothing is mounted at position % of this parent. Nothing was changed', p_position;
-        RETURN NULL;
+        RETURN;
     END IF;
     IF cardinality(v_edges) > 1 THEN
         RAISE EXCEPTION 'Position % holds % matching parts: %. Name the one to remove', p_position, cardinality(v_edges), v_parts
             USING ERRCODE = '21000', HINT = 'Set old_serial_no, old_lot_no or old_edge_id.';
     END IF;
-    RETURN v_edges[1];
+
+    SELECT g.consumed_qty AS qty, g.child_unit_id, g.child_lot_id, trim_scale(g.consumed_qty) || coalesce(' ' || l.uom, '') AS amount,
+           coalesce('lot ' || l.lot_no, 'serial ' || u.serial_no, 'a part of another plant') AS part
+    INTO v_row
+    FROM trace.unit_genealogy g
+    LEFT JOIN mes.serialized_units u ON u.plant_id = g.plant_id AND u.unit_id = g.child_unit_id
+    LEFT JOIN mes.material_lots l ON l.plant_id = g.plant_id AND l.lot_id = g.child_lot_id
+    WHERE g.plant_id = p_plant AND g.edge_id = v_edges[1];
+    IF v_row.qty = 'NaN' THEN
+        RAISE EXCEPTION 'The amount of % at position % is NaN', v_row.part, p_position
+            USING ERRCODE = '22023', HINT = format('Correct consumed_qty in trace.unit_genealogy first, edge_id %s.', v_edges[1]);
+    END IF;
+    -- A serial number is one part, whatever amount its row has.
+    IF p_removed IS NULL AND v_row.child_lot_id IS NOT NULL AND v_row.qty <> 1 THEN
+        RAISE EXCEPTION 'Position % holds % of % in one row. Say how much of it came out', p_position, v_row.amount, v_row.part
+            USING ERRCODE = '22023', HINT = format('Set removed_qty, for example -v removed_qty=1. The rest stays mounted. removed_qty=%s takes out all of it.', trim_scale(v_row.qty));
+    END IF;
+    IF p_removed = 'NaN' OR p_removed <= 0 OR p_removed > v_row.qty OR p_removed <> round(p_removed, 4) THEN
+        RAISE EXCEPTION 'removed_qty % does not fit: position % holds % of %', p_removed, p_position, v_row.amount, v_row.part
+            USING ERRCODE = '22023', HINT = format('Give an amount above 0 and up to %s, with at most four decimals.', trim_scale(v_row.qty));
+    END IF;
+    IF v_row.child_unit_id IS NOT NULL AND p_removed <> v_row.qty THEN
+        RAISE EXCEPTION 'Position % holds a serial number, which cannot come out in part', p_position
+            USING ERRCODE = '22023', HINT = format('Set removed_qty=%s to take out the whole row.', trim_scale(v_row.qty));
+    END IF;
+    edge_id := v_edges[1];
+    held := v_row.qty;
+    removed := coalesce(p_removed, v_row.qty);
+    RETURN NEXT;
 END;
 $$;
 

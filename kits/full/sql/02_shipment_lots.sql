@@ -1,5 +1,6 @@
 -- ==============================================================================
--- [PG 17 Full Kit 02] Shipped lot amounts, and links that stay inside one plant
+-- [PG 17 Full Kit 02] Shipped lot amounts, amounts that are numbers, and links that
+-- stay inside one plant
 -- Shared by the installation and the migrations. Re-runnable.
 --
 -- mes.shipment_units says which serial went to which customer. Goods without a
@@ -33,9 +34,45 @@ CREATE TABLE IF NOT EXISTS mes.shipment_lots (
 );
 CREATE INDEX IF NOT EXISTS idx_shiplots_lot ON mes.shipment_lots (lot_id) INCLUDE (shipment_id, shipped_qty, uom);
 
+-- A recall asks for serials of an item that have no lot. idx_units_plant_lot holds the others.
+CREATE INDEX IF NOT EXISTS idx_units_without_lot ON mes.serialized_units (plant_id, item_id) WHERE lot_id IS NULL;
+
 RESET ROLE;
 
--- Add the same rule to the older tables. New rows are checked from now on. If
+-- NaN is above every number for PostgreSQL, so a check like "remaining_qty >= 0" lets
+-- it in, and a stock of NaN looks as if nothing was ever used. New rows are refused
+-- from now on. If old rows hold NaN they are kept and reported, and the constraint
+-- stays NOT VALID until somebody has corrected them.
+DO $amounts$
+DECLARE
+    r     record;
+    v_bad bigint;
+BEGIN
+    FOR r IN SELECT * FROM (VALUES
+        ('mes.material_lots',    'ck_lots_received_qty_number',  'received_qty'),
+        ('mes.material_lots',    'ck_lots_remaining_qty_number', 'remaining_qty'),
+        ('trace.unit_genealogy', 'ck_gen_consumed_qty_number',   'consumed_qty')
+    ) AS v(tbl, con, col)
+    LOOP
+        IF EXISTS (SELECT FROM pg_constraint WHERE conrelid = r.tbl::regclass AND conname = r.con AND convalidated) THEN
+            CONTINUE;
+        END IF;
+        IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = r.tbl::regclass AND conname = r.con) THEN
+            EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I CHECK (%I <> ''NaN'') NOT VALID', r.tbl, r.con, r.col);
+        END IF;
+        EXECUTE format('SELECT count(*) FROM %s t WHERE t.%I = ''NaN''', r.tbl, r.col) INTO v_bad;
+        IF v_bad = 0 THEN
+            EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', r.tbl, r.con);
+        ELSE
+            RAISE WARNING '% row(s) of % hold NaN in %. They are kept, but nothing can be calculated from them',
+                v_bad, r.tbl, r.col
+                USING HINT = format('Such a row accepts no change before its amount is corrected. List them with: SELECT * FROM %s WHERE %I = ''NaN''; correct them, then: ALTER TABLE %s VALIDATE CONSTRAINT %I;',
+                                    r.tbl, r.col, r.tbl, r.con);
+        END IF;
+    END LOOP;
+END $amounts$;
+
+-- Add the plant to the keys of the older tables. New rows are checked from now on. If
 -- old rows break it they are kept and reported, never deleted, and the
 -- constraint stays NOT VALID until somebody has corrected them.
 -- This part runs as the installer: under FORCE ROW LEVEL SECURITY trace_owner
