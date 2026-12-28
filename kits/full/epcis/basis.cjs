@@ -10,7 +10,7 @@
 // weak-basis promotions (e.g., shipped/received/flagged purely through
 // container inference or retracted records).
 
-const { check, uri, instant } = require('./profile.cjs');
+const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace } = require('./trace.cjs');
@@ -86,7 +86,7 @@ function statusBasis(documents, options = {}) {
 
   const atParam = options.at === null ? undefined : options.at;
   const until = atParam === undefined ? null : instant(atParam, 'at');
-  const root = keyOf(rootRaw);
+  const root = keyOf(expand(rootRaw, h.context[1]));
   const traceResult = trace(h, rootRaw, atParam);
 
   // Build scope of entities reached from root.

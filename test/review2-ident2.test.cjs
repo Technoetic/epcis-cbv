@@ -84,6 +84,9 @@ test('a serial, lot or extension that is spelled like a short name stays what it
     if (!short.includes('acme')) assert.equal(idOf(SHOP + short), idOf(HOME + key), short);
   }
   assert.equal(keyOf(SHOP + '/party/acme'), SHOP + '/party/acme');
+  // /254/0 says that there is no extension.
+  const whole = SHOP + '/gln/' + GLN + '/254/0';
+  assert.deepEqual([keyOf(whole), translate(whole, { to: 'dl' }).digitalLink], [HOME + '/414/' + GLN, HOME + '/414/' + GLN]);
 });
 
 test('goods packed under an address that nobody can read are asked about, company addresses are not', () => {
@@ -148,9 +151,9 @@ test('an unread name of another item is no reason to ask, in every spelling of t
 
 test('a field or term that this version does not read is named, with what to write', () => {
   const both = more => [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc(event('ObjectEvent', 1, plain(more)))))];
-  for (const [more, at, write] of [[{ action: 'ADD', ilmd: { 'cbvmda:lotNumber': 'L77' } }, '.ilmd.cbvmda:lotNumber', 'ext:lotNumber'],
-    [{ action: 'ADD', ilmd: { 'gs1:hasBatchLotNumber': 'L77' } }, '.ilmd.gs1:hasBatchLotNumber', 'ext:hasBatchLotNumber'], [{ 'gs1:x': 1 }, '.gs1:x', 'ext:x']]) {
-    for (const e of both(more)) assert.deepEqual([e.code, e.path.endsWith(at), e.reason.endsWith('write ' + write)], ['Unsupported', true, true], at);
+  // Fields of GS1 are read since v0.18.0. Until then they were refused with this advice.
+  for (const more of [{ action: 'ADD', ilmd: { 'cbvmda:lotNumber': 'L77' } }, { action: 'ADD', ilmd: { 'gs1:hasBatchLotNumber': 'L77' } }, { 'gs1:x': 1 }]) {
+    assert.deepEqual(both(more), [null, null], JSON.stringify(more));
   }
   for (const [more, at, word] of [[{ bizStep: 'urn:epcglobal:cbv:bizstep:commissioning' }, '.bizStep', 'Write commissioning,'], [{ disposition: 'urn:epcglobal:cbv:disp:active' }, '.disposition', 'Write active,']]) {
     for (const e of both(more)) assert.deepEqual([e.code, e.path.endsWith(at), e.reason.includes(word)], ['InvalidInput', true, true], at);

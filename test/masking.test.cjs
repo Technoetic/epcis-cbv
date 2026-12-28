@@ -184,6 +184,15 @@ test('a secret is read as hex, base64 or bytes, and a weak one is refused', t =>
   assert.throws(() => readSecretFile(path.join(dir, 'none')), /not found/);
 });
 
+test('a file that was masked before addresses had one spelling is still linked', () => {
+  const odd = ['HTTPS://Example.COM/part/%ea%b0%80', 'https://example.com/part/A%2f1'], doc = document(event({ epcList: odd }));
+  const masked = maskEvents(doc, { secret }), before = { ...masked, events: masked.events.map(ev => ({ ...ev, epcList: odd.map(hashed) })) };
+  assert.deepEqual([masked, before].map(file => verifyConnectivity(file, odd, { secret }).unmatched), [[], []]);
+  // Another spelling of it is found only in a file of today.
+  assert.deepEqual([masked, before].map(file => verifyConnectivity(file, ['https://example.com/part/\uAC00'], { secret }).linked), [true, false]);
+  assert.equal(verifyConnectivity(before, ['https://example.com/part/B'], { secret }).linked, false);
+});
+
 test('connectivity needs the same secret, and a wrong one is not a missing link', () => {
   const masked = maskEvents(document(FULL), { secret }), ids = collectIdentifiers(document(FULL));
   assert.ok(ids.includes(uuid(2)) && ids.includes('https://example.com/RAW-X'));

@@ -162,21 +162,28 @@ test('a hash lists the texts that count as a number, and only those', () => {
   assert.match(stop.reason, /bytes.*UUID/);
 });
 
+test('objects and lists in an extension are read, and what is in them counts in the hash', () => {
+  const place = v => ({ readPoint: { id: HOME + '/414/' + GLN, 'ext:x': { 'ext:y': v } } });
+  for (const more of [v => ({ 'ext:v': { 'ext:w': v } }), v => ({ 'ext:v': ['a', v] }), v => ({ action: 'ADD', ilmd: { 'ext:v': [v] } }), place]) {
+    validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more('b') })]));
+    const hash = v => eventHash(plain(more(v)), EXT).eventID;
+    assert.equal(hash('b'), hash('b'));
+    assert.notEqual(hash('b'), hash('c'), JSON.stringify(more('b')));
+  }
+});
+
 test('a form that the standard allows and this version does not read is called that', () => {
-  const place = { readPoint: { id: HOME + '/414/' + GLN, 'ext:x': { 'ext:y': 1 } } };
-  for (const [more, at] of [[{ 'ext:v': { 'ext:w': 1 } }, 'event.ext:v'], [{ 'ext:v': ['a', 'b'] }, 'event.ext:v'], [{ action: 'ADD', ilmd: { 'ext:v': [1] } }, 'ext:v'],
-    [place, 'ext:x'], [{ eventTime: '2026-12-01T00:00:00.1234567Z' }, 'event.eventTime']]) {
-    for (const e of [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more })])))]) {
-      assert.equal(e.code, 'Unsupported', at);
-      assert.ok(e.path.endsWith(at.replace(/^event\./, '')), e.path);
-      assert.match(e.reason, /standard allows .* this version reads .*If you write the document/);
-    }
+  const more = { bizLocation: { id: 'epcis:here' } };
+  for (const e of [refusal(() => eventHash(plain(more), EXT)), refusal(() => validateDocument(doc([event('ObjectEvent', 1, { ...plain(), ...more })])))]) {
+    assert.equal(e.code, 'Unsupported');
+    assert.ok(e.path.endsWith('bizLocation.id'), e.path);
+    assert.match(e.reason, /JSON-LD allows it, this tool .*Write the whole address/);
   }
   // Wrong is still wrong, and what can be read is still read.
   for (const more of [{ 'nope:v': 1 }, { eventTime: '2026-02-30T00:00:00Z' }, { eventTime: '2026-12-01T00:00:00.Z' }, { eventTime: '2026-02-30T00:00:00.1234567Z' }]) {
     assert.equal(refusal(() => validateEvent(event('ObjectEvent', 1, { ...plain(), ...more }), EXT)).code, 'InvalidInput', JSON.stringify(more));
   }
-  validateEvent(event('ObjectEvent', 1, { ...plain(), 'ext:v': 'a', eventTime: '2026-12-01T00:00:00.123456Z' }), EXT);
+  validateEvent(event('ObjectEvent', 1, { ...plain(), 'ext:v': 'a', eventTime: '2026-12-01T00:00:00.1234567Z' }), EXT);
 });
 
 test('an invisible character at the edge of a text is named, and ordinary white space is cut off', () => {
@@ -191,6 +198,23 @@ test('an invisible character at the edge of a text is named, and ordinary white 
     assert.ok(preHash(plain({ 'ext:v': 'a' + c + 'b' }), EXT).endsWith('=a' + c + 'b'));
   }
   for (const v of [' a', 'a\n', '\ta\u00a0', '\u3000a\u2003']) assert.equal(hash(v).eventID, hash('a').eventID);
+});
+
+test('a list that GS1 named keeps its name and needs a UUID, a list of your own needs another name', () => {
+  const MDA = 'urn:epcglobal:cbv:mda', ns = { ...EXT, m: MDA + ':', bare: MDA, hash: MDA + '#', v: 'https://ref.gs1.org/voc/', w: 'http://gs1.org/voc/', near: MDA + ':x/', shop: 'https://example.com/voc/' };
+  for (const [of, advice, other] of [
+    [['cbvmda:', 'm:', 'hash:', MDA + ':', MDA + '#'].flatMap(p => ['farmList', 'vesselCatchInformationList', 'certificationList'].map(name => p + name)), /Keep the name, .*UUID/, /another name/],
+    [['gs1:certificationList', 'v:anyList', 'w:anyList', 'https://gs1.org/voc/anyList'], /Keep the name, .*UUID/, /another name/],
+    [['ext:farmList', 'near:farmList', 'shop:farmList', 'cbvmda:stepList'], /Give it another name/, /UUID/],
+  ]) for (const name of of) for (const more of [{ ilmd: { [name]: [{ 'cbvmda:farmIdentification': 'F1' }] } }, { ilmd: { 'ext:data': { [name]: [] } } }]) {
+    const e = refusal(() => eventHash(plain({ action: 'ADD', ...more }), ns));
+    assert.equal(e?.code, 'Unsupported', name);
+    assert.ok(e.path.endsWith(name), e.path);
+    assert.match(e.reason, advice);
+    assert.doesNotMatch(e.reason, other);
+  }
+  // What stands inside such a list has names that can be hashed.
+  for (const name of ['cbvmda:farmIdentification', 'cbvmda:lotNumber']) assert.match(eventHash(plain({ action: 'ADD', ilmd: { [name]: 'F1' } })).eventID, /^ni:/);
 });
 
 test('every refusal of the hash says what to write instead', () => {
@@ -215,6 +239,14 @@ test('every refusal of the hash says what to write instead', () => {
   assert.match(digit.reason, /check digit/);
 });
 
+// The time once grew with the square of the number of parts. A document of 4 MiB
+// with such names kept a server busy for minutes.
+test('an address of many parts is read about as fast as another one', () => {
+  const address = SHOP + '/' + 'a/'.repeat(40000) + 'x', start = process.hrtime.bigint();
+  assert.equal(keyOf(address), address);
+  assert.ok(Number(process.hrtime.bigint() - start) / 1e6 < 3000);
+});
+
 test('the command line shows the same', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-paths-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -222,15 +254,15 @@ test('the command line shows the same', t => {
   const file = path.join(dir, 'events.json');
   fs.writeFileSync(file, JSON.stringify(doc([
     { ...plain({ action: 'ADD', ilmd: { 'ext:lotNumber': '0100' } }), eventID: signed },
-    event('ObjectEvent', 1, { ...plain(), 'ext:v': ['a', 'b'] }),
+    event('ObjectEvent', 1, { ...plain(), bizLocation: { id: 'epcis:here' } }),
   ])));
   const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' }); return [r.status, r.stdout, r.stderr]; };
   const [status, out] = cli('hash', '--file', file), rows = [].concat(JSON.parse(out)).flatMap(x => x.events || x.rows || x.results || x);
   assert.equal(status, 3);
   assert.deepEqual([rows[0].status, rows[0].respelled], ['match', ['ilmd.ext:lotNumber']]);
-  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.ext:v']);
+  assert.deepEqual([rows[1].status, rows[1].code, rows[1].path], ['unsupported', 'Unsupported', 'event.bizLocation.id']);
   const [checked, , said] = cli('validate', '--file', file);
   assert.equal(checked, 1);
-  assert.match(said, /ext:v.*this version reads scalar extensions only/);
+  assert.match(said, /bizLocation\.id.*this tool compares full addresses/);
   assert.equal(cli('dl', 'validate', '--value', HOME + '/255/' + GLN + 'ABC')[0], 2);
 });

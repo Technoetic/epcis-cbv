@@ -53,6 +53,52 @@ function synthetic(kind, seed) {
   };
 }
 
+// Stationary Gaussian readings around 4 degrees without any excursion, with a
+// stated standard deviation and correlation of neighbouring readings.
+function noiseSeries({ seed, samples, sd, correlation }) {
+  let state = seed | 0;
+  const next = () => {
+    state = (state + 0x6D2B79F5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 0x100000000;
+  };
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(2 * Math.PI * next());
+  let x = gauss();
+  return Array.from({ length: samples }, (_, i) => {
+    if (i) x = correlation * x + Math.sqrt(1 - correlation ** 2) * gauss();
+    return { t: i * 10, value: 4 + sd * x };
+  });
+}
+
+// Share of shipments with at least one false alarm on pure noise, and of
+// shipments whose seven warm samples were found.
+function noiseTable({ focusRuns = 2000, knnRuns = 200 } = {}) {
+  const rows = [];
+  const share = (runs, hit) => {
+    let hits = 0;
+    for (let seed = 1; seed <= runs; seed++) hits += Number(hit(seed));
+    return rounded(hits / runs);
+  };
+  const warm = (points, by) => points.map((p, i) => i >= 15 && i < 22 ? { t: p.t, value: p.value + by } : p);
+  const label = { start: 150, end: 210 };
+  const found = result => result.alerts.some(a => overlap(a, label));
+  const focus = points => ({ alerts: focusOnlineDetect(points).intervals.map(x => ({ start: x.startT, end: x.endT })) });
+  for (const samples of [36, 144]) for (const sd of [.12, .3, .5]) for (const correlation of [0, .8]) {
+    const at = seed => noiseSeries({ seed, samples, sd, correlation });
+    rows.push({ samples, sd, correlation,
+      focusFalseAlarm: share(focusRuns, seed => focus(at(seed)).alerts.length > 0),
+      focusFound1: share(focusRuns, seed => found(focus(warm(at(seed), 1.05)))),
+      focusFound4: share(focusRuns, seed => found(focus(warm(at(seed), 4.2)))),
+      knnFalseAlarm: share(knnRuns, seed => knn(at(seed), 2.5, false).alerts.length > 0),
+      knnFound1: share(knnRuns, seed => found(knn(warm(at(seed), 1.05), 2.5, false))),
+      knnFound4: share(knnRuns, seed => found(knn(warm(at(seed), 4.2), 2.5, false))),
+    });
+  }
+  return { schema: 'epcis/sensor-noise/1.0', shipments: { focus: focusRuns, knn: knnRuns },
+    units: { sd: 'CEL', found1: 'seven samples 1.05 degrees warm', found4: 'seven samples 4.2 degrees warm' }, rows };
+}
+
 const cases = ['spike', 'excursion', 'normal', 'defrost', 'missing', 'irregular'];
 const calibration = cases.map((kind, i) => synthetic(kind, 11 + i));
 const heldout = cases.flatMap((kind, i) => [synthetic(kind, 31 + i), synthetic(kind, 61 + i)]);
@@ -545,7 +591,7 @@ function vusObservation(external) {
     maxBuffer,
     positiveShipments: fixtures.length,
     byMethod,
-    note: 'Clean-room VUS-ROC/VUS-PR (Paparrizos et al. PVLDB 2022, DOI:10.14778/3551793.3551830) over positive-label shipments only; synthetic observation, not a physical product or field performance claim.',
+    note: 'Clean-room VUS-ROC/VUS-PR (Paparrizos et al. PVLDB 2022, DOI:10.14778/3551793.3551830) over positive-label shipments only, none of which has a defrost. The samples are ranked by their distance from the level that each method assumes, for FOCuS raised where it alarms, and not by the score that a method alarms on. Synthetic observation, not a physical product or field performance claim.',
   };
 }
 
@@ -584,9 +630,11 @@ if (require.main === module) {
   try {
     const args = process.argv.slice(2);
     if (args.length === 1 && args[0] === '--help') {
-      console.log('Usage: npm run benchmark:sensor -- [--input labeled-fixtures.json]');
+      console.log('Usage: npm run benchmark:sensor -- [--input labeled-fixtures.json | --noise]');
+    } else if (args.length === 1 && args[0] === '--noise') {
+      console.log(JSON.stringify(noiseTable(), null, 2));
     } else {
-      assert(args.length === 0 || (args.length === 2 && args[0] === '--input'), 'expected no arguments or --input FILE');
+      assert(args.length === 0 || (args.length === 2 && args[0] === '--input'), 'expected no arguments, --noise or --input FILE');
       console.log(JSON.stringify(benchmark(args.length ? readExternal(args[1]) : []), null, 2));
     }
   } catch (error) {
@@ -595,4 +643,4 @@ if (require.main === module) {
   }
 }
 module.exports = { benchmark, evaluate, knn, mad, focusOnline, pdrsLinear, readExternal, replay, synthetic, toDocument,
-  leakageAudit, truncationMonotonicity, focusPrefixMonotonicity, scoreAxesObservation, vusObservation };
+  leakageAudit, truncationMonotonicity, focusPrefixMonotonicity, scoreAxesObservation, noiseSeries, noiseTable, vusObservation };

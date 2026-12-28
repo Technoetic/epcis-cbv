@@ -274,6 +274,8 @@ function signDataIntegrity(document, options = {}) {
   const key = loadPrivateKey(options.privateKey ?? options.signKey);
   const verificationMethod = options.verificationMethod;
   checkAbsoluteUri(verificationMethod, 'verificationMethod');
+  check(!namesAnotherKey(verificationMethod, crypto.createPublicKey(key)), 'verificationMethod',
+    'a did:key is the public key itself, and this one is not the key that signs. Nobody could verify the signature. Take the did:key of the signing key', 'InvalidInput');
   const proofPurpose = options.proofPurpose === undefined ? 'assertionMethod' : options.proofPurpose;
   check(typeof proofPurpose === 'string' && proofPurpose.length > 0 && !/\s/.test(proofPurpose),
     'proofPurpose', 'expected a non-empty proofPurpose token', 'InvalidInput');
@@ -340,6 +342,13 @@ function multikeyOf(publicKey) {
     Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url')]));
 }
 
+// A did:key names the key itself, so it can be compared without a lookup.
+function namesAnotherKey(method, publicKey) {
+  if (!method.startsWith('did:key:')) return false;
+  const key = multikeyOf(publicKey);
+  return !['did:key:' + key, 'did:key:' + key + '#' + key].includes(method);
+}
+
 // Checks the signature and what the proof says about itself, not the time and
 // not the signer. assessTrust adds those.
 function verifyDataIntegrity(signedDocument, options = {}) {
@@ -391,12 +400,8 @@ function verifyDataIntegrity(signedDocument, options = {}) {
   } else {
     try { uri(proof.verificationMethod, 'verificationMethod'); }
     catch { fail('INVALID_VERIFICATION_METHOD', 'proof.verificationMethod must be an absolute URI'); }
-    // A did:key names the key itself, so it can be compared without a lookup.
-    if (proof.verificationMethod.startsWith('did:key:')) {
-      const key = multikeyOf(pubKey);
-      if (!['did:key:' + key, 'did:key:' + key + '#' + key].includes(proof.verificationMethod)) {
-        fail('VERIFICATION_METHOD_KEY_MISMATCH', 'proof.verificationMethod names another key than the one supplied');
-      }
+    if (namesAnotherKey(proof.verificationMethod, pubKey)) {
+      fail('VERIFICATION_METHOD_KEY_MISMATCH', 'proof.verificationMethod names another key than the one supplied');
     }
   }
   if (typeof proof.proofPurpose !== 'string' || !proof.proofPurpose || /\s/.test(proof.proofPurpose)) {

@@ -15,10 +15,11 @@
 // reach() is the search. blastRadius() reports it, and weightedBlastRadius()
 // in lineage.cjs adds amounts to it, so the two cannot disagree about what is
 // affected.
-const { check, uri, instant } = require('./profile.cjs');
+const { check, uri, expand, instant } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { describe, keyOf } = require('./identity.cjs');
-const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, things, met } = require('./joins.cjs');
+const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
+const { LEAVES, ARRIVES, EVER, step, destroys, read, reaches, carrier, containerByName, underGoods, things, met } = require('./joins.cjs');
 
 const RELATIONS = ['material', 'contents', 'container', 'co-packed'];
 const EXAMPLES = 5;
@@ -95,7 +96,8 @@ function reach(documents, options, report) {
   for (const p of J.processes.values()) for (const e of p.events) steps.add(e.eventID);
   J.inside = lasting(J.inside, steps);
   J.holding = lasting(J.holding, steps);
-  const root = keyOf(options.root);
+  const full = x => expand(x, h.context[1]); // the documents may declare its prefix
+  const root = keyOf(full(options.root));
 
   // An exclusion prefix may be written in any spelling that the documents use.
   const spellings = new Map(), matched = new Set(), verdicts = new Map();
@@ -104,14 +106,14 @@ function reach(documents, options, report) {
     if (!exclude.length) return false;
     if (!verdicts.has(key)) {
       const texts = [key, ...(spellings.get(key) || [])];
-      const hits = exclude.filter(prefix => texts.some(text => text.startsWith(prefix)) ||
-        (describe(prefix).gs1 && keyOf(prefix) === key));
+      const hits = exclude.filter(prefix => texts.some(text => text.startsWith(full(prefix))) ||
+        (describe(prefix).gs1 ? keyOf(prefix) === key : key.startsWith(keyOf(full(prefix)))));
       hits.forEach(prefix => matched.add(prefix));
       verdicts.set(key, hits.length > 0);
     }
     return verdicts.get(key);
   }
-  check(!excluded(root) && !exclude.some(prefix => options.root.startsWith(prefix)),
+  check(!excluded(root) && !exclude.some(prefix => full(options.root).startsWith(full(prefix))),
     'root', 'the root identifier is excluded from the census');
 
   // What a pallet or a crate carries later is another load. A product that
@@ -135,10 +137,13 @@ function reach(documents, options, report) {
   const uses = new Map(), serialUses = new Set();
   for (const p of J.processes.values()) {
     for (const x of p.inputs) { serialUses.add(x); push(uses, x.key, { p, eventID: x.eventID, time: x.time, container: null, serial: true }); }
-    const around = new Map(p.contents.map(x => [x.eventID + ' ' + x.key, x.membership.container]));
+    // One box can be on record in two containers, and two boxes in each other:
+    // follow the way up to each container that was used alone.
+    const around = new Map(p.contents.map(x => [[x.eventID, x.container, x.key].join(' '), x.membership.container]));
     for (const x of p.contents) {
+      const passed = new Set();
       let c = x.membership.container, all = serial(c);
-      while (all && c !== x.container) { c = around.get(x.eventID + ' ' + c); all = serial(c); }
+      while (all && c !== x.container) { passed.add(c); c = around.get([x.eventID, x.container, c].join(' ')); all = c !== undefined && !passed.has(c) && serial(c); }
       if (all && !x.again) serialUses.add(x);
       push(uses, x.key, { p, eventID: x.eventID, time: x.time, container: x.container, serial: all && !x.again, again: x.again });
     }
@@ -347,8 +352,13 @@ function entry(reason, detail, found, more = {}) {
   return { reason, count: found.length, ...(found.length === 1 ? found[0] : { examples: found.slice(0, EXAMPLES) }), ...more, detail };
 }
 
-// Say what the search could not know.
-function review(r) {
+// Does the event name one of these things?
+const names = (ev, wanted) => (ev.parentID && wanted.has(keyOf(ev.parentID))) ||
+  ['epc', 'child', 'input', 'output'].some(role => things(ev, role).some(x => wanted.has(x.key)));
+
+// Say what the search could not know. more are rules for what the reader noticed
+// (see passOn): the weighted report adds amounts up, the plain one does not.
+function review(r, more) {
   const { h, J, root, observed, uses, excluded } = r;
   const alerts = [], notices = [];
   const alert = (reason, detail, found, more) => { if (found.length) alerts.push(entry(reason, detail, found, more)); };
@@ -374,8 +384,7 @@ function review(r) {
   };
 
   if (!observed) {
-    const withdrawn = h.raw.filter(ev => ev.errorDeclaration && ((ev.parentID && keyOf(ev.parentID) === root) ||
-      ['epc', 'child', 'input', 'output'].some(role => things(ev, role).some(x => x.key === root)))).map(ev => ev.eventID);
+    const withdrawn = h.raw.filter(ev => ev.errorDeclaration && names(ev, new Set([root]))).map(ev => ev.eventID);
     alert('ROOT_NOT_OBSERVED', withdrawn.length
       ? 'Only events that were declared wrong name the root. An empty list does not show that nothing is affected.'
       : 'No event names the root. An empty list does not show that nothing is affected: check the identifier and whether the documents are complete.',
@@ -384,7 +393,9 @@ function review(r) {
 
   const parents = new Set(h.effective.filter(ev => ['AggregationEvent', 'AssociationEvent'].includes(ev.type) && ev.parentID).map(ev => keyOf(ev.parentID)));
   const unpacked = key => J.seen.has(key) && !J.inside.has(key);
-  const empty = key => unpacked(key) && (describe(key).holds === 'always' || describe(key).scheme === 'grai' || parents.has(key));
+  // A logger on a pallet says nothing about what the pallet holds.
+  const unfilled = key => J.seen.has(key) && !(J.inside.get(key) || []).some(m => m.kind === 'packed');
+  const empty = key => (describe(key).holds === 'always' || describe(key).scheme === 'grai' ? unfilled(key) : unpacked(key) && parents.has(key));
   // A case is often traced as one unit and nobody records what is in it. That
   // matters when somebody asks about the case itself.
   const grouping = key => unpacked(key) && !empty(key) && describe(key).item !== null && describe(key).holds === 'maybe';
@@ -424,14 +435,29 @@ function review(r) {
     const key = twin ?? (came.has(id) ? undefined : all.find(x => mayBe(id, x)));
     if (key !== undefined && !split.has(key)) split.set(key, { id: key, other: id, why: twin ? 'same item inside, same lot number' : 'same item inside' });
   }
+  // A pallet with a number of the company's own, which only its name gives away.
+  // One that went through a process, to be washed for example, was not made there.
+  const fresh = new Set([...J.processes.values()].flatMap(p => p.outputs.map(x => x.key).filter(key => !p.back.has(key) && !p.late.has(key))));
+  const byName = containerByName({ parents: h.effective.filter(ev => ev.type === 'AggregationEvent' && ev.parentID).map(ev => keyOf(ev.parentID)),
+    goods: [...r.material.keys()].filter(key => key !== root && !(carrier(J, key) && made.has(key) && !fresh.has(key))), made: key => fresh.has(key) });
+  const onPallet = underGoods(J, byName);
   // Asked about a case itself, its contents matter unless it was used as a case.
-  const asked = key => key === root && grouping(key) && !uses.has(key) && !split.has(key);
+  const asked = key => (key === root && grouping(key) ? !uses.has(key) && !split.has(key)
+    : unfilled(key) && byName(key) && (key === root || !onPallet(key, null)));
   alert('NO_KNOWN_CONTENTS', 'The documents never say what was inside this container or case, so goods may be missing from the list.',
     [...each(r.inner.map(x => x.key).filter(key => empty(key) || asked(key))), ...split.values(), ...cases]);
 
   // Even if every output is listed, its neighbours in that container are not.
   const unknown = new Map(unknownInputs(r).filter(x => !excluded(x.id) && !(x.p.outputs.length && x.p.outputs.every(o => excluded(o.key))))
     .map(({ eventID, id }) => [eventID + ' ' + id, { eventID, id }]));
+  // Affected goods that can have been at hand: of a lot there may always be a rest.
+  const starts = [...affected].filter(key => identifierKind(key) !== 'serial' || !['left', 'used', 'ended'].includes(last.get(key)))
+    .map(key => [first.get(key) ?? EVER, from.get(key) ?? EVER].reduce((a, b) => (a > b ? a : b)));
+  const since = starts.reduce((a, b) => (a !== null && a < b ? a : b), null);
+  // Only its name says that this one is a container, so ask when they were there.
+  for (const p of J.processes.values()) for (const { key: id, eventID, serial, time, container, again } of [...p.inputs, ...p.contents]) {
+    if (serial && !again && since !== null && time >= since && unfilled(id) && !excluded(id) && byName(id) && !(container && onPallet(id, time))) unknown.set(eventID + ' ' + id, { eventID, id });
+  }
   alert('UNKNOWN_INPUT_CONTENTS', 'A container went into a process and nothing is known to be packed in it. Affected goods may have gone in with it.', [...unknown.values()]);
 
   // Only one half of a process is on record. The other one may be there under
@@ -441,10 +467,6 @@ function review(r) {
     if (!use.p.outputs.length && !lost.has(use.p) && !ends.has(use.eventID) && during(r.open(x), use.time)) lost.set(use.p, { eventID: use.eventID, id: x.key });
   }
   alert('PROCESS_WITHOUT_OUTPUT', 'These goods went into a process, and no event says what came out of it. What was made there is missing from the list.', [...lost.values()]);
-  // Affected goods that can have been at hand: of a lot there may always be a rest.
-  const starts = [...affected].filter(key => identifierKind(key) !== 'serial' || !['left', 'used', 'ended'].includes(last.get(key)))
-    .map(key => [first.get(key) ?? EVER, from.get(key) ?? EVER].reduce((a, b) => (a > b ? a : b)));
-  const since = starts.reduce((a, b) => (a !== null && a < b ? a : b), null);
   for (const p of J.processes.values()) {
     const x = p.inputs.length || since === null ? undefined : p.outputs.find(y => y.time >= since && !excluded(y.key));
     if (x) nowhere.set(p, { eventID: x.eventID, id: x.key });
@@ -509,6 +531,18 @@ function review(r) {
     [...new Map([...lotsOf(affected), ...nameless].map(x => [x.id, x])).values()]);
   notice('LOT_MAY_INCLUDE_SERIAL', 'A serial that only shared a container with affected goods belongs to this lot, and the lot was used or packed by amount.', lotsOf(beside));
 
+  // The other way round: nothing says to which lot a serial belongs, or what it
+  // was made or put together of, and there is an affected lot of its item.
+  const amounts = new Map(), lotless = [];
+  for (const key of affected) if (describe(key).level === 'lot') push(amounts, describe(key).item, key);
+  for (const id of amounts.size ? J.seen : []) {
+    const { level, item } = describe(id);
+    if (level !== 'instance' || !amounts.has(item) || affected.has(id) || excluded(id) || made.has(id) || parents.has(id) || J.lotOf.has(id)) continue;
+    const lot = amounts.get(item).find(x => !(latest.get(id) < (from.get(x) ?? EVER) || latest.get(id) < first.get(x)));
+    if (lot) lotless.push({ id, lot, ...(J.lotFields.has(id) && { lotField: J.lotFields.get(id) }) });
+  }
+  alert('SERIAL_WITHOUT_LOT', 'The documents do not say to which lot this serial belongs. It may be of the affected lot of its item, and then it and what became of it are missing from the list.', lotless);
+
   const items = new Map(), classes = new Map();
   for (const key of new Set([...J.seen, ...J.lots.keys()])) if (describe(key).item) push(items, describe(key).item, key);
   for (const key of affected) {
@@ -546,6 +580,14 @@ function review(r) {
     notices.push({ reason: 'NOTHING_LINKED', id: root, detail: 'The documents name the root, but no process, container or part links it to anything else.' });
   }
 
+  const inUse = new Map(h.effective.map(ev => [ev.eventID, ev])), shown = new Set([root, ...r.affected.map(x => x.id)]);
+  const noted = passOn(h, (id, gone, name) => {
+    const ev = inUse.get(id) || gone;
+    return ev ? (name === undefined ? names(ev, shown) : [keyOf(name), ...J.lots.get(keyOf(name))?.keys() || []].some(x => shown.has(x))) : undefined;
+  }, more);
+  alerts.push(...noted.alerts);
+  notices.push(...noted.notices);
+
   const omitted = Math.max(0, r.affected.length - r.budget);
   if (omitted) alerts.push({ reason: 'TRUNCATED', budget: r.budget, omitted,
     detail: 'The list stops at the budget, strongest relations first. A budget of ' + r.affected.length + ' shows everything.' });
@@ -567,7 +609,7 @@ function aliases(r, rows) {
 
 function blastRadius(documents, options = {}) {
   const r = reach(documents, { ...options, maxDepth: null }, 'blast radius');
-  const { alerts, notices, omitted } = review(r);
+  const { alerts, notices, omitted } = review(r, NOTHING_ADDED_UP);
   const affected = r.affected.slice(0, r.budget);
   return {
     schema: 'epcis/blast-radius/2.0',

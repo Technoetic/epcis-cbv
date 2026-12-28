@@ -2,8 +2,14 @@
 
 // Opt-in audit of declared expectations against explicitly attributed local files.
 // Counts raw original assertions, not effective state, physical movements or truth.
-const { check, object, instant, uri, term, TYPES, ProfileError, sameContent } = require('./profile.cjs');
-const { validateDocument } = require('./validate.cjs');
+//
+// Lots, business steps and event IDs are compared as everywhere in this tool: by
+// what they name, not by how somebody wrote it (identity.cjs, eventid.cjs). An
+// event that could not be read for sure makes a scope incomplete. It is never
+// taken for an event that is not there.
+const { CONTEXT, TYPES, check, object, instant, uri, expand, classify, term } = require('./profile.cjs');
+const { describe, keyOf, flaw, typed, almostTheSame } = require('./identity.cjs');
+const { assertions, nearlyEqual, agree, hasAmount, fullTerm } = require('./eventid.cjs');
 
 const VERSION = 'epcis-coverage-manifest/v1';
 const id = (value, path) => {
@@ -56,108 +62,152 @@ function normalize(manifest, documents) {
   // Overlapping same-criterion windows could double-count the same expectation.
   for (let i = 0; i < expected.length; i++) for (let j = 0; j < i; j++) {
     const a = expected[i], b = expected[j];
-    check(a.plant !== b.plant || a.lot !== b.lot || a.eventType !== b.eventType ||
+    check(a.plant !== b.plant || keyOf(a.lot) !== keyOf(b.lot) || a.eventType !== b.eventType ||
       a.step !== b.step || a.lt <= b.ge || b.lt <= a.ge, 'manifest.expected', 'overlapping scopes of the same criterion');
   }
   return { asOf, sources, expected };
 }
-function containsLot(event, lot) {
-  // Direct explicitly identified lot only: no inferred lot/serial equivalence.
-  for (const f of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
-    if ((event[f] || []).some(q => q.epcClass === lot)) return true;
-  }
-  for (const f of ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList']) {
-    if ((event[f] || []).includes(lot)) return true;
-  }
-  return event.parentID === lot;
+
+// Direct explicitly identified lot only: no inferred lot/serial equivalence.
+const LISTS = ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList'];
+const AMOUNTS = ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList'];
+const GOODS = ['parentID', ...LISTS, ...AMOUNTS];
+const keysOf = event => new Set([event.parentID, ...LISTS.flatMap(f => event[f] || []), ...AMOUNTS.flatMap(f => (event[f] || []).map(q => q.epcClass))]
+  .filter(x => x !== undefined).map(keyOf));
+
+// What the reader may say about an event that makes its place in a count unsure.
+const DOUBTS = {
+  IDENTIFIER_PREFIX_NOT_READ: 'unread', // may be any thing
+  IDENTIFIER_LOOKS_THE_SAME: 'unread',
+  UNREADABLE_IDENTIFIER: 'broken', // may be any thing with a GS1 number
+  IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT: 'guessed',
+  EQUAL_EVENTS_WITHOUT_ID: 'equal',
+};
+
+// The sources with what became of them, and one row for each event that was read.
+function read(sources, documents) {
+  const given = sources.filter(s => s.documentIndex !== null && documents[s.documentIndex] != null);
+  const failed = new Map(), beside = new Map(), doubts = new Map();
+  const note = (kind, reason, detail, { document = 0, path = '' } = {}) => {
+    if (reason === 'UNREAD_FIELD') beside.set(document, (beside.get(document) || 0) + 1);
+    const [, event, field] = /^(eventList\[\d+\])(?:\.(\w+))?/.exec(path) || [], at = document + ' ' + event;
+    if (Object.hasOwn(DOUBTS, reason) && (!field || GOODS.includes(field))) doubts.set(at, { ...doubts.get(at), [DOUBTS[reason]]: true });
+  };
+  const { rows, context: [, shared] } = assertions(given.map(s => documents[s.documentIndex]), note, (i, error) => failed.set(i, error));
+  const count = Map.groupBy(rows, x => x.document);
+  const reads = sources.map(source => {
+    const i = given.indexOf(source), error = failed.get(i);
+    return i < 0 ? { ...source, status: 'unread', reason: 'document_not_available' }
+      : error ? { ...source, status: 'unread', reason: 'document_not_valid_in_local_profile', code: error.code, path: error.path }
+        : { ...source, status: 'read', records: count.get(i)?.length || 0, unreadFields: beside.get(i) || 0 };
+  });
+  check(rows.length <= 50000, 'documents', 'coverage record budget exceeded', 'TooLarge');
+  const prefixes = new Map([...count].map(([i, [{ ext }]]) => [i, { ...shared, ...ext }]));
+  return { reads, prefixes, rows: rows.map(x => {
+    const { eventTime, recordTime, bizStep } = x.event;
+    const step = bizStep === undefined ? null : fullTerm(bizStep, prefixes.get(x.document));
+    // A prefix that this document does not declare, and that a context which
+    // nobody read or another document may explain.
+    const loose = step !== null && classify('BizStep', bizStep, x.ext).error === 'UnboundPrefix' && (x.ext[CONTEXT].remote.length > 0 || step !== bizStep);
+    return { ...x, step, loose, plant: given[x.document].plant, source: given[x.document].id, keys: keysOf(x.event),
+      time: instant(eventTime), recorded: recordTime === undefined ? null : instant(recordTime), doubt: doubts.get(x.document + ' ' + x.path) || {} };
+  }) };
 }
-function keyView(event) {
-  const { recordTime, errorDeclaration, ...data } = event;
-  return data;
+
+// The copies of one event. Which of them counts depends on what was known at the
+// time asked for: a changed recordTime is another arrival, not another fact, and
+// an error declaration is not an original.
+function together(rows, asOf) {
+  const visible = x => asOf === null || (x.recorded !== null && x.recorded <= asOf);
+  // Later-only evidence is not known as-of. An unknown arrival is unresolved.
+  const known = x => visible(x) || x.recorded === null;
+  return [...Map.groupBy(rows, x => x.event.eventID).values()].map(all => {
+    const originals = all.filter(x => !x.event.errorDeclaration), relevant = originals.filter(known);
+    let same;
+    return {
+      all, originals, declarations: all.filter(x => x.event.errorDeclaration && known(x)), relevant, visible,
+      // Conflicting assertions are not selected.
+      agrees: () => (same ??= relevant.every(x => x.plant === relevant[0].plant) && agree(relevant)),
+      // One event that a document has twice, or two real ones.
+      equal: relevant.some(x => x.doubt.equal || (x.derived && hasAmount(x.event) && relevant.some(y => y !== x && y.document === x.document))),
+      doubtful: all.some(x => x.doubt.unread || x.doubt.broken || x.doubt.guessed),
+    };
+  });
 }
+
 function expectedEventCoverage(manifest, documents) {
   const { asOf, sources, expected } = normalize(manifest, documents);
-  const reads = [], groups = new Map();
-  let records = 0, declarationRecords = 0;
-  for (const source of sources) {
-    const doc = source.documentIndex === null ? null : documents[source.documentIndex];
-    if (doc == null) {
-      reads.push({ ...source, status: 'unread', reason: 'document_not_available' });
-      continue;
-    }
-    let events;
-    try { events = validateDocument(doc, true); }
-    catch (error) {
-      if (!(error instanceof ProfileError)) throw error;
-      reads.push({ ...source, status: 'unread', reason: 'document_not_valid_in_local_profile' });
-      continue;
-    }
-    records += events.length;
-    check(records <= 50000, 'documents', 'coverage record budget exceeded', 'TooLarge');
-    reads.push({ ...source, status: 'read', records: events.length });
-    for (const event of events) {
-      if (event.errorDeclaration) declarationRecords++;
-      const group = groups.get(event.eventID) || [];
-      group.push({ event, plant: source.plant, source: source.id });
-      groups.set(event.eventID, group);
-    }
+  const { reads, rows, prefixes } = read(sources, documents);
+  // A copy without an ID that differs in some other field is counted as one more event.
+  const withdrawn = new Set(rows.filter(x => x.event.errorDeclaration).map(x => x.event.eventID));
+  const standing = rows.filter(x => !withdrawn.has(x.event.eventID) && (asOf === null || x.recorded === null || x.recorded <= asOf));
+  for (const some of Map.groupBy(standing, x => x.plant).values()) for (const { x } of nearlyEqual(some)) x.doubt = { ...x.doubt, equal: true };
+  const events = together(rows, asOf), byKey = new Map(), byForm = new Map(), doubtful = events.filter(x => x.doubtful);
+  const put = (map, key, x) => { if (!map.has(key)) map.set(key, []); map.get(key).push(x); };
+  for (const x of events) for (const key of new Set(x.all.flatMap(y => [...y.keys]))) {
+    put(byKey, key, x);
+    const form = typed(key);
+    if (form) put(byForm, form.group, x);
   }
-  // Compare assertions sharing an eventID; changes to recordTime are arrival
-  // observations, not new facts. An error declaration is not an original.
-  const rows = [...groups.values()].map(entries => {
-    const assertions = entries.filter(e => !e.event.errorDeclaration);
-    return { assertions, declarations: entries.filter(e => e.event.errorDeclaration) };
-  });
-  const findings = [], incompleteReasons = [];
-  const scopes = [];
+
+  const findings = [], incompleteReasons = [], scopes = [];
   for (const scope of expected) {
     const scopedReads = reads.filter(s => s.plant === scope.plant);
     const unreadSources = scopedReads.filter(s => s.status === 'unread').length;
     let observed = 0, replayed = 0, late = 0, unknownRecordTime = 0, unknownStep = 0,
-      ambiguous = 0, declarationOnly = 0;
+      ambiguous = 0, declarationOnly = 0, equalWithoutID = 0, identifiersNotRead = 0, unsure = 0;
     const observedSources = new Set();
-    const near = ({ event, plant }) => plant === scope.plant && event.type === scope.eventType &&
-      instant(event.eventTime) >= scope.ge && instant(event.eventTime) < scope.lt && containsLot(event, scope.lot);
-    const stepMatches = ({ event }) => event.bizStep !== undefined && term('BizStep', event.bizStep) === scope.step;
-    const visible = ({ event }) => asOf === null || (event.recordTime !== undefined && instant(event.recordTime) <= asOf);
-    const unknownArrival = ({ event }) => asOf !== null && event.recordTime === undefined;
-    for (const group of rows) {
-      const candidates = group.assertions.filter(r => near(r) && stepMatches(r));
-      const visibleCandidates = candidates.filter(visible);
-      if (group.assertions.some(r => near(r) && r.event.bizStep === undefined && (visible(r) || unknownArrival(r))))
-        unknownStep++;
-      if (group.declarations.some(r => near(r) && stepMatches(r) && (visible(r) || unknownArrival(r))) &&
-          !visibleCandidates.length) declarationOnly++;
+    // The manifest may use a prefix of a document, which means what it means there.
+    const asked = new Map([...prefixes].map(([i, ext]) => {
+      const lot = expand(scope.lot, ext);
+      return [i, { lot, key: keyOf(lot), gs1: describe(lot).gs1, step: expand(scope.step, ext) }];
+    }));
+    const near = x => x.plant === scope.plant && x.event.type === scope.eventType && x.time >= scope.ge && x.time < scope.lt;
+    const hasLot = x => x.keys.has(asked.get(x.document).key);
+    const hasStep = x => x.step === asked.get(x.document).step;
+    // CBV has no terms with a colon in their short name, so such a step is a private one.
+    const unsureStep = x => x.step === null || (x.loose && scope.step.includes(':'));
+    // RM-77 and rm77 may be one lot. Then an event of the other is no missing one, and none that is there.
+    // Copies of one event that name both are ambiguous, which is said below.
+    const typedTwice = (x, copies) => !copies.some(hasLot) && [...x.keys].some(key => almostTheSame(key, asked.get(x.document).key));
+    const unsureLot = (x, copies) => x.doubt.guessed || (!hasLot(x) && (x.doubt.unread || (x.doubt.broken && asked.get(x.document).gs1) || typedTwice(x, copies)));
+
+    const found = new Set([...asked.values()].flatMap(x => [byKey.get(x.key), byForm.get(typed(x.key)?.group)]).flatMap(x => x || []).concat(doubtful));
+    for (const { originals, declarations, relevant, visible, agrees, equal } of found) {
+      const candidates = originals.filter(x => near(x) && hasLot(x) && hasStep(x)), shown = candidates.filter(visible);
+      if (relevant.some(x => near(x) && hasLot(x) && unsureStep(x))) unknownStep++;
+      if ((relevant.length ? relevant : declarations).some((x, i, copies) => near(x) && (hasStep(x) || unsureStep(x)) && unsureLot(x, copies))) identifiersNotRead++;
+      if (!shown.length && declarations.some(x => near(x) && hasLot(x) && hasStep(x))) declarationOnly++;
       if (!candidates.length) continue;
-      if (!visibleCandidates.length) {
-        if (candidates.some(unknownArrival)) unknownRecordTime++;
+      if (!shown.length) {
+        if (candidates.some(x => x.recorded === null)) unknownRecordTime++;
         else late++;
-        continue;
+      } else if (!agrees()) ambiguous++;
+      else {
+        observed++;
+        replayed += shown.length - 1;
+        if (equal) equalWithoutID++;
+        // Read by a guess, or perhaps a repetition of another event that is counted.
+        if (shown.some(x => x.doubt.guessed || x.doubt.equal || unsureStep(x))) unsure++;
+        for (const x of shown) observedSources.add(x.source);
       }
-      // Consider only assertions visible or of unknown arrival. Later-only
-      // conflicting evidence is not known as-of; unknown arrival is unresolved.
-      const relevant = group.assertions.filter(r => visible(r) || unknownArrival(r));
-      const first = visibleCandidates[0];
-      if (relevant.some(r => r.plant !== first.plant || !sameContent(keyView(r.event), keyView(first.event)))) {
-        ambiguous++;
-        continue;
-      }
-      observed++;
-      replayed += visibleCandidates.length - 1;
-      for (const row of visibleCandidates) observedSources.add(row.source);
     }
 
-    const reasons = [];
+    const reasons = [], wrong = [scope, ...asked.values()].map(x => flaw(x.lot)).some(x => x && !x.own);
     if (!scopedReads.length) reasons.push('no_declared_source_for_plant');
     if (unreadSources) reasons.push('unread_source');
+    if (scopedReads.some(s => s.unreadFields)) reasons.push('field_not_read');
     if (unknownRecordTime) reasons.push('unknown_record_time');
     if (unknownStep) reasons.push('unknown_business_step');
     if (declarationOnly) reasons.push('declaration_without_original');
     if (ambiguous) reasons.push('ambiguous_event_identity_or_origin');
+    if (equalWithoutID) reasons.push('equal_events_without_id');
+    if (identifiersNotRead) reasons.push('identifier_not_read');
+    if (wrong) reasons.push('lot_of_scope_not_read');
     if (scope.expectedCount === null) reasons.push('unknown_expected_count');
     const knownDenominator = scope.expectedCount !== null;
     const missing = !knownDenominator || reasons.length ? null : Math.max(0, scope.expectedCount - observed);
-    const extra = knownDenominator ? Math.max(0, observed - scope.expectedCount) : null;
+    const extra = knownDenominator ? Math.max(0, observed - unsure - scope.expectedCount) : null;
     if (missing) findings.push({ scope: scope.id, code: 'missing_expected_events', count: missing });
     if (extra) findings.push({ scope: scope.id, code: 'unexpected_events', count: extra });
     if (ambiguous) findings.push({ scope: scope.id, code: 'ambiguous_event_identity_or_origin', count: ambiguous });
@@ -172,7 +222,7 @@ function expectedEventCoverage(manifest, documents) {
     else status = 'present';
     const { step, ge, lt, ...criteria } = scope;
     scopes.push({ ...criteria, status, observed, missing, extra, replayed, late, unknownRecordTime, unknownStep,
-      ambiguous, declarationOnly, observedSources: [...observedSources].sort(), unreadSources, incompleteReasons: reasons,
+      ambiguous, declarationOnly, equalWithoutID, identifiersNotRead, unsure, observedSources: [...observedSources].sort(), unreadSources, incompleteReasons: reasons,
       coverage: !reasons.length && knownDenominator && scope.expectedCount > 0 ?
         Math.min(observed, scope.expectedCount) / scope.expectedCount : null });
   }
@@ -185,7 +235,7 @@ function expectedEventCoverage(manifest, documents) {
     asOfRecordTime: manifest.asOfRecordTime ?? null, sourceAttribution: 'declared_manifest_only',
     eventBasis: 'raw_original_assertions_not_effective_state',
     verdict: findings.length ? 'fail' : incompleteReasons.length ? 'incomplete' : 'pass',
-    sources: reads, scopes, findings, incompleteReasons, records, declarationRecords,
+    sources: reads, scopes, findings, incompleteReasons, records: rows.length, declarationRecords: rows.filter(x => x.event.errorDeclaration).length,
     caveat: 'Declared local coverage only. No inferred expectations, plant ownership, effective shipment state or physical completeness. Scopes may share events; no aggregate denominator or coverage is inferred.' };
 }
 module.exports = { expectedEventCoverage };

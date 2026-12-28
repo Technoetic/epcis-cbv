@@ -1,6 +1,6 @@
 -- ==============================================================================
 -- [PG 17 Full Kit 07] Deterministic Synthetic Demo Dataset (Hand-Verifiable)
--- Run as: postgres superuser after 00..06.
+-- Run as: the role that installed the kit, after 00..06.
 -- Lineage:
 --   FG-20261215-000121 (SHIPPED SHP-20261216-001 -> CUST-A) <- PCB-0001 <- LOT-SOLDER-001 (SUP-LOT-99881 DEFECT)
 --   FG-20261215-000122 (SHIPPED SHP-20261216-002 -> CUST-B) <- PCB-0002 <- LOT-SOLDER-002 (SUP-LOT-99882 CLEAN)
@@ -10,6 +10,13 @@
 -- ==============================================================================
 
 BEGIN;
+
+-- The demo happened in December 2026. The kit creates partitions around the day
+-- of installation, so make sure that month has one, whenever this is loaded.
+DO $$
+BEGIN
+    PERFORM trace.add_month_partitions(0, DATE '2026-12-01');
+END $$;
 
 INSERT INTO master.plants (plant_id, plant_code, plant_name, created_at)
 VALUES (10, 'P10', 'Demo Plant 10', '2026-12-01 09:00+09');

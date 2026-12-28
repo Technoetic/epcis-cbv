@@ -290,6 +290,14 @@ test('the upgrade scripts of the kit do not hide what a migration of the user ch
     assert.equal(verdict(name, 'CREATE TABLE mes.scrap (id int PRIMARY KEY, plant_id smallint);'), 'fail', name);
     assert.equal(verdict(name, `CREATE TABLE mes.scrap (id int PRIMARY KEY, plant_id smallint);\n${isolated('mes.scrap')}`), 'pass', name);
   }
+  // The same through a file that several upgrade scripts share, even when files include each other.
+  const own = [...BASE.full, F('install.sql', '\\ir sql/01_schema.sql\n\\ir sql/05_rls.sql\n'), F('sql/05_rls.sql', `ALTER TABLE ${T} ENABLE ROW LEVEL SECURITY;\n`),
+    F('migrations/0002_x.sql', `${OFF};`), F('migrations/from_1.sql', '\\ir steps.sql\n'), F('migrations/from_2.sql', '\\ir from_1.sql\n')];
+  const t16 = (...more) => of(run([...own, ...more]))[0].status;
+  for (const steps of ['', '\\ir from_1.sql\n']) {
+    const shared = F('migrations/steps.sql', steps + '\\ir ../sql/05_rls.sql\n');
+    assert.deepEqual([t16(shared), t16(shared, F('migrations/0003_protect.sql', '\\ir steps.sql\n'))], ['fail', 'pass'], steps);
+  }
   // A numbered step of the user that installs the protection again stays the last word.
   const back = [F('migrations/0002_load.sql', `${OFF};`), F('migrations/0003_protect.sql', '\\ir ../sql/05_rls_and_grants.sql\n')];
   assert.equal(run([...kit, ...back]).verdict, 'pass');

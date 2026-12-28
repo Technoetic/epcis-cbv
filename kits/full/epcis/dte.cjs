@@ -9,7 +9,7 @@
 // signature is reported as present and not checked.
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto');
 const {
-  PINNED, CANONICAL, TYPES, check, ProfileError, object, uri, context, sameContent,
+  GS1_CONTEXT, PREDECLARED, CONTEXT, TYPES, check, ProfileError, object, uri, context, sameContent,
 } = require('./profile.cjs');
 const { validateDocument, validateEvent } = require('./validate.cjs');
 const { describe, keyOf } = require('./identity.cjs');
@@ -65,27 +65,65 @@ function issuerObject(issuer, issuerName) {
   check(typeof obj.name === 'string' && obj.name.trim().length > 0, 'issuer.name',
     'issuer needs a name', 'InvalidInput');
   const copy = structuredClone(obj);
-  if (!Array.isArray(copy.type)) copy.type = ['CredentialIssuer'];
+  copy.type = [].concat(copy.type ?? 'CredentialIssuer');
   return copy;
+}
+
+// An EPCIS document without an event follows the standard and says nothing.
+// Commands that take any file have to tell it from the others. Some of them do
+// not check the file, so one without any list counts too, and so do the
+// envelopes and masked files that are made of events.
+function isEmpty(doc) {
+  const none = list => !Array.isArray(list) || !list.length, types = [].concat(doc?.type);
+  if (types.includes('EPCISDocument') || types.includes('EPCISQueryDocument')) {
+    return none(doc.epcisBody?.eventList ?? doc.epcisBody?.queryResults?.resultsBody?.eventList);
+  }
+  if (/^epcis\/dte-mask\//.test(doc?.schema)) return none((doc.advisory ?? doc).events);
+  // The model of credentials also allows one subject without a list.
+  return types.includes('DigitalTraceabilityEvent') && ![].concat(doc.credentialSubject ?? []).length;
+}
+
+// The reader of documents takes the GS1 context under every address where GS1
+// published it, so an envelope may name it by any of them.
+const isGS1Context = item => typeof item === 'string' && GS1_CONTEXT.test(item);
+
+// An envelope names no address that this tool has not read. What only such an
+// address can explain would lose its meaning on the way.
+const explainedElsewhere = (reason, detail) => ['UNDECLARED_PREFIX', 'IDENTIFIER_PREFIX_NOT_READ', 'NAME_WITHOUT_PREFIX'].includes(reason) ||
+  (reason === 'UNKNOWN_SENSOR_TERM' && detail.includes('UnboundPrefix'));
+
+// All that a context says about names of one's own, as [name, meaning]: the
+// prefixes, the types of fields, and single names. Inside a field of one's own
+// the last ones occur too.
+function declarations(ext) {
+  const { types = {}, single = {} } = ext[CONTEXT] || {};
+  // A type may repeat the name that it is about. Without more it says nothing.
+  const bare = Object.entries(types).map(([key, { '@id': own, ...type }]) => [key, type]).filter(([, type]) => Object.keys(type).length);
+  return [...Object.entries(ext), ...bare, ...Object.entries(single)];
 }
 
 function wrapDte(documents, options = {}) {
   check(Array.isArray(documents) && documents.length > 0, 'documents',
     'supply at least one EPCIS document', 'InvalidInput');
   const events = [];
-  const prefixes = new Map();
+  const declared = new Map();
   const epcisContexts = new Set();
   for (const doc of documents) {
-    const list = validateDocument(doc, true);
-    const ctx = Array.isArray(doc['@context']) ? doc['@context'] : [doc['@context']];
-    epcisContexts.add(ctx[0]);
-    for (const [k, v] of Object.entries(context(doc['@context']))) {
-      check(!prefixes.has(k) || prefixes.get(k) === v, '@context',
-        'conflicting extension prefix', 'Conflict');
-      prefixes.set(k, v);
+    const unread = [];
+    const list = validateDocument(doc, true, (kind, reason, detail, { path }) => { if (explainedElsewhere(reason, detail)) unread.push(path); });
+    const ext = context(doc['@context']), { remote } = ext[CONTEXT];
+    check(!remote.length || !unread.length, unread[0], 'a name that the document does not declare. Its meaning may stand under the other context address, ' +
+      'which this tool does not fetch and an envelope does not carry. Declare the prefix in the document itself, such as { "ext": "https://example.com/vocab/" }', 'Unsupported');
+    // Of two addresses the later one counts, so both go in, in this order.
+    epcisContexts.add([...new Set([].concat(doc['@context']).filter(isGS1Context))].join(' '));
+    for (const [k, v] of declarations(ext)) {
+      check(!declared.has(k) || sameContent(declared.get(k), v), '@context',
+        'conflicting extension prefix' + (typeof v === 'string' ? '' : ' or value type'), 'Conflict');
+      declared.set(k, v);
     }
     events.push(...list);
   }
+  check(events.length > 0, 'eventList', 'there is no event in the input. dte verify refuses an envelope without events, so none was made', 'InvalidInput');
   check(epcisContexts.size === 1, '@context',
     'use one EPCIS context URL across the wrapped documents', 'Conflict');
   check(events.length <= 1000, 'credentialSubject', 'profile event limit exceeded', 'TooLarge');
@@ -95,8 +133,8 @@ function wrapDte(documents, options = {}) {
   const untpContext = options.untpContext || UNTP_CONTEXT;
   check(typeof untpContext === 'string' && UNTP_CONTEXT_PATTERN.test(untpContext), 'untpContext',
     'expected a pinned UNTP context URL', 'InvalidInput');
-  const contexts = [CREDENTIAL_CONTEXT, untpContext, [...epcisContexts][0]];
-  if (prefixes.size) contexts.push(Object.fromEntries(prefixes));
+  const contexts = [CREDENTIAL_CONTEXT, untpContext, ...[...epcisContexts][0].split(' ')];
+  if (declared.size) contexts.push(Object.fromEntries(declared));
   const credential = {
     '@context': contexts,
     type: ['DigitalTraceabilityEvent', 'VerifiableCredential'],
@@ -128,6 +166,11 @@ function wrapDte(documents, options = {}) {
     const budget = budgetBlock(1000, events.length);
     if (budget) credential.budget = budget;
   }
+  // Never hand out what dte verify refuses. It asks the same two functions.
+  const refused = [], err = (code, path, message) => refused.push({ path, message });
+  readEnvelope(credential, err);
+  if (!refused.length) compareSource(credential, documents, err);
+  if (refused.length) throw new ProfileError(refused[0].path, refused[0].message + '. dte verify refuses such an envelope, so none was made');
   if (options.signKey !== undefined || options.privateKey !== undefined) {
     check(options.proof === undefined, 'proof', 'supply either proof or signKey, not both', 'Conflict');
     return signDataIntegrity(credential, {
@@ -148,14 +191,14 @@ function credentialContext(credential) {
     'first credential context must be the W3C VC v2 context', 'InvalidInput');
   check(typeof ctx[1] === 'string' && UNTP_CONTEXT_PATTERN.test(ctx[1]), '@context[1]',
     'second credential context must be a UNTP context URL', 'InvalidInput');
-  const idx = ctx.findIndex((x, i) => i >= 2 && x === PINNED || i >= 2 && x === CANONICAL);
-  check(idx >= 2, '@context', 'an EPCIS 2.0.1 context is required', 'InvalidInput');
+  const idx = ctx.findIndex((x, i) => i >= 2 && isGS1Context(x));
+  check(idx >= 2, '@context', 'a GS1 context of EPCIS 2.0 is required', 'InvalidInput');
   const extras = ctx.slice(2);
   let ext = {};
   for (let i = 0; i < extras.length; i++) {
     const item = extras[i];
     if (typeof item === 'string') {
-      check(item === PINNED || item === CANONICAL, '@context',
+      check(isGS1Context(item), '@context',
         'unexpected extra context URL', 'InvalidInput');
     } else {
       check(item !== null && typeof item === 'object' && !Array.isArray(item), '@context',
@@ -235,24 +278,31 @@ function readEnvelope(credential, err) {
   return events;
 }
 
-// What the prefixes in an event stand for, in extension names and in compact
-// addresses. ext:grade is another field when ext is another namespace. A colon
-// in free text means nothing.
-function namespacesIn(event, ext) {
+// What the names in an event stand for: the prefixes in extension names and in
+// compact addresses, the types of fields, and single names. ext:grade is another
+// field when ext is another namespace, and another value when its type changes. A
+// colon in free text means nothing, and a prefix of GS1 has one meaning.
+function namesIn(event, declared) {
   const used = {};
   const note = text => {
-    const prefix = /^(ext|x_[a-zA-Z0-9_]{1,30}):(?!\/\/)/.exec(text)?.[1];
-    if (prefix) used[prefix] = Object.hasOwn(ext, prefix) ? ext[prefix] : null;
-    return !!prefix;
+    const prefix = /^([^\s:/?#]+):(?!\/\/)/.exec(text)?.[1];
+    if (prefix && Object.hasOwn(declared, prefix) && !Object.hasOwn(PREDECLARED, prefix)) used[prefix] = declared[prefix];
   };
-  const walk = value => {
-    if (typeof value === 'string') note(value);
-    else if (Array.isArray(value)) value.forEach(walk);
+  // Text in a field of one's own is free text, the names in it are not. Nor is
+  // an address, which JSON-LD knows by its key or by the type of the field.
+  const named = key => ['@id', '@type'].includes(key) || (Object.hasOwn(declared, key) && ['@id', '@vocab'].includes(declared[key]['@type']));
+  const walk = (value, own) => {
+    if (typeof value === 'string') { if (!own) note(value); }
+    else if (Array.isArray(value)) value.forEach(x => walk(x, own));
     else if (value && typeof value === 'object') {
-      for (const [key, inner] of Object.entries(value)) if (!note(key) && key !== 'stringValue') walk(inner);
+      for (const [key, inner] of Object.entries(value)) {
+        note(key);
+        if (Object.hasOwn(declared, key)) used[key] = declared[key];
+        if (key !== 'stringValue') walk(inner, !named(key) && (own || key.includes(':')));
+      }
     }
   };
-  walk(event);
+  walk(event, false);
   return used;
 }
 
@@ -262,31 +312,32 @@ function compareSource(credential, sources, err) {
     const byID = new Map();
     let sourceCount = 0;
     for (const doc of sources) {
-      const list = validateDocument(doc, true), ext = context(doc['@context']);
+      const list = validateDocument(doc, true), declared = Object.fromEntries(declarations(context(doc['@context'])));
       sourceCount += list.length;
-      for (const event of list) byID.set(event.eventID, [...(byID.get(event.eventID) || []), { event, ext }]);
+      for (const event of list) byID.set(event.eventID, [...(byID.get(event.eventID) || []), { event, declared }]);
     }
     let own = {};
-    try { own = credentialContext(credential).ext; } catch { /* reported with the shape of the envelope */ }
-    const renamed = new Set();
+    try { own = Object.fromEntries(declarations(credentialContext(credential).ext)); } catch { /* reported with the shape of the envelope */ }
+    const renamed = new Set(), said = value => (value === undefined ? 'nothing' : typeof value === 'string' ? value : JSON.stringify(value).slice(0, 200));
     let matched = 0, modified = 0, extra = 0;
     for (const event of (Array.isArray(credential?.credentialSubject) ? credential.credentialSubject : [])) {
-      const names = namespacesIn(event, own);
+      const names = namesIn(event, own);
       const candidates = byID.get(event?.eventID) || [];
       const equal = candidates.filter(src => sameContent(src.event, event));
-      const hit = equal.find(src => sameContent(namespacesIn(src.event, src.ext), names));
+      const hit = equal.find(src => sameContent(namesIn(src.event, src.declared), names));
       if (hit) { matched++; candidates.splice(candidates.indexOf(hit), 1); }
       else if (equal.length) {
         modified++;
-        const before = namespacesIn(equal[0].event, equal[0].ext);
-        for (const prefix of Object.keys(names)) {
-          if (before[prefix] !== names[prefix]) renamed.add(`${prefix} stands for ${before[prefix] ?? 'nothing'} in the source and for ${names[prefix] ?? 'nothing'} in the envelope`);
+        const before = namesIn(equal[0].event, equal[0].declared);
+        for (const name of Object.keys({ ...before, ...names })) {
+          const [then, now] = [before[name], names[name]];
+          if (!sameContent([then], [now])) renamed.add(`${typeof (then ?? now) === 'string' ? 'the prefix' : 'the name'} ${name} stands for ${said(then)} in the source and for ${said(now)} in the envelope`);
         }
       } else if (candidates.length) {
         modified++; err('EVENT_MODIFIED', 'credentialSubject', 'subject event differs from the source event');
       } else { extra++; err('EVENT_EXTRA', 'credentialSubject', 'subject event is absent from the source documents'); }
     }
-    for (const text of renamed) err('SOURCE_MISMATCH', '@context', 'the prefix ' + text);
+    for (const text of renamed) err('SOURCE_MISMATCH', '@context', text);
     if (modified || extra) err('SOURCE_MISMATCH', 'credentialSubject', 'credential events do not match the original EPCIS events');
     return { matched, modified, extra, omitted: sourceCount - matched, sourceCount };
   } catch (e) {
@@ -460,6 +511,7 @@ function maskEvents(input, options = {}) {
   const summary = { events: masked.length, hashedValues: total(masking.hashed), mappedParties: total(masking.mapped),
     unmappedParties: total(unmapped), removedFields: total(masking.removed) };
   const alerts = [...masker.alerts], notices = [];
+  if (!events.length) alerts.unshift(entry('NO_EVENTS', 'there is no event in the input, so the masked file holds none'));
   if (summary.unmappedParties) {
     notices.push({ reason: 'UNMAPPED_PARTY', detail: 'places and parties without an entry in the party map were hashed',
       count: summary.unmappedParties, examples: Object.keys(unmapped) });
@@ -555,12 +607,13 @@ function verifyConnectivity(maskedInput, candidates, options = {}) {
   const list = single ? candidates : collectIdentifiers(candidates, { legacy: holder?.schema === LEGACY_MASK_SCHEMA });
   const matches = [], unmatched = [];
   for (const candidate of [...new Set(list)]) {
-    const slot = found.get(masker.hash(candidate));
+    const slot = found.get(masker.hash(candidate)) || found.get(masker.before(candidate));
     if (slot) matches.push({ uri: candidate, eventIDs: [...slot.eventIDs].sort(), fields: [...slot.fields].sort() });
     else unmatched.push(candidate);
   }
   const goodsOrEventMatched = matches.some(namesGoodsOrEvent);
-  const alerts = single || goodsOrEventMatched || !matches.length ? []
+  const alerts = [].concat(candidates).every(isEmpty) ? [entry('NO_EVENTS', 'there is no event in the documents, so nothing was compared with the masked file')]
+    : single || goodsOrEventMatched || !matches.length ? []
     : [entry('NO_GOODS_OR_EVENT_MATCHED', 'the document and the masked file share only places, parties, product numbers without a lot or serial number or the like, and no goods and no event. That does not show that they are about the same delivery',
       { count: matches.length, fields: [...new Set(matches.flatMap(m => m.fields.map(f => f.replace(/^events\[\d+\]\./, '').replace(/\[\d+\]/g, '[]'))))].slice(0, 5) })];
   return { schema: 'epcis/dte-connectivity/1.1', scheme: masker.scheme, linked: matches.length > 0, ok: matches.length > 0, goodsOrEventMatched,
@@ -600,6 +653,6 @@ function verifyCommitment(value, commitment) {
 module.exports = {
   CREDENTIAL_CONTEXT, UNTP_CONTEXT, HASH_PREFIX, HASH_TAG, KEYED_PREFIX, MASK_SCHEMA,
   wrapDte, verifyDte, extractEvents, credentialContext,
-  hashUri, maskEvents, collectIdentifiers, verifyConnectivity,
+  hashUri, maskEvents, collectIdentifiers, verifyConnectivity, isEmpty,
   canonicalJson, commitValue, verifyCommitment, budgetBlock, BUDGET_THRESHOLDS,
 };

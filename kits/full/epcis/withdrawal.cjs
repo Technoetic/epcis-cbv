@@ -17,20 +17,25 @@ const SCHEMA = 'epcis/withdrawals/1.0';
 
 // Every code the review can report. Keep a code here after its rule is gone:
 // receipts issued with it can still need a withdrawal.
-const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ' +
-  'CurieRequiresWeb DeprecatedTerm DidNotOccurWithCorrection EPCISProfile EventIDShape ExclusiveSensorSubjects ' +
-  'IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN LegacyUrn LegacyVocNamespace ' +
-  'MeanRequired MeasurementURI MissingBizStep PercentilePair PrivateTerm ReceivingInTransit RemovedTerm ' +
-  'ReservedNamespace SubstanceIdentifier TaxonomyIdentifier UnboundPrefix UnitMismatch UnitNotChecked ' +
-  'UnitWithoutQuantity UnknownTerm UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
+const RULES = ('AbsentOriginal AggregationStateTarget AlertValue CompletenessUse ComponentFields Conflict ContainerInItself ContextNotRead ' +
+  'CurieRequiresWeb DeprecatedTerm DeprecatedUnit DidNotOccurWithCorrection DigitalLinkNotRead EPCISProfile EventHashNotRecomputed ' +
+  'EventIDShape ExclusiveSensorSubjects IdentifierNotEncoded IdentifierRole IdentifierSyntax InferByObservation InvalidTerm LegacyPartySGLN ' +
+  'LegacyUrn LegacyVocNamespace LocationAttributeInIlmd MeanRequired MeasurementURI MissingBizStep NameWithoutPrefix NoEventID NoEvents ' +
+  'PartyInOtherScheme PercentilePair PlaceInOtherScheme PrivateTerm RawTag ReceivingInTransit RemovedTerm ReservedNamespace SensorFieldTwice SensorTimeAfterEvent SubstanceIdentifier ' +
+  'TaxonomyIdentifier TransactionInOtherScheme UnboundPrefix UnitMismatch UnitNotChecked UnitWithoutQuantity UnknownCbvAttribute UnknownTerm UnreadField ' +
+  'UnresolvedCorrection VerifyByInspection WrongVocabulary').split(' ');
+// Codes of rules that are gone. v0.18.0 reads https://gs1.org/voc/, which CBV
+// 2.0 itself uses, as the measurement types of the standard.
+const RETIRED = ['LegacyVocNamespace'];
 
-// What falls with a table or a source file. Only these three reach a known
+// What falls with a table or a source file. Only these four reach a known
 // few rules. A fault in any other source can change every finding.
 const UNIT_RULES = ['UnitMismatch', 'UnitNotChecked'];
 const DEPENDENTS = {
   ...Object.fromEntries(['data:terms', ...RULE_FILES.map(rel => 'code:' + rel)].map(k => [k, RULES])),
   'data:unitTable': UNIT_RULES,
-  'code:cbv/units.cjs': UNIT_RULES,
+  'data:unitConversions': ['DeprecatedUnit'],
+  'code:cbv/units.cjs': [...UNIT_RULES, 'DeprecatedUnit'],
   'code:history.cjs': ['AbsentOriginal', 'Conflict', 'UnresolvedCorrection'],
   ...Object.fromEntries(RULES.map(code => ['rule:' + code, [code]])),
 };
@@ -63,7 +68,7 @@ function readLedger(ledger, path) {
     check(typeof w.date === 'string' && /^\d{4}-\d\d-\d\d$/.test(w.date) &&
       Number.isFinite(Date.parse(w.date)) && new Date(w.date).toISOString().slice(0, 10) === w.date, at + '.date', 'expected a real date');
     check(typeof w.subject === 'string' && Object.hasOwn(DEPENDENTS, w.subject), at + '.subject',
-      'expected rule:<code>, data:terms, data:unitTable or code:<rule file>');
+      'expected rule:<code>, data:terms, data:unitTable, data:unitConversions or code:<rule file>');
     check(EFFECTS.includes(w.effect), at + '.effect', 'expected ' + EFFECTS.join(', '));
     text(w.reason, at + '.reason');
     if ('replacement' in w) text(w.replacement, at + '.replacement');
@@ -168,4 +173,4 @@ function withdrawalImpact(receipts, options = {}) {
   };
 }
 
-module.exports = { withdrawalImpact, readLedgers, RULES, DEPENDENTS, EFFECTS };
+module.exports = { withdrawalImpact, readLedgers, RULES, RETIRED, DEPENDENTS, EFFECTS };

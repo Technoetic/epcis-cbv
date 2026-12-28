@@ -67,6 +67,13 @@ test('extensions in every place and identifiers in every field count', () => {
   assert.equal(of('extension value as an SGTIN URN'), of('extension value as a custom Digital Link'));
   assert.equal(of('transformationID as a GDTI URN'), of('transformationID on a custom domain'));
   assert.equal(of('epcList on a custom domain'), of('no extension'));
+  // The three addresses of one term are three texts. Only a short name is completed.
+  const [gs1, www, ref] = ['gs1.org', 'www.gs1.org', 'ref.gs1.org'].map(host => of('type below https://' + host + '/voc/'));
+  assert.equal(new Set([gs1, www, ref]).size, 3);
+  for (const type of ['Temperature', 'gs1:Temperature']) {
+    assert.equal(hashOf(preHash({ ...base, ...sensors({ type, value: 4.2, uom: 'CEL' }) }, ext)), ref, type);
+    assert.equal(eventHash({ ...base, ...sensors({ type, value: 4.2, uom: 'CEL' }) }, ext).eventID, ref, type);
+  }
 });
 
 test('the order of fields, list members and white space does not change the hash', () => {
@@ -127,6 +134,12 @@ test('repeated, nested and empty extensions', () => {
 test('what has no agreed canonical form is refused, with the field', () => {
   refused({ 'other:v': 1 }, 'other:v');
   refused({ colour: 'red' }, 'colour');
+  // A name says what to write instead, and nobody is told to declare urn or https.
+  const says = (key, words) => assert.throws(() => preHash({ ...base, ilmd: { [key]: 'L1' } }, ext), e => e.code === 'Unsupported' && e.path === 'ilmd.' + key && words.test(e.reason), key);
+  says('urn:epcglobal:cbv:mda:lotNumber', /full address.*cbvmda:lotNumber$/);
+  says('https://ref.gs1.org/voc/hasBatchLotNumber', /full address.*cbvmda:lotNumber$/);
+  says('colour', /has no prefix/);
+  says('other:v', /its prefix is not declared/);
   refused({ 'ext:v': null }, 'ext:v');
   refused({ 'ext:v': [[1]] }, 'ext:v[0]');
   refused({ 'ext:itemList': ['a'] }, 'ext:itemList');

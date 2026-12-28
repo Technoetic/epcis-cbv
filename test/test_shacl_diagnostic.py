@@ -151,7 +151,7 @@ class DatasetShaclDsControls(unittest.TestCase):
         self.assertEqual(report["shaclDs"]["status"], "no_violation")
         self.assertEqual(report["shaclDs"]["advisoryCount"], 0)
 
-    def test_cross_graph_event_conflict_and_context_drift_violate(self):
+    def test_cross_graph_event_conflict_violates_and_context_drift_is_an_advisory(self):
         left = document()
         left["@context"] = [mod.GS1 + "epcis-context.jsonld", {"ext": "https://a.example.org/ns#"}]
         right = document()
@@ -159,9 +159,9 @@ class DatasetShaclDsControls(unittest.TestCase):
         right["epcisBody"]["eventList"][0]["bizStep"] = "receiving"
         rc, report = self._run_dataset_cli([left, right])
         self.assertEqual(rc, 1)
-        constraints = {v["constraint"] for v in report["shaclDs"]["violations"]}
-        self.assertIn("CROSS_GRAPH_EVENT_CONFLICT", constraints)
-        self.assertIn("CROSS_GRAPH_CONTEXT_DRIFT", constraints)
+        self.assertEqual([(v["constraint"], v["fields"]) for v in report["shaclDs"]["violations"]], [("CROSS_GRAPH_EVENT_CONFLICT", ["bizStep"])])
+        # JSON-LD lets every document choose its prefixes.
+        self.assertIn("CROSS_GRAPH_CONTEXT_DRIFT", {v["constraint"] for v in report["shaclDs"]["advisories"]})
 
     def test_cross_graph_dangling_correction_and_missing_original(self):
         decl_doc = document()
@@ -214,6 +214,173 @@ class DatasetShaclDsControls(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             out = json.loads(proc.stdout)
             self.assertEqual(out["status"], "input_or_engine_error")
+
+
+ID = "urn:uuid:0a0b0c0d-0000-4000-8000-00000000000"
+CTX = mod.GS1 + "epcis-context.jsonld"
+CASE, PALLET = "urn:epc:id:sgtin:0614141.107346.2017", "urn:epc:id:sscc:0614141.1234567890"
+LOT = {"epcClass": "urn:epc:class:lgtin:0614141.107346.L1", "quantity": 1, "uom": "KGM"}
+CAPITALS = (ID + "1").upper().replace("URN:UUID:", "urn:uuid:")
+WRONG = {"declarationTime": "2026-12-26T13:00:00Z", "reason": "incorrect_data"}
+
+
+def event(n=1, **more):
+    fields = {"type": "ObjectEvent", "eventID": ID + str(n), "eventTime": "2026-12-26T12:00:00Z", "eventTimeZoneOffset": "+00:00",
+              "epcList": [CASE], "action": "OBSERVE", "bizStep": "shipping", **more}
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+def capture(*events, **prefixes):
+    return {"@context": [CTX, prefixes] if prefixes else [CTX], "type": "EPCISDocument", "schemaVersion": "2.0",
+            "creationDate": "2026-12-26T12:00:01Z", "epcisBody": {"eventList": list(events)}}
+
+
+def answer(*events):
+    return {**capture(), "type": "EPCISQueryDocument", "epcisBody": {"queryResults": {"queryName": "q", "resultsBody": {"eventList": list(events)}}}}
+
+
+class DatasetRules(unittest.TestCase):
+    """What the rules across documents call a contradiction, and what they say when they could not look."""
+
+    def said(self, *documents):
+        report = mod.inspect_dataset(list(documents))
+        rules = report["shaclDs"]
+        self.assertEqual(report["reviewRequired"], bool(report["alerts"]))
+        for entry in report["alerts"] + report["notices"]:
+            self.assertEqual(sorted(entry), ["count", "detail", "examples", "reason"])
+        return (rules["status"], [x["constraint"].replace("CROSS_GRAPH_", "") for x in rules["violations"]],
+                [x["constraint"].replace("CROSS_GRAPH_", "") for x in rules["advisories"]], [x["reason"] for x in report["alerts"]])
+
+    def test_another_spelling_of_one_event_is_no_conflict(self):
+        two = ["urn:epc:id:sgtin:0614141.107346.1", "urn:epc:id:sgtin:0614141.107346.2"]
+        for name, left, right in (
+            ("recordTime", event(), event(recordTime="2026-12-27T00:00:00Z")),
+            ("order of the fields", event(), dict(reversed(list(event().items())))),
+            ("1 and 1.0", event(quantityList=[LOT]), event(quantityList=[{**LOT, "quantity": 1.0}])),
+            ("milliseconds", event(), event(eventTime="2026-12-26T12:00:00.000Z")),
+            ("another zone", event(), event(eventTime="2026-12-26T21:00:00+09:00")),
+            ("business step as an address", event(), event(bizStep="https://ref.gs1.org/cbv/BizStep-shipping")),
+            ("business step as a URN", event(), event(bizStep="urn:epcglobal:cbv:bizstep:shipping")),
+            ("Digital Link", event(), event(epcList=["https://id.gs1.org/01/10614141073464/21/2017"])),
+            ("Digital Link of a company", event(), event(epcList=["https://example.com/p/01/10614141073464/10/L1/21/2017?17=261231"])),
+            ("order of a list", event(epcList=two), event(epcList=two[::-1])),
+            ("empty list", event(), event(bizTransactionList=[])),
+            ("eventID in capitals", event(), event(eventID=CAPITALS)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.said(capture(left), capture(right)), ("no_violation", [], [], []))
+        own = capture(event(**{"a:note": "x"}), a="https://example.org/ns#"), capture(event(**{"b:note": "x"}), b="https://example.org/ns#")
+        self.assertEqual(self.said(*own), ("no_violation", [], [], []))
+
+    def test_a_contradiction_is_found_in_every_spelling(self):
+        other = event(bizStep="receiving", epcList=[PALLET])
+        for name, documents in (
+            ("eventID in capitals", [capture(event()), capture({**other, "eventID": CAPITALS})]),
+            ("eventID with a prefix", [capture(event(eventID="https://example.org/e/1")), capture({**other, "eventID": "ex:1"}, ex="https://example.org/e/")]),
+            ("both in one document", [capture(event(), other), capture(event(2))]),
+            ("query answers", [answer(event()), answer(other)]),
+            ("another amount", [capture(event(quantityList=[LOT])), capture(event(quantityList=[{**LOT, "quantity": 2}]))]),
+            ("another lot", [capture(event(quantityList=[LOT])), capture(event(quantityList=[{**LOT, "epcClass": "urn:epc:class:lgtin:0614141.107346.L2"}]))]),
+            ("a declaration about something else", [capture(event()), capture({**other, "errorDeclaration": WRONG})]),
+            ("two declarations", [capture(event(), event(errorDeclaration=WRONG)), capture(event(errorDeclaration={**WRONG, "reason": "did_not_occur"}))]),
+        ):
+            with self.subTest(name):
+                status, violations, _, alerts = self.said(*documents)
+                self.assertEqual((status, violations, alerts), ("violation", ["EVENT_CONFLICT"], []))
+        # One prefix with two addresses makes two fields out of one name.
+        own = capture(event(**{"a:note": "x"}), a="https://example.org/1#"), capture(event(**{"a:note": "x"}), a="https://example.org/2#")
+        self.assertEqual(self.said(*own), ("violation", ["EVENT_CONFLICT"], ["CONTEXT_DRIFT"], []))
+
+    def test_declarations_find_their_events_in_other_documents(self):
+        replaced = event(errorDeclaration={**WRONG, "correctiveEventIDs": [ID + "2"]})
+        clean = ("no_violation", [], [], [])
+        self.assertEqual(self.said(capture(event()), capture(event(errorDeclaration=WRONG))), clean)
+        self.assertEqual(self.said(capture(event(eventID=CAPITALS)), capture(replaced), capture(event(2))), clean)
+        self.assertEqual(self.said(capture(event()), capture(replaced)), ("violation", ["DANGLING_CORRECTION"], [], []))
+        self.assertEqual(self.said(capture(replaced), capture(event(2))), ("violation", ["MISSING_ORIGINAL"], [], []))
+        # The replacement is there, but only as a declaration that withdraws it.
+        self.assertEqual(self.said(capture(event(), replaced), capture(event(2, errorDeclaration=WRONG))), ("violation", ["MISSING_ORIGINAL"], [], []))
+        # Without an eventID the content says which event is meant.
+        bare = event(eventID=None)
+        self.assertEqual(self.said(capture(event(3), bare), capture({**bare, "errorDeclaration": WRONG})), clean)
+
+    def test_what_could_not_be_checked_is_no_success(self):
+        good = capture(event())
+        for name, documents, reason in (
+            ("no event", [capture(), capture()], "NO_EVENTS"), ("no event in one", [good, capture()], "NO_EVENTS"),
+            ("no EPCIS document", [good, {"hello": 1}], "DOCUMENT_NOT_READ"), ("a list", [good, [1]], "DOCUMENT_NOT_READ"),
+            ("eventList is no list", [good, {**good, "epcisBody": {"eventList": {}}}], "DOCUMENT_NOT_READ"),
+            ("entries that are no events", [good, capture(event(2), "text", 5)], "EVENT_NOT_READ"),
+            ("eventID is a number", [good, capture(event(eventID=1))], "EVENT_NOT_READ"),
+            ("goods that are no list", [good, capture(event(2, epcList=CASE))], "EVENT_NOT_READ"),
+            ("a number among the goods", [good, capture(event(2, epcList=[CASE, 5]))], "EVENT_NOT_READ"),
+            ("an amount of nothing", [good, capture(event(2, quantityList=[{"quantity": 5}]))], "EVENT_NOT_READ"),
+            ("correctiveEventIDs is a text", [capture(event(), event(errorDeclaration={**WRONG, "correctiveEventIDs": ID + "2"})), good], "EVENT_NOT_READ"),
+            ("no context of EPCIS 2.0", [good, {**good, "@context": {"@vocab": "https://example.org/ns#"}}], "CONTEXT_NOT_READ"),
+            ("an event with its own context", [good, capture({"@context": {"a": "https://example.org/ns#"}, **event()})], "EVENT_NOT_READ"),
+            ("no event has an eventID", [capture(event(eventID=None)), capture(event(eventID=None, bizStep="packing"))], "NO_EVENT_ID"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.said(*documents), ("incomplete", [], [], [reason]))
+        reasons = [x["reason"] for x in mod.inspect_dataset([good, good])["notices"]]
+        self.assertEqual(reasons, ["SAME_DOCUMENT_TWICE"])
+        self.assertEqual([x["reason"] for x in mod.inspect_dataset([good])["notices"]], ["ONE_DOCUMENT"])
+        self.assertEqual([x["reason"] for x in mod.inspect_dataset([good, capture(event(2, bizStep="packing"))])["notices"]], ["NO_EVENT_IN_TWO_DOCUMENTS"])
+
+    def test_a_name_whose_prefix_is_not_declared_is_said(self):
+        # Compared as plain text, the second version of the event was one that no other file has.
+        base, partner = "https://example.org/e/", "https://partner.example/context.jsonld"
+        other = event(eventID="ex:1", bizStep="packing")
+        conflict, borrowed = ["EVENT_CONFLICT"], ["IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT"]
+
+        def linked(address, *events):
+            return {**capture(*events), "@context": [CTX, address]}
+
+        self.assertEqual(self.said(capture(event(eventID="ex:1"), ex=base), capture(other)), ("violation", conflict, [], borrowed))
+        self.assertEqual(self.said(capture(event(eventID="ex:1"), ex=base), linked(partner, other)), ("violation", conflict, [], borrowed))
+        self.assertEqual(self.said(capture(event(eventID=base + "1")), linked(partner, other)), ("incomplete", [], [], ["IDENTIFIER_PREFIX_NOT_READ"]))
+        self.assertEqual(self.said(capture(event(eventID="b:1"), a="https://example.org/", b="a:e/"), capture({**other, "eventID": base + "1"})), ("violation", conflict, [], []))
+        # A field that one file declares and the other one takes from a context that is not read.
+        own = event(**{"x:note": "a"})
+        self.assertEqual(self.said(capture(own, x="https://partner.example/ns#"), linked(partner, own)), ("incomplete", [], [], borrowed))
+        self.assertEqual(self.said(linked(partner, own), linked(partner + "2", own)), ("incomplete", [], [], ["UNDECLARED_PREFIX"]))
+        # Nothing to say: one context for all, a scheme of one's own, and an address that no name needs.
+        clean = ("no_violation", [], [], [])
+        self.assertEqual(self.said(linked(partner, own), linked(partner, event(2, **{"x:note": "b"}))), clean)
+        self.assertEqual(self.said(capture(event(readPoint={"id": "acme:door-1"}), ex=base), capture(event(2, readPoint={"id": "acme:door-1"}))), clean)
+        self.assertEqual(self.said(linked(partner, event()), capture(event(2))), clean)
+
+    def test_receipts_find_their_shipment_by_pallet_lot_and_spelling(self):
+        pack = event(5, type="AggregationEvent", epcList=None, parentID=PALLET, childEPCs=[CASE], action="ADD", bizStep="packing", eventTime="2026-12-26T11:00:00Z")
+        unpack = {**pack, "eventID": ID + "6", "action": "DELETE", "bizStep": "unpacking", "eventTime": "2026-12-26T11:30:00Z"}
+        link, other = "https://id.gs1.org/01/10614141073464/21/2017", "urn:epc:id:sgtin:0614141.107346.9"
+        found, missing = ("no_violation", [], [], []), ("no_violation", [], ["RECEIPT_WITHOUT_SHIPMENT"], [])
+        lots = {"epcList": None, "quantityList": [LOT]}
+        for name, sent, received, wanted in (
+            ("pallet sent, case received", [pack, event(epcList=[PALLET])], event(2, bizStep="receiving"), found),
+            ("case sent, pallet received", [pack, event()], event(2, bizStep="receiving", epcList=[PALLET]), found),
+            ("case taken off before", [pack, unpack, event(epcList=[PALLET])], event(2, bizStep="receiving"), missing),
+            ("URN sent, Digital Link received", [event()], event(2, bizStep="receiving", epcList=[link]), found),
+            ("lot sent and received", [event(**lots)], event(2, bizStep="receiving", **lots), found),
+            ("another lot", [event(**lots)], event(2, bizStep="receiving", epcList=None, quantityList=[{**LOT, "epcClass": "urn:epc:class:lgtin:0614141.107346.L2"}]), missing),
+            ("cases sent, pallet unpacked on receipt", [event()], {**unpack, "eventID": ID + "2", "bizStep": "receiving"}, found),
+            ("sent by consigning", [event(bizStep="consigning")], event(2, bizStep="receiving"), found),
+            ("another case sent", [event(epcList=[other])], event(2, bizStep="receiving"), missing),
+            ("received as a pallet with its cases", [event(epcList=[other])], {**pack, "eventID": ID + "2", "bizStep": "receiving", "action": "OBSERVE"}, missing),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.said(capture(*sent), capture(received)), wanted)
+        # A serial number may belong to the lot that was sent. The records do not say.
+        report = mod.inspect_dataset([capture(event(**lots)), capture(event(2, bizStep="receiving"))])
+        self.assertEqual((report["shaclDs"]["advisories"], report["notices"][0]["reason"]), ([], "RECEIPT_AT_ANOTHER_LEVEL"))
+
+    def test_exit_codes(self):
+        run = DatasetShaclDsControls()._run_dataset_cli
+        code, report = run([capture(event()), capture()])
+        self.assertEqual((code, report["shaclDs"]["status"], report["reviewRequired"]), (2, "incomplete", True))
+        # What was not read counts more than a violation, as it does with --local.
+        code, report = run([capture(event()), capture(event(bizStep="packing")), {"hello": 1}])
+        self.assertEqual((code, report["shaclDs"]["status"], report["checked"]["events"]), (2, "violation", 2))
 
 
 if __name__ == "__main__":

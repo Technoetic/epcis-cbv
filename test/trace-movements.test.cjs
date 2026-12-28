@@ -101,6 +101,31 @@ test('a lot that a shop sold in part still has a rest, and the till and the door
   assert.deepEqual(at(scan(2, 'retail_selling', null, amount(12)), scan(3, 'retail_selling', null, amount(8))), [20, 'retail_selling', 0, []]);
 });
 
+test('goods sold in the shop that they were shipped to are marked, so that nobody counts them twice', () => {
+  const LOT = 'https://id.gs1.org/01/' + GTIN + '/10/L1', amount = quantity => ({ quantityList: [{ epcClass: LOT, quantity, uom: 'C62' }] });
+  const at = n => ({ readPoint: { id: 'https://id.gs1.org/414/' + [, '9521234000013', '9521234000020'][n] } });
+  const sale = out => { const x = out.notices.find(y => y.reason === 'LEFT_BY_OTHER_STEP'); return [x.count, x.alsoShipped, x.examples.map(y => y.alsoShipped)]; };
+  // 1 and 2 went to the shop, which sold 2. The factory sold 3 itself, and 4 is still there.
+  const units = run([make(1, [1, 2, 3, 4].map(unit)), scan(3, 'shipping', [unit(1), unit(2)], at(1)), scan(4, 'receiving', [unit(1), unit(2)], at(2)),
+    scan(5, 'retail_selling', [unit(2)], at(2)), scan(6, 'retail_selling', [unit(3)], at(1))]);
+  assert.deepEqual([units.counts.shipped, units.notLeft.examples, alerts(units)], [2, [unit(4)], []]);
+  assert.deepEqual(sale(units), [2, 1, [true, false]]); // gone: 2 + (2 - 1) = 3 of 4
+  // Of a lot by amount, notLeft has taken off both ways once.
+  const made = make(1, { outputQuantityList: [{ epcClass: LOT, quantity: 100, uom: 'C62' }] }, undefined, at(1));
+  const shop = run([made, scan(3, 'shipping', null, { ...amount(60), ...at(1) }), scan(4, 'receiving', null, { ...amount(60), ...at(2) }), scan(5, 'retail_selling', null, { ...amount(10), ...at(2) })]);
+  assert.deepEqual([shop.lots.find(x => x.id === LOT).notLeft, sale(shop), alerts(shop)], [[{ quantity: 40, uom: 'C62' }], [1, 1, [true]], []]);
+  const factory = run([made, scan(5, 'retail_selling', null, { ...amount(10), ...at(1) })]);
+  assert.deepEqual([factory.lots.find(x => x.id === LOT).notLeft, sale(factory), alerts(factory)], [[{ quantity: 90, uom: 'C62' }], [1, 0, [false]], []]);
+});
+
+test('a shipment names who gets it and under which order, as the event says it', () => {
+  const destinationList = [{ type: 'owning_party', destination: 'https://id.gs1.org/417/9521234000006' }];
+  const bizTransactionList = [{ type: 'po', bizTransaction: 'https://example.com/po/7' }];
+  const out = run([make(1, [unit(1), unit(2)]), scan(3, 'shipping', [unit(1)], { destinationList, bizTransactionList }), scan(4, 'shipping', [unit(2)])]);
+  assert.deepEqual(out.shipments.map(s => [s.destinationList, s.bizTransactionList]), [[destinationList, bizTransactionList], [undefined, undefined]]);
+  assert.deepEqual(Object.keys(out.shipments[1]).filter(k => /List$/.test(k)), []);
+});
+
 test('what was asked about is marked when it moved itself, and stays counted', () => {
   const LOT = 'https://id.gs1.org/01/' + GTIN + '/10/L1', raw = { quantityList: [{ epcClass: RAW, quantity: 10, uom: 'KGM' }] };
   const root = out => out.notices.filter(x => x.reason === 'ROOT_ITSELF_MOVED');

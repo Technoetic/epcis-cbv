@@ -40,7 +40,9 @@ test('all five event types, versioned and canonical contexts, scalar extensions 
     for (const context of [url, [url]]) assert.equal(validateDocument({ ...r7, '@context': context }).length, 8);
   }
   assert.equal(validateDocument(sensor)[0].sensorElementList[0].sensorReport[0].meanValue, 3.8);
-  for (const context of [[], [PINNED, 'https://example.org/context'], [PINNED, { action: 'https://example.org/' }],
+  // Another context address is allowed. Nothing is fetched, and the result says so.
+  assert.deepEqual(history([{ ...r7, '@context': [PINNED, 'https://example.org/context'] }]).alerts.map(x => x.reason), ['CONTEXT_NOT_READ']);
+  for (const context of [[], [PINNED, { action: 'https://example.org/' }],
     [PINNED, { ext: 'file:///local/' }], 'https://example.org/unsafe']) {
     assert.throws(() => validateDocument({ ...r7, '@context': context }));
   }
@@ -65,9 +67,13 @@ test('event, declaration and record clocks respect explicit zones and microsecon
   assert.equal(instant('2026-12-16T14:30:00+09:00'), instant('2026-12-16T05:30:00Z'));
   assert.equal(instant('1969-12-31T23:59:59.999999Z'), -1n);
   for (const t of ['2026-02-29T00:00:00Z', '2026-12-16T13:00:00', '2026-12-16T23:59:00+14:01',
-    '2026-12-16T12:00:00.0000001Z', '2026-12-16T25:00:00Z']) assert.throws(() => instant(t));
+    '2026-12-16T12:00:00.Z', '2026-12-16T25:00:00Z']) assert.throws(() => instant(t));
+  // Digits below the microsecond are cut off, not rounded: 23:59:59.9999999 is still that day.
+  for (const [longer, cut] of [['12:00:00.0000001', '12:00:00'], ['19:04:37.5450000', '19:04:37.545'], ['12:00:00.1234569', '12:00:00.123456'], ['23:59:59.' + '9'.repeat(40), '23:59:59.999999']]) {
+    assert.equal(instant('2026-12-16T' + longer + 'Z'), instant('2026-12-16T' + cut + 'Z'), longer);
+  }
   assert.throws(checkEvent({ ...pack, eventTimeZoneOffset: 'Z' }), /offset/i);
-  assert.throws(checkEvent({ ...ship, errorDeclaration: { declarationTime: make.eventTime } }), /precedes/);
+  assert.doesNotThrow(checkEvent({ ...ship, errorDeclaration: { declarationTime: make.eventTime } })); // the event time may be what was wrong
   assert.throws(checkEvent({ ...ship, recordTime: null }));
 });
 
@@ -252,6 +258,31 @@ test('lossless input checks reject duplicate keys, malformed UTF-8 and precision
   assert.deepEqual(parse('{"a":[{"a":1.0},{"a":0.30}],"q":"a\\\"b"}'), { a: [{ a: 1 }, { a: 0.3 }], q: 'a"b' });
 });
 
+test('a number is kept as it is written, and one of a sensor report is a double', () => {
+  const report = (field, number, list = 'sensorReport') => '{"epcisBody":{"eventList":[{},{"sensorElementList":[{"' + list + '":[{"a":1},{"' + field + '":' + number + '}]}]}]}}';
+  const read = text => { try { return parseJSON(Buffer.from(text)); } catch (e) { return [e.code, e.path]; } };
+  const of = (...args) => { const doc = read(report(...args)); return Array.isArray(doc) ? doc : doc.epcisBody.eventList[1].sensorElementList[0][args[2] || 'sensorReport'][1][args[0]]; };
+  // Many programs write a double with 17 digits, and large ones with an exponent.
+  for (const field of ['value', 'minValue', 'maxValue', 'meanValue', 'sDev', 'percRank', 'percValue']) {
+    assert.deepEqual([of(field, '21.300000000000001'), of(field, '1.5e20')], [21.3, 1.5e20], field);
+  }
+  for (const [text, value] of [['0.10000000000000001', 0.1], ['150000000000000000000', 1.5e20], ['-1e150', -1e150], ['1e-7', 1e-7], ['4.0', 4], ['0.000', 0], ['3.0000000000000004', 3.0000000000000004],
+    ['0.1000000000000000055511151231257827021181583404541015625', 0.1], ['9007199254740992', 2 ** 53], ['1E+20', 1e20]]) assert.equal(of('value', text), value, text);
+  // Where digits are lost, the message names the place.
+  const place = field => ['Unsupported', 'eventList[1].sensorElementList[0].sensorReport[1].' + field];
+  for (const text of ['9007199254740993', '0.123456789012345678901', '1.1e150', '-1e300', '1.7976931348623157e308', '1e999', '-1e999', '1e-999', '0.' + '1'.repeat(101)]) assert.deepEqual(of('value', text), place('value'), text);
+  // In every other field the digits have to come out again.
+  for (const text of ['21.300000000000001', '1.5e20', '9007199254740992', '-9007199254740992']) {
+    assert.deepEqual(of('ext:value', text), place('ext:value'), text);
+    assert.deepEqual(of('value', text, 'ext:report'), ['Unsupported', 'eventList[1].sensorElementList[0].ext:report[1].value'], text);
+  }
+  assert.deepEqual([of('ext:value', '9007199254740991'), of('ext:value', '-0.5e3')], [2 ** 53 - 1, -500]);
+  for (const [text, path] of [['{"queryResults":1,"a":[[1,"x,y",{"b c":1e30}]]}', 'a[0][2].?'], ['1e30', 'JSON'], ['[1e30,1e31]', '[0]'], ['{"a":{"b":1,"c":2},"d":1e30}', 'd'],
+    ['{"epcisBody":{"queryResults":{"resultsBody":{"eventList":[{"q":1e30}]}}}}', 'eventList[0].q'], ['{"a":"1e30, 5","b":[{},[],1e30]}', 'b[2]']]) assert.deepEqual(read(text), ['Unsupported', path], text);
+  // What is no JSON at all is still called that.
+  for (const text of ['[1e30', '{"a":1e30,}', '1.2.3', '-', '[1 2]']) assert.throws(() => parseJSON(Buffer.from(text)), /malformed input/, text);
+});
+
 test('PG adapter requires loopback, explicit scope and plain DSN', () => {
   assert.equal(parseDatabase('postgres://user@[::1]:5432/lab').host, '::1');
   for (const db of ['postgres://a:pass@127.0.0.1:5432/lab', 'postgresql://u@localhost:5432/lab',
@@ -364,12 +395,16 @@ test('sensor observation times cannot exceed eventTime or form an empty interval
     const d = structuredClone(sensor);
     const element = rows(d)[0].sensorElementList[0];
     mutate(element.sensorMetadata, element.sensorReport[0]);
-    assert.throws(() => validateDocument(d));
+    return d;
   };
-  testTime(meta => { meta.endTime = meta.startTime; });
-  testTime(meta => { meta.endTime = '2027-01-01T00:00:00Z'; });
-  testTime(meta => { meta.time = '2027-01-01T00:00:00Z'; });
-  testTime((_, r) => { r.time = '2027-01-01T00:00:00Z'; });
+  assert.throws(() => validateDocument(testTime(meta => { meta.endTime = meta.startTime; })), /interval/);
+  // Examples of GS1 have times after the event, so the document is read and
+  // the result asks for a review.
+  assert.deepEqual(history([sensor]).alerts, []);
+  for (const mutate of [meta => { meta.endTime = '2027-01-01T00:00:00Z'; }, meta => { meta.time = '2027-01-01T00:00:00Z'; },
+    (_, r) => { r.time = '2027-01-01T00:00:00Z'; }]) {
+    assert.deepEqual(history([testTime(mutate)]).alerts.map(x => [x.reason, x.count]), [['SENSOR_TIME_AFTER_EVENT', 1]]);
+  }
 });
 
 test('offline HTML exercise derives each screen from the replay and refuses to overwrite', () => {
@@ -391,7 +426,8 @@ test('offline HTML exercise derives each screen from the replay and refuses to o
   rows(more)[6].bizStep = 'loading';
   const busy = scenarios(more, more)[0];
   assert.deepEqual([busy[5].lots, busy[5].counts.shippedLots], [['F1 30'], 1]);
-  assert.deepEqual(busy[6].alerts, ['PREPARED_NOT_SHIPPED 1']);
+  // That scan stands at the customer's site, and no departure of the pallet does.
+  assert.deepEqual(busy[6].alerts, ['PREPARED_NOT_SHIPPED 1', 'ELSEWHERE_WITHOUT_LEAVING 1']);
   const html = render(r7, fix);
   assert.ok(html.indexOf('id="alerts"') < html.indexOf('id="dispatched"') && html.indexOf('id="dispatched"') < html.indexOf('id="notices"'));
   const script = /<script>([\s\S]+)<\/script>/.exec(html)[1];

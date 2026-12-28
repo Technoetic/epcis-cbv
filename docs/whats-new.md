@@ -2,7 +2,21 @@
 
 최신 버전부터 적었습니다. 자세한 내용은 버전 제목의 릴리스 안내에 있습니다. 설치한 플러그인을 올리는 방법은 [설치와 이전](rename.md#update)을 보세요.
 
-**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0**입니다. v0.6.0부터 v0.17.0까지 PostgreSQL 17 스키마는 바뀌지 않았습니다.
+**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0, v0.18.0**입니다. PostgreSQL 17 스키마는 v0.6.0부터 v0.17.0까지 바뀌지 않았고, v0.18.0에서 Full 키트의 스키마가 바뀌었습니다.
+
+## [v0.18.0](releases/v0.18.0.md)
+
+**표준이 허용하는 문서를 더 많이 읽고, 수량으로 내보낸 로트를 데이터베이스에 적을 수 있습니다.** 쓰던 Full 데이터베이스에는 [이전 스크립트](upgrade-0.2.md#schema-018)를 실행하세요. 같은 파일을 넣어도 결과가 달라질 수 있으니 [옛 결과가 있을 때 할 일](releases/v0.18.0.md)을 먼저 보세요.
+
+- **읽는 문서**: GS1의 제품 정보 필드(`cbvmda:`, `gs1:`), `eventID`가 없는 사건, 여러 겹인 확장 필드를 읽습니다. [EPCIS 안내](epcis.md)
+- **검사**: `cbv validate`가 문서 머리, 더 많은 번호의 검사숫자, `cbvmda:` 이름을 봅니다. 통과하던 문서가 종료 코드 2로 끝날 수 있습니다. `validate`도 `alerts`를 내고, 잘못된 문서면 이유를 JSON으로 냅니다. [CBV 안내](cbv.md)
+- **추적**: 경고 없이 `shipped: 0`이 나오던 경우를 더 찾아 묻습니다. 다른 회사의 장소에 있는 물건, 포장 기록이 없는 사내 번호의 팔레트, `RM-77`과 `rm77`처럼 표기만 다른 로트, 폐기한 뒤 다시 스캔된 물건입니다. 로트의 남은 수량은 고객이 폐기하거나 판 물건만큼 적게, 창고 입고를 `receiving`으로 적는 공장에서는 그만큼 많게 나왔는데 둘 다 고쳤습니다. 로트나 종류의 번호로만 적은 상자, 수량 목록에 적은 팔레트, 한글과 퍼센트로 다르게 적은 주소를 따라갑니다. 출하마다 사건에 적힌 목적지와 주문 번호가 나옵니다. [결과 읽는 법](results.md)
+- **센서**: `sensorTraceAnomaly`에 허용 범위를 `--min`, `--max`로 주면 처음부터 벗어난 기록도 찾습니다. [결과 읽는 법](results.md)
+- **데이터베이스**: 로트 출하를 적는 `mes.shipment_lots`, 설치한 날에서 24개월 뒤까지의 파티션, 수량이 나오는 회수 질의가 들어갔습니다. `trace --db`는 `--around`와 기간으로 읽을 범위를 줄입니다. [이전과 설치](upgrade-0.2.md)
+- **현장 수집기**: 거절된 행을 이유와 함께 따로 두고 나머지를 계속 보냅니다. 다른 컴퓨터의 데이터베이스에 연결하려면 `sslmode=verify-full`이 필요합니다.
+- **파일 점검**: `check`가 행 수준 보안을 켠 뒤에 만든 공장 테이블, 소유자의 권한으로 읽는 뷰, 대기 시간이 없는 SQLite 연결, `fsync = off`를 찾습니다. [통제 항목](controls.md)
+- **기대 사건 수**: `expectedEventCoverage`가 다른 표기로 적힌 로트와 업무 단계도 세고, 읽지 못한 번호가 있으면 빠졌다고 하지 않습니다. [기록 완전성](expected-event-coverage.md)
+- **v0.17.0의 선택 기능**: 일부만 보여 주는 서명, 두 기록 대조, 우연히 함께 나온 짝 가려내기, 제상 주기와 두 센서 견주기, PROV-JSON, 여러 문서 검사의 잘못을 고쳤습니다. v0.17.0으로 낸 결과가 있으면 [다시 할 일](releases/v0.18.0.md#v0170-options)을 보세요.
 
 ## [v0.17.0](releases/v0.17.0.md)
 
@@ -10,7 +24,7 @@
 
 - **SD-JWT 선택적 공개**: `dte sd-sign`·`sd-disclose`·`sd-verify`로 발행자 Ed25519 서명을 깨뜨리지 않고 일부 필드만 가려 전달·검증합니다. [사용법](signing.md#sd-jwt)
 - **센서 주기 제상·드리프트·PDRS·VUS**: `sensorTraceAnomaly`에 `--periodic-defrost`, `--method pdrs-linear`, `--cross-sensor-drift`를, 벤치마크에 클린룸 VUS-ROC/VUS-PR 지표를 더했습니다. [벤치마크](sensor-benchmark.md#v0170-sensor)
-- **동시 출현 통계 통제**: `lotCooccurrence --null-control`이 `pairReadiness`, 시드 치환 귀무 분포, FAERS형 LLR을 보고합니다. [사용법](epcis.md#reconcile)
+- **동시 출현 통계 통제**: `lotCooccurrence --null-control`이 `pairReadiness`, 시드 치환 귀무 분포, FAERS형 LLR을 보고합니다. [사용법](epcis.md#null-control)
 - **다자·스냅샷 대조, PROV-JSON, SHACL-DS**: `contracts partnerReconcile`·`snapshotRevisit`, `--format prov-json`, `verify-shacl.py --dataset`을 추가했습니다. [대조 안내](epcis.md#reconcile) · [SHACL-DS](shacl-diagnostic.md#shacl-ds)
 
 ## [v0.16.0](releases/v0.16.0.md)
@@ -38,7 +52,7 @@
 
 - **서명과 투명성 로그**: 봉투, 검증 기록, 판정, 임의의 JSON 파일에 Ed25519 서명을 붙이고 확인합니다. 기록이 나중에 바뀌지 않았음을 보이는 로그도 만듭니다. [사용법](signing.md)
 - **단위 환산과 폐기 단위 점검**: `contracts convertUnit`은 같은 측정 유형 안에서만 환산합니다. `contracts auditUnit`은 폐기됐거나 삭제가 예정된 단위 코드를 찾습니다. [검토한 단위](cbv.md#unit-table)
-- **온라인 센서 탐지**: `contracts sensorTraceAnomaly --method focus-online`은 새 측정값이 들어와도 이미 낸 경보를 바꾸지 않습니다. `--interval-weighted`는 측정 간격이 고르지 않을 때의 평균을 냅니다. [시험 결과와 한계](sensor-benchmark.md)
+- **온라인 센서 탐지**: `contracts sensorTraceAnomaly --method focus-online`은 측정값이 시간 순서로 들어오면 이미 낸 경보를 바꾸지 않습니다. 늦게 온 값은 예외입니다. `--interval-weighted`는 측정 간격이 고르지 않을 때의 평균을 냅니다. [시험 결과와 한계](sensor-benchmark.md)
 - **상태의 근거**: `contracts statusBasis`는 출하·수령 상태가 직접 스캔에서 왔는지 포장 기록에서 추론한 것인지 나눠 보여 줍니다.
 
 ## [v0.13.0](releases/v0.13.0.md)

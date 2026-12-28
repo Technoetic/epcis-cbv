@@ -76,7 +76,9 @@ test('a did:key names the key, so it has to be the supplied one', () => {
   assert.deepEqual([...decodeBase58btc(multikeyOf(supplier.publicKey).slice(1)).subarray(0, 2)], [0xed, 0x01]);
   assert.match(multikeyOf(supplier.publicKey), /^z6Mk/);
   assert.equal(verify(wrap({ verificationMethod: didKey(supplier) })).authenticated, true);
-  const other = verify(wrap({ verificationMethod: didKey(attacker) }));
+  // Nobody could verify such a signature, so it is not made.
+  assert.throws(() => wrap({ verificationMethod: didKey(attacker) }), e => e.code === 'InvalidInput' && e.path === 'verificationMethod');
+  const other = verify(proofed({ ...good.proof, verificationMethod: didKey(attacker) }));
   assert.equal(other.authenticated, false);
   assert.match(other.errors[0].message, /VERIFICATION_METHOD_KEY_MISMATCH/);
 });

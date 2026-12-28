@@ -1,16 +1,18 @@
 'use strict';
 
 const path = require('node:path');
-const { check, ProfileError } = require('./profile.cjs');
+const { check, ProfileError, CONTEXT, CANONICAL } = require('./profile.cjs');
 const { history } = require('./history.cjs');
+const { queryInFull } = require('./eventid.cjs');
 const { readJSON, capture, reviewLine } = require('./input.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const { trace } = require('./trace.cjs');
 const { eventHash } = require('./hash.cjs');
-const { database } = require('./postgres.cjs');
-const { envelope } = require('./validate.cjs');
+const { database, eventWindow } = require('./postgres.cjs');
+const { readForTrace, historyOf, limitedRead, answerAlerts } = require('./database-read.cjs');
+const { envelope, documentErrors } = require('./validate.cjs');
 const { foldState } = require('./fold.cjs');
-const { queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
+const { asWarnings, queryWindowDisclosure, disclosureForLocalQuery } = require('./contracts.cjs');
 const { help } = require('./options.cjs');
 
 const HELP = [
@@ -28,6 +30,7 @@ const HELP = [
   '  epcis capture --file document.json [--policy rollback|proceed] [--cbv compliant|compatible] DB',
   '  epcis serve [--port 0] [--cbv compliant|compatible] DB',
   'DB = --db postgresql://user@127.0.0.1:port/database --plant ID [--pg-bin directory]',
+  '  query and trace read at most 10000 events: [--ge-event-time instant] [--lt-event-time instant], trace also [--around identifier]',
   'Use qa_recall_ro for query or trace. Capture and serve require mes_app_rw.',
   'Use only local lab databases. Supply PGPASSWORD via the environment.',
   'Serve additionally needs PGTRACE_EPCIS_TOKEN and optionally PGTRACE_EPCIS_READ_TOKEN.',
@@ -40,11 +43,14 @@ const flags = {
   capture: ['file', 'policy', 'cbv'], serve: ['port', 'cbv'],
 };
 const dbOptions = ['db', 'plant', 'pg-bin'];
+const readOptions = ['ge-event-time', 'lt-event-time', 'around'];
 
 function options(command, args) {
   check(Object.hasOwn(flags, command), 'epcis', 'unknown command, see --help');
   const accepts = [...flags[command], 'json'];
   if (['serve', 'capture', 'query', 'trace'].includes(command)) accepts.push(...dbOptions);
+  if (command === 'trace') accepts.push(...readOptions);
+  if (command === 'query') accepts.push('ge-event-time', 'lt-event-time');
   const opts = Object.create(null);
   const files = [];
   for (let i = 0; i < args.length; i++) {
@@ -63,6 +69,7 @@ function options(command, args) {
   if (dbOptions.some(k => k in opts) || ['capture', 'serve'].includes(command)) {
     check(opts.db && opts.plant && (command === 'capture' || !files.length), 'db', 'specify one source and supply both --db and --plant');
   }
+  for (const key of readOptions) check(!(key in opts) || opts.db, key, 'narrows a database read; use it with --db');
   if (['capture', 'hash'].includes(command)) check(files.length === 1, 'file', 'supply exactly one document');
   if (command !== 'demo' && !opts.db) check(files.length && files.length <= 16, 'file', 'supply 1..16 documents');
   return { opts, files };
@@ -95,6 +102,21 @@ function legacyRisks(events) {
   });
 }
 
+// The draft of the context on gs1.github.io gives the short names of measurement
+// types and alerts an old address, and the reference implementation follows it.
+// The same event under a published context gets another ID there.
+function oldAddress(event, ext) {
+  if (!ext[CONTEXT]?.draft) return undefined;
+  const short = v => typeof v === 'string' && !v.includes(':');
+  for (const [i, element] of (event.sensorElementList || []).entries()) {
+    for (const [j, report] of (element.sensorReport || []).entries()) {
+      const key = ['type', 'exception'].find(k => short(report[k]));
+      if (key) return 'sensorElementList[' + i + '].sensorReport[' + j + '].' + key;
+    }
+  }
+  return undefined;
+}
+
 // One row per event, so that one event nobody can hash does not hide the rest.
 function hashRow(event, ext, index) {
   if (event?.errorDeclaration) {
@@ -102,6 +124,10 @@ function hashRow(event, ext, index) {
   }
   try {
     const digest = eventHash(event, ext);
+    const old = digest.matches !== true && oldAddress(event, ext);
+    if (old) {
+      return { index, status: 'unsupported', code: 'Unsupported', path: old, reason: 'the draft context at gs1.github.io gives this name another address than the published one, so the ID is not agreed. Name ' + CANONICAL + ' in @context' };
+    }
     const foreign = digest.matches === null && /^ni:/i.test(event.eventID);
     return { index, status: foreign ? 'unsupported' : digest.matches === null ? 'no-hash-id' : digest.matches ? 'match' : 'mismatch', ...digest,
       ...(foreign && { path: 'eventID', reason: 'only SHA-256 IDs of CBV 2.0 can be compared. Ask for an ID that ends in ?ver=CBV2.0' }) };
@@ -118,6 +144,47 @@ function hashExit(rows) {
 
 function output(value) {
   console.log(JSON.stringify(value, null, 2));
+}
+
+const PROFILE = 'pg-traceability/epcis/2.0';
+const MAX_ERRORS = 20;
+// What is wrong with the documents, at most one entry per event. The first
+// one also goes to stderr, where a single error always went.
+function refused(errors, documents) {
+  output({ profile: PROFILE, valid: false, documents, errors: errors.slice(0, MAX_ERRORS), omittedErrors: Math.max(0, errors.length - MAX_ERRORS) });
+  const [{ path: where, reason }] = errors;
+  console.error(where + ' — ' + reason + (errors.length > 1 ? ' (and ' + (errors.length - 1) + ' more, see stdout)' : ''));
+  process.exitCode = 1;
+}
+
+function validate(docs, target) {
+  const found = docs.flatMap((doc, i) => documentErrors(doc, true).map(e => ({ document: i, ...e })));
+  if (found.length) return refused(found, docs.length);
+  let h;
+  try {
+    h = history(docs);
+  } catch (e) {
+    if (!(e instanceof ProfileError)) throw e;
+    return refused([{ path: e.path, code: e.code, reason: e.reason }], docs.length);
+  }
+  const result = { profile: PROFILE, valid: true, reviewRequired: h.alerts.length > 0, documents: docs.length,
+    assertionsAndDeclarations: h.raw.length, effective: h.effective.length, replayed: h.replayed,
+    absentOriginals: h.absentOriginals, unresolvedCorrections: h.unresolved,
+    byType: Object.fromEntries([...new Set(h.raw.map(e => e.type))].map(k => [k, h.raw.filter(e => e.type === k).length])),
+    alerts: h.alerts, notices: h.notices };
+  if (!h.raw.length) process.exitCode = 3;
+  if (target) {
+    check(target === '1.2', 'target', 'only the optional 1.2 loss review is supported');
+    result.lossReview = { target: '1.2', conversionPerformed: false, risks: docs.map(d => legacyRisks(envelope(d, true).events)) };
+    if (result.lossReview.risks.some(x => x.length)) process.exitCode = 2;
+  }
+  output(result);
+  reviewLine(result);
+}
+
+// Zero stored events and an empty list of hashes look like work that was done.
+function nothingIn(files, docs) {
+  require('./cbv/cli.cjs').reviewEmpty(files.map((file, i) => ({ file, doc: docs[i] })));
 }
 
 async function run(argv) {
@@ -142,7 +209,7 @@ async function run(argv) {
     require('./cbv/review.cjs').modeName(opts.cbv);
     check(!opts.target, 'target', 'run the 1.2 loss review separately from CBV checks');
   }
-  const docs = files.map(readJSON);
+  const docs = files.length > 1 ? require('./cbv/cli.cjs').documentsOf(files.map(file => ({ file, doc: readJSON(file) }))) : files.map(readJSON);
   if (command === 'validate' && opts.cbv) return require('./cbv/cli.cjs').validate(docs, opts.cbv);
   const db = opts.db && database({ db: opts.db, plant: opts.plant, pgBin: opts['pg-bin'] });
   if (command === 'serve') {
@@ -154,7 +221,8 @@ async function run(argv) {
   if (command === 'capture') {
     const stats = await capture(db, docs[0], opts.policy, opts.cbv);
     if (stats.rejected) process.exitCode = 2;
-    return output(stats);
+    output(stats);
+    return nothingIn(files, docs);
   }
   if (command === 'hash') {
     const { events, ext } = envelope(docs[0], true);
@@ -166,60 +234,79 @@ async function run(argv) {
     }
     const rows = events.map((ev, i) => hashRow(ev, ext, i));
     process.exitCode = hashExit(rows);
-    return output(rows);
+    output(rows);
+    return nothingIn(files, docs);
   }
   if (command === 'query') {
+    const review = alerts => reviewLine({ alerts, reviewRequired: alerts.length > 0 });
     let where = opts.where ? readJSON(opts.where) : {};
     if (where?.name && where.query && Object.keys(where).length === 2) where = where.query;
     if (db) {
-      if (!opts.disclosure) return output(await db.query(where, opts.effective));
+      const window = eventWindow(opts['ge-event-time'], opts['lt-event-time']);
+      for (const [key, value] of [['GE_eventTime', window.ge], ['LT_eventTime', window.lt]]) {
+        if (value === undefined) continue;
+        check(!(key in where), key, 'given in the query and on the command line');
+        where = { ...where, [key]: value };
+      }
+      if (!opts.disclosure) {
+        const doc = await db.query(where, opts.effective), alerts = await answerAlerts(db, doc);
+        output(doc);
+        return review(alerts);
+      }
       compile(where);
       const base = Object.fromEntries(Object.entries(where).filter(([k]) =>
         !/^(order|eventCountLimit|maxEventCount)/.test(k)));
       const rawDoc = await db.query(base, opts.effective);
       const matched = rawDoc.epcisBody.queryResults.resultsBody.eventList;
-      const resultEvents = compile(where)(matched);
+      const resultEvents = compile(Object.fromEntries(Object.entries(where).filter(([k]) => !(k in base))))(matched);
       const doc = { ...rawDoc, epcisBody: { queryResults: { queryName: rawDoc.epcisBody.queryResults.queryName,
         resultsBody: { eventList: resultEvents } } } };
+      const alerts = await answerAlerts(db, doc);
       const ignoredBySql = Object.keys(base).filter(k =>
         /^(EQ_persistentDisposition_|EQ_(bizTransaction|source|destination)_|(GE|LT)_errorDeclaration_Time)/.test(k));
       doc.disclosure = disclosureForLocalQuery(where, matched, resultEvents, {
-        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql,
+        effective: !!opts.effective, appliedBy: 'cli+sql', sqlScanLimit: 10000, ignoredBySql, matched: matched.length, warnings: asWarnings(alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       });
-      return output(doc);
+      output(doc);
+      return review(alerts);
     }
     const h = history(docs);
     check(!opts.effective || !h.unresolved.length, 'correctiveEventIDs', 'include missing corrective events for the effective view');
-    const events = opts.effective ? h.effective : h.raw;
-    const resultEvents = compile(where)(events);
+    const events = opts.effective ? h.effective : h.raw, asked = queryInFull(where, h);
+    const resultEvents = compile(asked)(events);
     const doc = queryDocument(h.context, resultEvents);
-    if (opts.disclosure) doc.disclosure = disclosureForLocalQuery(where, events, resultEvents,
-      { effective: !!opts.effective,
+    if (opts.disclosure) doc.disclosure = disclosureForLocalQuery(asked, events, resultEvents,
+      { effective: !!opts.effective, warnings: asWarnings(h.alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
-    return output(doc);
+    output(doc);
+    return review(h.alerts);
   }
-  const inputDocs = db ? [await db.query({})] : docs;
-  let h = history(inputDocs);
+  if (command === 'validate') return validate(docs, opts.target);
+  const read = db && await readForTrace(db, { root: opts.root, around: opts.around,
+    window: eventWindow(opts['ge-event-time'], opts['lt-event-time']) });
   if (command === 'trace') {
     const asOfRecord = opts['as-of-record-time'];
-    if (asOfRecord !== undefined) h = foldState(inputDocs, { eventTime: opts.at, recordTime: asOfRecord });
-    const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true,
+    const load = (input, more) => (asOfRecord === undefined ? history(input, more) : foldState(input, { eventTime: opts.at, recordTime: asOfRecord, ...more }));
+    const h = db ? historyOf(read, load) : load(docs);
+    const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true, notChecked: read?.notChecked,
       singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true });
+    if (db) limitedRead(result, read);
     if (opts.disclosure) {
       result.disclosure = queryWindowDisclosure({
         filtersApplied: [
           { param: 'root', value: opts.root },
           ...(opts.at !== undefined ? [{ param: 'at', value: opts.at }] : []),
+          ...readOptions.filter(k => k in opts).map(k => ({ param: k.replaceAll('-', '_'), value: opts[k] })),
           ...(asOfRecord !== undefined ? [{ param: 'as_of_record_time', value: asOfRecord }] : []),
         ],
         order: null,
         eventWindow: opts.at !== undefined ? { at: opts.at } : null,
         recordWindow: asOfRecord !== undefined ? { at: asOfRecord } : null,
         effective: true, limits: {}, truncated: false, appliedBy: 'cli',
-        warnings: result.alerts.map(({ reason, ...details }) => ({ code: reason, ...details })),
+        warnings: asWarnings(result.alerts),
         ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
         ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       });
@@ -229,16 +316,6 @@ async function run(argv) {
     if (result.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
     return undefined;
   }
-  const result = { profile: 'pg-traceability/epcis/2.0', valid: true, documents: docs.length,
-    assertionsAndDeclarations: h.raw.length, effective: h.effective.length, replayed: h.replayed,
-    absentOriginals: h.absentOriginals, unresolvedCorrections: h.unresolved,
-    byType: Object.fromEntries([...new Set(h.raw.map(e => e.type))].map(k => [k, h.raw.filter(e => e.type === k).length])) };
-  if (opts.target) {
-    check(opts.target === '1.2', 'target', 'only the optional 1.2 loss review is supported');
-    result.lossReview = { target: '1.2', conversionPerformed: false, risks: docs.map(d => legacyRisks(envelope(d, true).events)) };
-    if (result.lossReview.risks.some(x => x.length)) process.exitCode = 2;
-  }
-  return output(result);
 }
 
 function report(error) {

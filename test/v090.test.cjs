@@ -283,13 +283,13 @@ test('all 72 CBV terms have explicitly reviewed pairs in both modes, including w
   assert.equal(MeasurementType.Exposure, '노광량');
   assert.deepEqual(measurements.Exposure.codes, ['B64', 'B63']);
   const pairs = Object.entries(measurements).flatMap(([type, row]) => row.codes.map(c => [type, c]));
-  assert.equal(pairs.length, 127);
-  assert.equal(new Set(pairs.map(([, c]) => c)).size, 112);
+  assert.equal(pairs.length, 142);
+  assert.equal(new Set(pairs.map(([, c]) => c)).size, 125);
   for (const mode of ['compliant', 'compatible']) {
     for (const prefix of ['', 'https://ref.gs1.org/voc/']) {
       const result = review([doc(pairs.map(([type, code], i) => measured(prefix + type, code, i)))], mode);
       assert.deepEqual(result.findings, []);
-      assert.deepEqual(result.unitChecks, { version, checked: 127, matched: 127, unverified: 0, conflicts: 0 });
+      assert.deepEqual(result.unitChecks, { version, checked: 142, matched: 142, unverified: 0, conflicts: 0 });
     }
   }
 });

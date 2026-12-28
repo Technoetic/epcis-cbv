@@ -24,10 +24,10 @@ const reports = e => e.sensorElementList[0].sensorReport;
 const result = (doc, mode) => review([doc], mode);
 const codes = r => r.findings.map(f => f.code);
 
-test('40 synthetic documents produce the expected per-profile outcomes and diagnostic codes', () => {
+test('50 synthetic documents produce the expected per-profile outcomes and diagnostic codes', () => {
   const { verify } = require('../scripts/verify-cbv.cjs');
   const { cases, compliant, compatible } = verify();
-  assert.deepEqual([cases, compliant, compatible], [40, 15, 20]);
+  assert.deepEqual([cases, compliant, compatible], [50, 20, 26]);
 });
 
 test('all 180 compact terms and web IRIs are reversible. Only 106 have typed URNs', () => {
@@ -120,8 +120,11 @@ test('sending, receiving and EPCIS-only policy distinguish missing, optional and
   e.eventID = 'https://example.org/event/E1';
   assert.deepEqual(codes(result(d)), ['EventIDShape']);
   assert.equal(result(d, 'compatible').valid, true);
+  // CBV 2.0 section 8.9: an event is not required to have an ID.
   delete e.eventID;
-  assert.equal(result(d, 'compatible').valid, false);
+  assert.deepEqual(codes(result(d)), ['NoEventID']);
+  assert.equal(result(d).valid, true);
+  assert.deepEqual(result(d, 'compatible').findings, []);
   assert.throws(() => result(d, 'off'));
 });
 
@@ -223,8 +226,11 @@ test('measurements, alerts and components have distinct namespace, case, type an
   v.uom = 'XYZ';
   assert.deepEqual(codes(result(d)), ['UnitNotChecked']);
   v.uom = 'CEL';
-  v.type = 'https://gs1.org/voc/Temperature';
-  assert.deepEqual(codes(result(d)), ['LegacyVocNamespace']);
+  // CBV 2.0 section 7.7 writes a measurement type in these ways.
+  for (const type of ['https://gs1.org/voc/Temperature', 'gs1:Temperature']) {
+    v.type = type;
+    assert.deepEqual(codes(result(d)), []);
+  }
   v.type = 'x_plant:Probe';
   assert.deepEqual(codes(result(d)), ['UnboundPrefix']);
   d['@context'].push({ x_plant: 'https://example.org/vocab/' });
@@ -349,7 +355,7 @@ test('party match holds ambiguous identities, reserved aliases and additional RD
   }
   d['@context'].push({ ext: 'https://ref.gs1.org/cbv/' });
   first(d).destinationList.push({ type: 'ext:SDT-owning_party', destination: 'urn:epc:id:pgln:0614141.00002' });
-  assert.equal(matchParty(d, map, legal).reason, 'ShipmentReview');
+  assert.throws(() => matchParty(d, map, legal), e => e.code === 'Unsupported' && /prefix of your own/.test(e.reason));
   const x = sample('route');
   first(x).epcList = [first(x).destinationList[0].destination];
   assert.equal(matchParty(x, map, legal).reason, 'ShipmentReview');
@@ -401,6 +407,10 @@ test('party link requires the right role, version, identifier key and half-open 
   assert.equal(link().matched, true);
   assert.equal(link().entity, entity['@id']);
   assert.equal(link().version, map.version);
+  // The name is optional. What is there has to be a name.
+  const { legalName, ...unnamed } = entity;
+  assert.equal(matchParty(route, map, unnamed).matched, true);
+  assert.equal(matchParty(route, map, { ...entity, legalName: 42 }).matched, false);
   row.party = 'https://id.gs1.org/417/0614141000012';
   first(route).eventTime = '2026-11-30T15:00:00Z';
   assert.equal(link().matched, true);
@@ -460,7 +470,9 @@ test('capture uses the requested gate, preserves rejection indices and forbids p
   const stats = await capture(store, mixed, 'proceed', 'compliant');
   assert.equal(stats.inserted, 1);
   assert.equal(stats.rejected, 1);
-  assert.deepEqual(stats.errors, [{ index: 0, code: 'UnitMismatch', path: 'eventList[0].sensorElementList[0].sensorReport[0].uom' }]);
+  const [{ reason, ...error }] = stats.errors;
+  assert.deepEqual([stats.errors.length, error], [1, { index: 0, code: 'UnitMismatch', path: 'eventList[0].sensorElementList[0].sensorReport[0].uom' }]);
+  assert.match(reason, /Unit has an incompatible dimension/);
   assert.deepEqual(stored, sample('xyz').epcisBody.eventList);
   assert.equal((await capture(store, mixed)).inserted, 2);
   await assert.rejects(capture(store, mixed, 'rollback', 'invalid'));

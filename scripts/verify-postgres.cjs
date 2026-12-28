@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
+const { findProgram } = require('../kits/full/epcis/program-path.cjs');
 const { verifyFull, verifyLite } = require('./verify-scenarios.cjs');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -73,8 +74,8 @@ function parseLoopbackDsn(raw) {
 }
 
 function pgTool(pgBin, name) {
-  const exe = process.platform === 'win32' ? `${name}.exe` : name;
-  return pgBin ? path.join(pgBin, exe) : exe;
+  // It gets a password, so a file of that name in the current folder must not run.
+  return pgBin ? path.join(pgBin, process.platform === 'win32' ? `${name}.exe` : name) : findProgram(name, { option: 'pg-bin' });
 }
 
 function getFreePort() {
@@ -266,22 +267,28 @@ function verifyUpgrade(exec, db, kitSql, checks) {
   checks.push('full.25_upgrade_backfill_preservation_and_reentry_guard');
 }
 
+// One file of the Full kit as an earlier release published it.
+function published(commit, file) {
+  const r = runProc('git', ['-C', PLUGIN_ROOT, 'show', commit + ':kits/full/' + file]);
+  assert.equal(r.status, 0, 'The upgrade test needs the Git commit ' + commit + ' in the checkout');
+  return r.stdout;
+}
+
+function publishedKit(commit) {
+  return published(commit, 'install.sql').replace(/^\\ir (sql\/\w+\.sql)\s*$/gm, (_, file) => published(commit, file) + '\n') +
+    '\n' + published(commit, 'sql/07_demo_seed.sql');
+}
+
 // v0.2.0 databases may already have URI mappings, corrections and live
 // transformation edges. Check a failed upgrade as well as an actual one.
 function verifyEpcisUpgrade(exec, db, kitSql, checks) {
   const base = '942f41ef799ef5c28a5a1d514477d9197398b28c';
-  function previous(file) {
-    const r = runProc('git', ['-C', PLUGIN_ROOT, 'show', base + ':kits/full/' + file]);
-    assert.equal(r.status, 0, 'The v0.2.0 Git commit is required for --upgrade-test');
-    return r.stdout;
-  }
-  const fixture = name => "'" + previous('examples/epcis/' + name + '.json').replaceAll("'", "''") + "'::jsonb";
-  const original = previous('install.sql').replace(/^\\ir (sql\/\w+\.sql)\s*$/gm, (_, file) => previous(file) + '\n');
+  const fixture = name => "'" + published(base, 'examples/epcis/' + name + '.json').replaceAll("'", "''") + "'::jsonb";
   exec({ sql: `CREATE DATABASE "${db}" TEMPLATE = template0 ENCODING = 'UTF8';` });
   const sql = text => linesOf(exec({ db, sql: text }).stdout);
   const app = "BEGIN; SET LOCAL ROLE mes_app_rw; SET LOCAL app.plant_id='10';";
   const bind = name => `SELECT * FROM trace.capture_transformations(10,${fixture(name)},${fixture('bindings')});`;
-  sql(original + '\n' + previous('sql/07_demo_seed.sql'));
+  sql(publishedKit(base));
   assert.deepEqual(sql(app + bind('transformation') + bind('correction') + 'COMMIT;'), ['1|0|0', '1|0|1']);
   const snapshot = 'SELECT * FROM trace.epcis_materials ORDER BY node_id,side,epc;' +
     'SELECT plant_id,event_id,node_id,event_at,body,declaration FROM trace.epcis_events ORDER BY event_id;';
@@ -301,6 +308,130 @@ function verifyEpcisUpgrade(exec, db, kitSql, checks) {
   assert.match(migrate(true).stderr, /already applied/);
   assert.deepEqual(sql(snapshot), before);
   checks.push('full.35_epcis_02_upgrade_rollback_existing_corrections_and_reentry');
+}
+
+// v0.3.0 to v0.17.x shipped the same SQL. That kit accepted links between plants,
+// made partitions up to March 2027 in the time zone of the session, and joined
+// the fields of an audit row with a separator that a field may contain.
+function verifyRecallUpgrade(exec, db, kitSql, checks) {
+  exec({ sql: `CREATE DATABASE "${db}" TEMPLATE = template0 ENCODING = 'UTF8';` });
+  const sql = text => linesOf(exec({ db, sql: text }).stdout);
+  sql("SET TIME ZONE 'Asia/Seoul';\n" + publishedKit('41f36eb43f20e2ed4afa4d4c41c9b86eb70d034f'));
+  sql(`INSERT INTO master.plants(plant_id,plant_code,plant_name) VALUES (20,'P20','Plant 20');
+    INSERT INTO mes.serialized_units(unit_id,plant_id,item_id,serial_no,work_date,shift_code)
+      SELECT '019b21c0-0009-7000-8000-000000000020',20,item_id,'PCB-P20','2026-12-15','DAY' FROM master.items WHERE item_code='SEMI-PCB-01';
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position)
+      VALUES (10,'019b21c0-0001-7000-8000-000000000001','019b21c0-0009-7000-8000-000000000020','X');
+    INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_lot_id,bom_position)
+      VALUES (20,'019b21c0-0009-7000-8000-000000000020','019b21c0-0002-7000-8000-000000000001','Y');
+    INSERT INTO trace.test_measurements(plant_id,exec_id,unit_id,test_step_code,spec_version,overall_pass,measurements,measured_at)
+      SELECT 10,gen_random_uuid(),gen_random_uuid(),'T','1',true,'{}',date_trunc('month',now()) + make_interval(months => m) FROM unnest(ARRAY[6,7]) m;
+    UPDATE mes.material_lots SET remaining_qty='NaN' WHERE lot_no='LOT-BOLT-001';
+    SET app.user_id='qa|lead'; UPDATE trace.quality_holds SET reason_detail='old|rule';`);
+  const totals = `SELECT (SELECT count(*) FROM mes.serialized_units),(SELECT count(*) FROM trace.unit_genealogy),
+      (SELECT count(*) FROM trace.operation_executions),(SELECT count(*) FROM trace.test_measurements),(SELECT count(*) FROM trace.ingest_receipts);
+    SELECT audit_id,row_hash FROM audit.trace_events ORDER BY audit_id;`;
+  const before = sql(totals);
+  const file = path.join(kitSql, '..', 'migrations', 'from_0_3_0.sql');
+  const migrated = exec({ db, file });
+  assert.equal(linesOf(migrated.stdout).length, 0);
+  for (const column of ['child_unit_id', 'child_lot_id']) {
+    assert.ok(migrated.stderr.includes('1 row(s) of trace.unit_genealogy point to another plant through ' + column), migrated.stderr);
+  }
+  assert.deepEqual(sql(totals), before);
+  assert.deepEqual(sql('SELECT table_name,column_name FROM trace.cross_plant_links ORDER BY 2 DESC; SELECT default_rows,warning FROM trace.partition_health(60);' +
+    "SELECT count(*) FROM pg_proc WHERE oid='trace.recall_shipments(int,uuid)'::regprocedure;"), ['trace.unit_genealogy|child_unit_id', 'trace.unit_genealogy|child_lot_id', '0|', '0|', '1']);
+  // The old kit accepted NaN as a stock. The row stays, and the upgrade and a recall name it.
+  assert.ok(migrated.stderr.includes('1 row(s) of mes.material_lots hold NaN in remaining_qty'), migrated.stderr);
+  assert.deepEqual(sql("SELECT conname,convalidated FROM pg_constraint WHERE conname ~ '_qty_number$' ORDER BY 1;"),
+    ['ck_gen_consumed_qty_number|t', 'ck_lots_received_qty_number|t', 'ck_lots_remaining_qty_number|f']);
+  assert.ok(sql("SELECT level,reason,detail FROM trace.recall_gaps(10,trace.recall_root(10,'SUP-LOT-55001'));")
+    .some(r => /^ALERT\|AMOUNT_NOT_A_NUMBER\|.*: LOT-BOLT-001 remaining_qty$/.test(r)));
+  // Plant 20 built a lot of plant 10 into its own board. The recall of plant 10
+  // cannot see that row, and says so.
+  const recall = sql("SET ROLE mes_app_rw; SET app.plant_id='10';\n" + fs.readFileSync(path.join(kitSql, 'queries', 'q02_forward_recall.sql'), 'utf8'));
+  assert.ok(recall.some(r => r.startsWith('ALERT|CROSS_PLANT_LINK|') && r.includes('LOT-SOLDER-001 (1 recorded by another plant)')), recall.join('\n'));
+  assert.ok(!recall.join().includes('PCB-P20'));
+  assert.deepEqual(sql(`BEGIN; INSERT INTO trace.quality_holds(plant_id,hold_code,target_type,reason_code,reason_detail,issued_by)
+    SELECT 20,min(hold_code),'WORK_ORDER','R','r','qa' FROM trace.quality_holds RETURNING plant_id; ROLLBACK;`), ['20']);
+  assert.match(exec({ db, expectFail: true, sql: `INSERT INTO trace.unit_genealogy(plant_id,parent_unit_id,child_unit_id,bom_position,link_status)
+    VALUES (10,'019b21c0-0001-7000-8000-000000000121','019b21c0-0009-7000-8000-000000000020','Y','SCRAPPED');` }).stderr, /violates foreign key constraint/);
+  // Rows of both hash rules in one chain, and one more run that changes nothing.
+  sql("UPDATE trace.quality_holds SET reason_detail='new|rule';");
+  assert.deepEqual(sql('SELECT hash_version FROM audit.trace_events GROUP BY 1 ORDER BY 1;'), ['1', '2']);
+  assert.equal(linesOf(exec({ db, file: path.join(kitSql, 'queries', 'q06_audit_integrity_verify.sql') }).stdout).length, 0);
+  const after = sql(totals);
+  exec({ db, file });
+  assert.deepEqual(sql(totals), after);
+  checks.push('full.44_upgrade_from_03_keeps_hashes_and_names_cross_plant_links');
+}
+
+// A role that is no superuser gets to know what it lacks before the first change.
+function verifyUpgradeRole(exec, db, kitSql, checks) {
+  const role = 'upgrader_' + db.replace(/\W/g, '');
+  const file = path.join(kitSql, '..', 'migrations', 'from_0_3_0.sql').replaceAll('\\', '/').replaceAll("'", "''");
+  const as = (who, text, expectFail = false) => exec({ db, expectFail, sql: `SET SESSION AUTHORIZATION ${who};\n${text}\n` });
+  const upgrade = expectFail => as(role, `\\i '${file}'`, expectFail);
+  exec({ sql: `CREATE DATABASE "${db}" TEMPLATE = template0 ENCODING = 'UTF8';` });
+  try {
+    const [admin] = linesOf(exec({ db, sql: 'SELECT quote_ident(session_user);' }).stdout);
+    exec({ db, sql: publishedKit('41f36eb43f20e2ed4afa4d4c41c9b86eb70d034f') + `\nCREATE ROLE ${role};` });
+    assert.match(upgrade(true).stderr, /Run the upgrade as a superuser or a role with BYPASSRLS/);
+    as(admin, `ALTER ROLE ${role} BYPASSRLS; GRANT trace_owner TO ${role};`);
+    const refused = upgrade(true).stderr;
+    assert.match(refused, new RegExp(`Role ${role} needs the rights of trace_owner and trace_ri_guard`));
+    const [, remedy] = /HINT: +Have an administrator run: (GRANT .*;)/.exec(refused);
+    assert.deepEqual(linesOf(as(admin, "SELECT to_regclass('mes.shipment_lots') IS NULL;").stdout), ['t']);
+    as(admin, remedy);
+    assert.equal(linesOf(upgrade().stdout).length, 0);
+    checks.push('full.55_upgrade_names_the_missing_membership');
+  } finally {
+    exec({ sql: `DROP DATABASE IF EXISTS "${db}" WITH (FORCE);` });
+    exec({ sql: `DO $$ BEGIN IF to_regrole('${role}') IS NOT NULL THEN DROP OWNED BY ${role}; DROP ROLE ${role}; END IF; END $$;` });
+  }
+}
+
+// The way of a managed server: the installer owns the database and may create
+// roles, but is no superuser. Roles belong to the whole cluster, so those that
+// this verifier already made are handed over first.
+function verifyManagedInstall(exec, db, kitSql, checks) {
+  const tag = db.replace(/\W/g, '');
+  const [admin, plain] = ['installer_' + tag, 'plain_' + tag];
+  const install = path.join(kitSql, '..', 'install.sql').replaceAll('\\', '/').replaceAll("'", "''");
+  exec({ sql: `CREATE DATABASE "${db}" TEMPLATE = template0 ENCODING = 'UTF8';` });
+  try {
+    exec({ db, sql: `CREATE ROLE ${plain}; CREATE ROLE ${admin} CREATEROLE;
+      DO $$ DECLARE r name; BEGIN
+        EXECUTE format('ALTER DATABASE %I OWNER TO ${admin}', current_database());
+        FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('trace_owner','trace_auditor','trace_ri_guard','mes_app_rw','edge_ingest_rw',
+          'qa_recall_ro','pgbouncer_auth','postgres_exporter','telemetry_ingest','pgbouncer_admin')
+        LOOP EXECUTE format('GRANT %I TO ${admin} WITH ADMIN OPTION', r); END LOOP;
+      END $$;` });
+    const as = (role, text, expectFail = false) => exec({ db, expectFail, sql: `SET SESSION AUTHORIZATION ${role};\n${text}\n` });
+    assert.match(as(plain, `\\i '${install}'`, true).stderr, /The Full kit needs a superuser, or a login with CREATEROLE/);
+    assert.deepEqual(linesOf(exec({ db, sql: "SELECT to_regnamespace('trace') IS NULL;" }).stdout), ['t']);
+    assert.equal(linesOf(as(admin, `\\i '${install}'`).stdout).length, 0);
+    const file = name => fs.readFileSync(path.join(kitSql, name), 'utf8');
+    as(admin, file('07_demo_seed.sql'));
+    assert.ok(linesOf(as(admin, file('queries/q02_forward_recall.sql')).stdout).some(r => r.startsWith('CUST-A|')));
+    assert.equal(linesOf(as(admin, file('queries/q06_audit_integrity_verify.sql')).stdout).length, 0);
+    const operation = (key, equipment) => `SELECT result_status FROM trace.record_operation_with_interlock(10::smallint,
+      'FG-20261215-000123','EOL_TEST',20::smallint,10::smallint,(SELECT equip_id FROM master.equipment_hierarchy WHERE equip_code='${equipment}'),
+      'op','PASS',NULL,'2026-12-15 14:00+09','2026-12-15 14:00+09','${key}');\n`;
+    const plant = id => `SET app.plant_id='${id}';\n`;
+    assert.deepEqual(linesOf(as('mes_app_rw', plant(10) + operation('K1', 'ST-AOI-01') + operation('K1', 'ST-AOI-01') +
+      'SELECT count(*) FROM mes.serialized_units;' + plant(20) + 'SELECT count(*) FROM mes.serialized_units;').stdout),
+    ['OK', 'DUPLICATE_IGNORED', '7', '0']);
+    assert.match(as('mes_app_rw', plant(10) + operation('K2', 'ST-TRQ-02'), true).stderr, /Calibration violation/);
+    checks.push('full.45_installation_by_a_login_without_superuser');
+  } finally {
+    exec({ sql: `DROP DATABASE IF EXISTS "${db}" WITH (FORCE);` });
+    exec({ sql: `DO $$ DECLARE r name; BEGIN
+      FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('${admin}','${plain}') LOOP
+        EXECUTE format('DROP OWNED BY %I', r);
+        EXECUTE format('DROP ROLE %I', r);
+      END LOOP; END $$;` });
+  }
 }
 
 function verifyRecallLogin(conn, pgBin, dbName, checks) {
@@ -341,6 +472,7 @@ function verifyFullProfile(conn, pgBin, integrationPython = '', upgradeTest = fa
   const dbName = `pgtrace_full_${tag}`;
   const upgradeDb = `pgtrace_upgrade_${tag}`;
   const epcisUpgradeDb = `pgtrace_upgrade02_${tag}`;
+  const recallUpgradeDb = `pgtrace_upgrade03_${tag}`;
   const restoreDb = `pgtrace_restore_${tag}`;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pgtrace-dump-'));
   const kitSql = path.join(PLUGIN_ROOT, 'kits', 'full', 'sql');
@@ -670,16 +802,19 @@ function verifyFullProfile(conn, pgBin, integrationPython = '', upgradeTest = fa
     assert.equal(httpResult.status, 0, httpResult.stderr);
     checks.push(...JSON.parse(httpResult.stdout));
     verifyRecallLogin(conn, pgBin, dbName, checks);
+    verifyManagedInstall(args => psqlExec(conn, pgBin, args), `pgtrace_managed_${tag}`, kitSql, checks);
 
     if (upgradeTest) {
       verifyUpgrade(args => psqlExec(conn, pgBin, args), upgradeDb, kitSql, checks);
       verifyEpcisUpgrade(args => psqlExec(conn, pgBin, args), epcisUpgradeDb, kitSql, checks);
+      verifyRecallUpgrade(args => psqlExec(conn, pgBin, args), recallUpgradeDb, kitSql, checks);
+      verifyUpgradeRole(args => psqlExec(conn, pgBin, args), `pgtrace_upgrader_${tag}`, kitSql, checks);
     }
 
     return { profile: 'full', passed: checks.length, checks: checks.sort() };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-    for (const d of [dbName, restoreDb, ...(upgradeTest ? [upgradeDb, epcisUpgradeDb] : [])]) {
+    for (const d of [dbName, restoreDb, ...(upgradeTest ? [upgradeDb, epcisUpgradeDb, recallUpgradeDb] : [])]) {
       runProc(pgTool(pgBin, 'psql'), [
         '-X', '-h', conn.host, '-p', String(conn.port), '-U', conn.user, '-d', conn.database,
         '-c', `DROP DATABASE IF EXISTS "${d}" WITH (FORCE);`,
@@ -743,8 +878,10 @@ function verifyLiteProfile(conn, pgBin) {
             FROM trace.trace_event WHERE source_event_id = 'assemble-F2';`,
     });
     const fwdAfterVoid = linesOf(psqlExec(conn, pgBin, { db: dbName, file: path.join(kitSql, 'queries', 'q01_forward_lot.sql') }).stdout);
-    assert.equal(fwdAfterVoid.length, 1);
-    assert.ok(fwdAfterVoid[0].includes('|F1|'));
+    // F2 is gone from the list, and its board C2 is loose in the plant again.
+    const onlyF1 = [/\|F1\|SHIP-001\|/, /^NOTICE\|LOOSE_INTERMEDIATE\|1\|.*COMP-200 C2$/];
+    assert.equal(fwdAfterVoid.length, 2);
+    onlyF1.forEach((row, i) => assert.match(fwdAfterVoid[i], row));
     checks.push('lite.04_append_only_correction_and_effective_genealogy');
 
     // Cross-site FK rejection & RBAC boundaries
@@ -782,8 +919,7 @@ function verifyLiteProfile(conn, pgBin) {
       0,
     );
     const restoredFwd = linesOf(psqlExec(conn, pgBin, { db: restoreDb, file: path.join(kitSql, 'queries', 'q01_forward_lot.sql') }).stdout);
-    assert.equal(restoredFwd.length, 1);
-    assert.ok(restoredFwd[0].includes('|F1|'));
+    assert.deepEqual(restoredFwd, fwdAfterVoid);
     checks.push('lite.06_pg_dump_restore_roundtrip');
 
     return { profile: 'lite', passed: checks.length, checks: checks.sort() };

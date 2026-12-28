@@ -1,0 +1,15 @@
+# /etc/systemd/system/partition-maintenance.timer
+# systemctl enable --now partition-maintenance.timer
+# With Patroni, enable it on every node. psql uses the local socket. A replica has
+# the same partitions and reports the same numbers; on a day on which a month is
+# missing it fails and the primary creates it.
+[Unit]
+Description=Daily traceability partition upkeep
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

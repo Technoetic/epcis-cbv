@@ -87,6 +87,7 @@ function createMasker(options = {}) {
   if (options.secret === undefined) {
     return { scheme: UNKEYED, tag: tag || HASH_TAG, secretId: null,
       hash: value => hashUri(value, { tag }),
+      before: value => hashUri(value, { tag }),
       digest: text => 'sha256:' + createHash('sha256').update(text).digest('hex'),
       alerts: [{ reason: 'GUESSABLE_HASHES', detail: 'the hashes were made without a secret: anybody who knows the GTIN can hash every serial number and compare' }] };
   }
@@ -94,6 +95,8 @@ function createMasker(options = {}) {
   const keyed = text => createHmac('sha256', secret).update(text).digest('hex');
   return { scheme: KEYED, tag: tag || KEYED_TAG, secretId: secretIdOf(secret),
     hash: value => KEYED_PREFIX + keyed((tag || KEYED_TAG) + '\n' + keyOf(value)),
+    // Up to version 0.17 an address that is no GS1 identifier was hashed as it is written.
+    before: value => KEYED_PREFIX + keyed((tag || KEYED_TAG) + '\n' + value),
     digest: text => KEYED + ':' + keyed('epcis-masked-digest-v1\n' + text),
     alerts: [] };
 }

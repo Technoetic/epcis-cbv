@@ -1,4 +1,9 @@
 -- [Full Query 03] Only current, in-plant top-level units can receive this hold.
+-- A unit whose whole lot was shipped as an amount is not in the plant when the lot
+-- has no stock left. When only a part of the lot left, or goods came back, nobody
+-- can tell which units went: they get the hold.
+-- Lots made from the source lot get none here. Result 3 of q02 lists them: set
+-- their qc_status or insert a hold with target_type LOT.
 \if :{?plant_id}
 \else
 \set plant_id 10
@@ -32,13 +37,21 @@ WITH root AS MATERIALIZED (
     SELECT trace.recall_root(:'plant_id'::int, :'supplier_lot_no', :'supplier_code',
                              :'item_code', nullif(:'root_lot_id','')::uuid) AS lot_id
 ),
+reached AS MATERIALIZED (
+    SELECT r.lot_id, n.node_id
+    FROM root r CROSS JOIN LATERAL trace.recall_nodes(:'plant_id'::int, r.lot_id, 'current') n
+    WHERE n.node_type = 'U'
+),
+left_with_lot AS MATERIALIZED (
+    SELECT d.unit_id
+    FROM trace.unit_departures(:'plant_id'::int, ARRAY(SELECT n.node_id FROM reached n)) d WHERE d.whole
+),
 targets AS (
     SELECT u.plant_id, u.unit_id, r.lot_id
-    FROM root r
-    CROSS JOIN LATERAL trace.recall_nodes(:'plant_id'::int, r.lot_id, 'current') n
-    JOIN mes.serialized_units u ON n.node_type = 'U' AND u.unit_id = n.node_id
-      AND u.plant_id = :'plant_id'::int
-    WHERE trace.in_plant_target(u.plant_id, u.unit_id, u.unit_status, u.shipped_at)
+    FROM reached r
+    JOIN mes.serialized_units u ON u.unit_id = r.node_id AND u.plant_id = :'plant_id'::int
+    WHERE trace.unit_at_hand(u.plant_id, u.unit_id, u.unit_status, u.shipped_at)
+      AND NOT EXISTS (SELECT FROM left_with_lot w WHERE w.unit_id = u.unit_id)
       -- v0.1.0 did not record target_lot_id on propagated holds.
       AND NOT EXISTS (
           SELECT 1 FROM trace.quality_holds h
@@ -55,6 +68,10 @@ INSERT INTO trace.quality_holds
 SELECT plant_id, 'QHR-' || left(replace(gen_random_uuid()::text, '-', ''), 28),
        'UNIT', unit_id, lot_id, 'SUPPLIER_LOT_DEFECT', 'Contains quarantined lot ' || lot_id, :'issued_by'
 FROM targets
+-- Always true, and looked at first: without it PostgreSQL does not call recall_root()
+-- when row level security hides the plant (app.plant_id is not set, or is another one),
+-- and the empty result would read as "no unit in the plant needs a hold".
+WHERE (SELECT count(*) FROM root) >= 0
 ON CONFLICT (plant_id, target_unit_id, target_lot_id)
     WHERE hold_status = 'ACTIVE' AND target_type = 'UNIT'
       AND reason_code = 'SUPPLIER_LOT_DEFECT' AND target_lot_id IS NOT NULL

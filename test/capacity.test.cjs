@@ -29,7 +29,7 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
 test('the estimate equals a calculation written down by hand', () => {
   // 10 lines, 1 unit a second, 24 hours. Bytes per unit: heap x (1 + index factor) x rows.
   const units = 10 * 3600 * 24;
-  const kept = 260 * 1.37 + 5 * 150 * 2.65 + 12 * 95 * 1.8; // units, genealogy, receipts: never detached
+  const kept = 260 * 1.52 + 5 * 150 * 2.65 + 12 * 95 * 1.8; // units, genealogy, receipts: never detached
   const detached = 8 * 205 * 2.05 + 4 * 225 * 1.73; // operations, measurements: monthly partitions
   const year = units * 300 * (kept + detached);
   const cap = estimateCapacity();
@@ -46,7 +46,7 @@ test('the estimate equals a calculation written down by hand', () => {
 test('the default row sizes are the measured ones, rounded up', () => {
   // PGlite (PostgreSQL 17.5), Full kit, 100,000 rows per table: heap and index bytes per row.
   for (const [row, factor, heap, index] of [
-    ['unitRowBytes', 'unitIdxMult', 256.3, 94.3],
+    ['unitRowBytes', 'unitIdxMult', 256.3, 134.7],
     ['genRowBytes', 'genIdxMult', 149.3, 244.7],
     ['receiptRowBytes', 'receiptIdxMult', 93.5, 75.0],
     ['opRowBytes', 'opIdxMult', 200.7, 210.7],

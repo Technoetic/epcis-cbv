@@ -1,68 +1,97 @@
-# GS1 JSON Schema / SHACL 독립 진단 (선택 사항)
+# GS1 원본 파일로 따로 검사하기 (JSON Schema, SHACL)
 
-GS1 EPCIS 2.0.1 [공식 artefacts](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)의 원본 JSON Schema, JSON-LD context 및 SHACL Turtle을 별도의 검사 도구로 비교한다. **제품 검증·출하 판정·제조 현장 적합성 또는 GS1 공식 인증이 아니다.** 기존 EPCIS 검사, PostgreSQL, CLI 처리 정책 및 배포 요구사항에는 변화가 없다.
+**선택 사항입니다.** GS1이 EPCIS 2.0.1과 함께 [공개한 파일](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)로 문서를 한 번 더 검사하는 파이썬 프로그램입니다. 이 플러그인의 판정을 다른 도구와 견줘 보고 싶을 때 씁니다. `validate`, `cbv validate`, `trace`는 이 프로그램을 쓰지 않습니다. 위반이 나오지 않아도 GS1 인증을 받은 것이 아닙니다. 거래처마다 받은 파일이 서로 어긋나는지 보려면 [여러 문서를 함께 견주기](#shacl-ds)로 가세요. 그 검사에는 GS1의 파일이 필요 없습니다.
 
-## 재현 방법
+**`--local`로 하는 검사는 지금 어떤 문서를 넣어도 종료 코드가 2입니다.** GS1의 SHACL 파일(문서가 지킬 규칙을 적은 파일)에 [W3C 규칙](https://www.w3.org/TR/shacl/#node-shapes)에 어긋난 정의가 21개 있어, 검사 엔진이 그 파일을 읽다가 멈추기 때문입니다. 원본을 고쳐서 검사하지 않고, 검사하지 못했다고 적습니다. 그러니 종료 코드가 아니라 [네 가지 결과](#read)를 읽으세요.
 
-Python 가상환경에 테스트 전용 엔진을 설치한다. 다음 세 파일은 공식 사이트에서 받은 원본 그대로 별도 디렉터리(예: `gs1-reference`)에 저장한다. 파일을 자의적으로 수정하거나 SHACL 오류를 고쳐서 검사하지 않는다.
+## 실행하기
 
-| 파일 | SHA-256 |
-|---|---|
-| [epcis-json-schema.json](https://ref.gs1.org/standards/epcis/2.0.1/epcis-json-schema.json) | `0f46ff694efffd8d8ce840a33dfde84228add11b516b8b258f3200740ae210af` |
-| [epcis-context.jsonld](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld) | `5056c65f991425b1d3a35e35edf4f7d0c7ff56cf688c2912b930f93494713737` |
-| [epcis-shacl.ttl](https://ref.gs1.org/standards/epcis/2.0.1/epcis-shacl.ttl) | `7db2547a7a55e7d6e6f19c0ad472d1f0987ef19f3d04a43b195bca55c0cc7f42` |
+1. 다음 세 파일을 고치지 말고 한 폴더(예: `gs1-reference`)에 저장합니다. SHA-256이 다르면 종료 코드 2로 멈춥니다.
 
-```sh
-python -m venv .venv-shacl
-# Activate the virtual environment before running the commands below.
-python -m pip install "rdflib==7.1.4" "pyshacl==0.30.1" "jsonschema[format-nongpl]==4.26.0"
-python scripts/verify-shacl.py --local gs1-reference --file capture.json
-# POSIX shell example: optional exact-artifact controls.
-EPCIS_SHACL_REFERENCES=gs1-reference python test/test_shacl_diagnostic.py
-```
+   | 파일 | SHA-256 |
+   |---|---|
+   | [epcis-json-schema.json](https://ref.gs1.org/standards/epcis/2.0.1/epcis-json-schema.json) | `0f46ff694efffd8d8ce840a33dfde84228add11b516b8b258f3200740ae210af` |
+   | [epcis-context.jsonld](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld) | `5056c65f991425b1d3a35e35edf4f7d0c7ff56cf688c2912b930f93494713737` |
+   | [epcis-shacl.ttl](https://ref.gs1.org/standards/epcis/2.0.1/epcis-shacl.ttl) | `7db2547a7a55e7d6e6f19c0ad472d1f0987ef19f3d04a43b195bca55c0cc7f42` |
 
-검사 과정에는 다운로드/외부 API/입력 전송이 없다. 파일 해시가 맞지 않거나 표준 URI/date-time JSON Schema 검사기가 없으면 종료 코드 2로 중단한다. JSON-LD 확장 시 위의 정확한 context URI만 로컬 원본으로 치환한다. 인라인 context는 해석하지만 다른 외부 context, 상대 경로 context, JSON-LD `@import`는 자동 접근하지 않고 미평가로 분류한다. 별도 버전 context URI의 동등성도 추정하지 않는다.
+2. 파이썬 가상 환경을 만들어 켠 다음, 검사 엔진을 설치하고 실행합니다.
+
+   ```sh
+   python -m venv .venv-shacl
+   # 가상 환경을 켠 뒤에 다음 두 줄을 실행합니다.
+   python -m pip install "rdflib==7.1.4" "pyshacl==0.30.1" "jsonschema[format-nongpl]==4.26.0"
+   python scripts/verify-shacl.py --local gs1-reference --file capture.json
+   ```
+
+실행하는 동안 아무것도 내려받거나 보내지 않습니다. `--file`에는 4 MiB 이하의 EPCIS 문서 하나를 줍니다. 같은 필드가 두 번 적힌 JSON은 거절합니다. `@context`에 위 표의 주소가 있으면 저장한 파일로 읽고, 문서에 직접 적은 정의도 읽습니다. 다른 주소나 `@import`가 있으면 열지 않고, 검사하지 못했다고 적습니다.
+
+<a id="read"></a>
 
 ## 결과 읽기
 
-- `jsonSchema`: 원본 JSON Schema의 위반 유무 및 오류 수. 이 판정은 SHACL 및 기존 로컬 검사의 판정을 대체하지 않는다.
-- `coverage`: 입력 capture EPCISDocument와 5개 event type별 선언 수, RDF에서 실제 일치한 고유 typed node 수. `count_match`는 수량 일치일 뿐 동일 사건·링크·모든 제약의 평가 또는 완전성을 입증하지 않는다. 반복 ID가 단일 RDF node로 합쳐지는 경우 `partial_or_mismatch`; 외부 context 등 확장 불가 시 `expansion_error`; 대상 0개는 `zero_targets`; EPCIS capture 형식 밖의 입력은 `unknown`으로 처리한다. 대상 0개나 수량 불일치는 성공이 아니다.
-- `officialShacl`: 원본 Turtle의 `sh:NodeShape`이면서 `sh:path`가 있는 21개를 먼저 보고한다. [W3C SHACL Node Shapes](https://www.w3.org/TR/shacl/#node-shapes) 규칙상 허용되지 않는다. pySHACL 0.30.1은 정상 합성 capture에도 `ShapeLoadError`를 반환한다. 이 원본은 `shape_load_error`이며, 엔진이 오류를 무시하거나 대상이 없더라도 통과로 기록하지 않는다.
-- `isolatedEventTime`: 원본 `epcis:EventTimeShape`의 PropertyShape 트리플만 별도의 새 그래프에 그대로 복사하여 로컬 wrapper로 ObjectEvent를 대상으로 평가한다. 이는 명시적으로 제한된 진단으로 원본 전체의 수정/재평가가 아니다. 실제 focus node 수와 validation result 수를 보고하고, coverage 수량 일치 및 ObjectEvent가 있어야 실행한다. 다른 event type 또는 다른 필드의 SHACL 적합성을 뜻하지 않는다.
+| 결과 | 무엇을 보나 | 값의 뜻 |
+|---|---|---|
+| `jsonSchema` | GS1의 JSON Schema에 맞는지 | `no_violation`은 위반 없음, `violation`은 위반 있음입니다. `errorCount`에 건수가 있습니다. |
+| `coverage` | 문서에 적힌 사건을 검사 엔진이 모두 찾았는지 | `count_match`는 수가 같다는 뜻입니다. `partial_or_mismatch`는 수가 다르고(같은 `eventID`가 두 번 있으면 하나로 셉니다), `zero_targets`는 하나도 찾지 못했습니다. `expansion_error`는 `@context`를 읽지 못한 것이고, `unknown`은 `EPCISDocument`가 아니거나 모르는 사건 유형이 있는 것입니다. |
+| `officialShacl` | GS1의 SHACL 파일에 맞는지 | 지금은 늘 `shape_load_error`입니다. **검사하지 못했다는 뜻이며 통과가 아닙니다.** |
+| `isolatedEventTime` | `ObjectEvent`의 `eventTime`이 규칙에 맞는지. SHACL 파일에서 이 규칙 하나만 그대로 떼어 검사합니다. | `no_violation`, `violation`, `not_evaluated`(검사하지 않음). `coverage`가 `count_match`이고 `ObjectEvent`가 있을 때만 검사합니다. |
 
-종료 코드 2는 도구/입력 오류, coverage 미확인 또는 원본 SHACL 평가 불가를 의미한다. JSON Schema나 제한 진단 위반이 동시에 있어도 종료 코드 2이며 세부 결과를 JSON에서 확인할 수 있다. 향후 검토된 원본에서 모든 평가가 가능할 때 1은 위반, 0은 위반 없음이다. 지금의 pin에서 정상 문서도 전체 진단 종료 코드 2가 정상적인 *차단 결과*이다.
+- `count_match`는 개수가 같다는 뜻일 뿐, 사건마다 모든 규칙을 확인했다는 뜻이 아닙니다.
+- `isolatedEventTime`에 위반이 없어도 다른 사건 유형이나 다른 필드가 맞는다는 뜻은 아닙니다.
+- 종료 코드 2는 검사를 다 하지 못했다는 뜻입니다. `jsonSchema`에서 위반을 찾았을 때도 2이므로 결과를 하나씩 보세요. 이 검사에서 0(위반 없음)과 1(위반 있음)은 GS1이 고친 SHACL 파일을 내고 위 표가 그 파일로 바뀐 뒤에야 나올 수 있습니다.
 
-## 합성 대조군 (rdflib 7.1.4, pySHACL 0.30.1, jsonschema 4.26.0)
+## 시험한 경우
 
-| 사례 | JSON Schema | target coverage | 원본 SHACL | 분리 EventTime |
-|---|---|---|---|---|
-| 정상 ObjectEvent | 위반 없음 | 문서 1, 사건 1 | shape load error | 위반 없음, focus 1 |
-| eventTime 누락 | 위반 | 문서 1, 사건 1 | shape load error | 위반 1, focus 1 |
-| 잘못된 인라인 context | 위반 없음 | 대상 0 | shape load error (엔진 미실행) | 미평가 |
-| 잘못된 action | 위반 | 문서 1, 사건 1 | shape load error | 위반 없음, focus 1 |
-| 동일 ID의 반복 사건 | 별도 판정 | 선언 2, RDF 사건 1 | shape load error | 미평가 |
-| pin 밖의 context | 별도 판정 | 확장 불가 | shape load error (엔진 미실행) | 미평가 |
+rdflib 7.1.4, pySHACL 0.30.1, jsonschema 4.26.0으로 만들어 낸 문서를 검사한 결과입니다. `officialShacl`은 모두 `shape_load_error`입니다.
 
-테스트는 위 대조군과 digest 변경, 외부 context/import 거부를 검증한다. 독립적인 Apache Jena 결과는 이번 진단에서 확인하지 않았다. 실제 생산 문서/현장 인수검사는 별도이며, GS1 artefact의 새로운 판본이 나오면 pin과 알려진 결함을 별도 검토 후 갱신한다.
+| 문서 | `jsonSchema` | `coverage` | `isolatedEventTime` |
+|---|---|---|---|
+| 맞는 `ObjectEvent` 하나 | 위반 없음 | `count_match` | 위반 없음 |
+| `eventTime`이 없음 | 위반 | `count_match` | 위반 1건 |
+| `action`의 값이 틀림 | 위반 | `count_match` | 위반 없음 |
+| `@context`에 틀린 주소를 직접 적음 | 위반 없음 | `zero_targets` | 검사하지 않음 |
+| 같은 사건을 두 번 적음 | 비교하지 않음 | `partial_or_mismatch` | 검사하지 않음 |
+| 표에 없는 `@context` 주소 | 비교하지 않음 | `expansion_error` | 검사하지 않음 |
 
-기존 CI의 `verify-standards.py --download --examples` 단계도 원본 세 파일의 SHA-256을 확인하고 이 대조군을 실행합니다. 공식 전체 SHACL이 실패한 사실을 검증하는 것이지 전체 스키마 통과를 주장하지 않습니다. `--file`은 4 MiB 이하 일반 파일만 읽으며 중복 JSON 키와 비정상 숫자를 거절합니다.
+CI는 `python scripts/verify-standards.py --download --examples`로 세 파일을 받아 SHA-256을 확인하고 이 경우들을 다시 시험합니다. 직접 하려면 환경 변수 `EPCIS_SHACL_REFERENCES`에 파일을 저장한 폴더를 적고 `python test/test_shacl_diagnostic.py`를 실행하세요. 다른 SHACL 엔진(Apache Jena 등)이나 실제 회사의 문서로는 시험하지 않았습니다.
 
 <a id="shacl-ds"></a>
-## 다중 그래프 데이터셋 진단 (`--dataset`, v0.17.0)
+## 여러 문서를 함께 견주기 (`--dataset`)
 
-`--dataset` 옵션과 반복 `--file`을 주면 [SHACL-DS (`arXiv:2505.09198`)](https://arxiv.org/abs/2505.09198) 패턴에 따라 각 EPCIS 문서를 별도 명명 그래프(`urn:epcis:dataset:graph:0`, `1`, …)로 취급해 그래프 간 참조·모순 규칙을 오프라인으로 점검합니다. 기존 단일 파일(`--local` + 단일 `--file`) 동작과 종료 코드는 변경하지 않습니다.
+거래처마다 받은 파일을 함께 주면 파일 하나만 봐서는 보이지 않는 어긋남을 찾습니다. 파이썬만 있으면 되고, GS1의 파일이나 검사 엔진은 필요 없습니다.
 
 ```sh
-python scripts/verify-shacl.py --dataset --file partner-a.json --file partner-b.json
-python scripts/verify-shacl.py --dataset --local gs1-reference --file partner-a.json --file partner-b.json
+python scripts/verify-shacl.py --dataset --file kits/full/examples/epcis/r7.json --file kits/full/examples/epcis/r7-correction.json
 ```
 
-| 제약 코드 | 분류 | 뜻 |
-|---|---|---|
-| `CROSS_GRAPH_EVENT_CONFLICT` | 위반 (`exit 1`) | 같은 `eventID`가 서로 다른 명명 그래프에서 다른 본문으로 나타남 |
-| `CROSS_GRAPH_MISSING_ORIGINAL` | 위반 (`exit 1`) | `errorDeclaration`이 가리키는 원 사건이 데이터셋 어느 그래프에도 없음 |
-| `CROSS_GRAPH_DANGLING_CORRECTION` | 위반 (`exit 1`) | `correctiveEventIDs`가 가리키는 대체 사건이 데이터셋 어느 그래프에도 없음 |
-| `CROSS_GRAPH_CONTEXT_DRIFT` | 위반 (`exit 1`) | 같은 확장 접두사(`ext`·`x_*`)가 그래프마다 다른 네임스페이스 URI에 연결됨 |
-| `CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT` | 권고 (`advisories`) | 수령 사건의 EPC에 대응하는 출하 사건이 데이터셋에 없음(위반 아님) |
+이 두 예제는 어긋난 곳이 없어 0으로 끝납니다. `r7-correction.json`만 주면 취소한 원래 사건이 없으므로 `CROSS_GRAPH_MISSING_ORIGINAL`이 나오고 1로 끝납니다. 파일은 64개까지, 하나에 4 MiB까지 줍니다. 조회 결과 문서(`EPCISQueryDocument`)도 읽습니다.
 
-`--local`을 생략하면 외부 Python 패키지 없이 데이터셋 교차 규칙만 실행하고(`perGraphOfficialShacl: "not_requested"`), `--local`을 함께 주면 그래프별 고정 GS1 진단과 데이터셋 진단을 함께 수행합니다. 통과는 GS1 인증이나 실물 이동 증명이 아닙니다.
+`shaclDs`의 `violations`(위반)와 `advisories`(권고)에 다음 이름이 `constraint`로 나옵니다.
+
+| `constraint` | 무슨 일인가 | 결과 |
+|---|---|---|
+| `CROSS_GRAPH_EVENT_CONFLICT` | 한 `eventID`의 내용이나 오류 선언이 서로 다릅니다. 한 파일 안에서 다른 것도 찾습니다. 적는 방법만 다른 것은 세지 않지만, 저장소가 더한 필드가 한쪽에만 있으면 내용이 다른 것입니다. 다른 필드의 이름은 `fields`에 있습니다. | 위반 |
+| `CROSS_GRAPH_MISSING_ORIGINAL` | 오류 선언이 취소한 원래 사건이 어느 파일에도 없습니다. | 위반 |
+| `CROSS_GRAPH_DANGLING_CORRECTION` | 오류 선언이 가리키는 대체 사건이 어느 파일에도 없습니다. | 위반 |
+| `CROSS_GRAPH_CONTEXT_DRIFT` | 같은 접두사가 파일마다 다른 주소를 뜻합니다. 표준이 허용하는 일이지만, 문서를 하나로 합치기 전에 한쪽의 접두사를 바꾸세요. | 권고 |
+| `CROSS_GRAPH_RECEIPT_WITHOUT_SHIPMENT` | 받은 물건(`receiving`)을 보낸 기록(`shipping`, `departing`, `consigning`)이 없습니다. 물건을 담은 상자의 출하와 로트로 적은 출하까지 찾아본 결과입니다. 보낸 쪽에 출하 사건을 요청하세요. | 권고 |
+
+종료 코드는 위반이 없으면 0, 있으면 1, 점검하지 못한 것이 있으면 2입니다. 위반과 점검하지 못한 것이 함께 있어도 2이므로 두 목록을 모두 보세요. 점검하지 못한 이유는 `alerts`에 있습니다.
+
+| `alerts`의 `reason` | 무슨 일인가 |
+|---|---|
+| `DOCUMENT_NOT_READ` | EPCIS 문서가 아니거나 사건 목록이 없습니다. |
+| `NO_EVENTS` | 파일에 사건이 없습니다. |
+| `CONTEXT_NOT_READ` | `@context`에 EPCIS 2.0의 주소가 없습니다. GS1의 주소를 더하세요. |
+| `EVENT_NOT_READ` | 사건으로 읽을 수 없는 항목이 있거나, 물건, 업무 단계, 시각, 대체 사건의 번호(`correctiveEventIDs`)가 표준과 다른 모양입니다. 자리는 `path`에 있습니다. |
+| `IDENTIFIER_PREFIX_FROM_OTHER_DOCUMENT` | 이 파일이 선언하지 않은 접두사를 다른 파일이 선언했습니다. 그 접두사의 주소가 하나뿐이면 그 주소로 읽고 비교했습니다. 파일마다 접두사를 선언하세요. |
+| `IDENTIFIER_PREFIX_NOT_READ`, `UNDECLARED_PREFIX` | 번호나 회사가 정한 필드의 접두사를 다른 `@context` 주소가 정했을 수 있습니다. 이 도구는 주소를 내려받지 않으므로 적힌 글자 그대로 비교했습니다. 접두사를 파일에 선언하세요. |
+| `NO_EVENT_ID` | 번호(`eventID`)가 있는 사건이 하나도 없어, 같은 사건이 두 번 있는지 볼 수 없습니다. |
+
+`notices`는 참고 사항입니다. `ONE_DOCUMENT`는 문서를 하나만 준 것, `SAME_DOCUMENT_TWICE`는 내용이 같은 파일이 둘인 것, `NO_EVENT_IN_TWO_DOCUMENTS`는 두 문서에 함께 있는 사건이 없는 것입니다. `EVENT_WITHOUT_ID`는 번호가 없어 견주지 못한 사건이 있다는 뜻입니다. `RECEIPT_AT_ANOTHER_LEVEL`은 받은 쪽은 시리얼로, 보낸 쪽은 로트나 품목으로 적었다는(또는 그 반대라는) 뜻입니다.
+
+`--local gs1-reference`를 함께 주면 파일마다 위의 검사도 합니다. 지금은 GS1의 SHACL 파일을 읽지 못하므로 이때의 종료 코드는 2입니다.
+
+`ex:1`처럼 접두사로 적은 번호를 어느 파일도 선언하지 않았고 다른 `@context` 주소도 없으면, 다른 파일의 전체 주소와 같은 사건인지 이 검사로는 알 수 없고 알리지도 않습니다. 두 파일을 함께 `validate`에 넣으면 `IDENTIFIER_PREFIX_NOT_READ`로 묻습니다.
+
+다섯 규칙은 여러 그래프를 함께 검사하자는 제안인 [SHACL-DS](https://arxiv.org/abs/2505.09198)의 생각을 따라 파이썬으로 썼습니다. SHACL-DS 엔진을 돌리는 것은 아닙니다. 위반이 없어도 GS1 인증이나 물건이 실제로 움직였다는 증명은 아닙니다.

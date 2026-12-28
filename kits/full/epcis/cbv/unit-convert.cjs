@@ -13,6 +13,11 @@
 //      si = (value + offset) * multiplier
 //      target = si / targetMultiplier - targetOffset
 //    and are refused when allowAffine is false (mass-balance ratios).
+//  - A temperature below absolute zero is refused in both directions.
+//  - A result that a double cannot hold (Infinity, 0 for an amount that is not
+//    0, or so close to 0 that digits are lost) is refused.
+//  - C62 is a count of things unless the caller states that the number is a
+//    ratio (measurement: 'Dimensionless'): 5 pieces are not 500 percent.
 //  - Deprecated (Rec 20 status D, 71 codes) and marked-for-deletion (status X,
 //    309 codes) unit codes are surfaced explicitly for audit.
 
@@ -20,10 +25,11 @@ const { check, ProfileError } = require('../profile.cjs');
 const { validateDocument } = require('../validate.cjs');
 const unitTable = require('./unit-table.json');
 const convTable = require('./unit-conversions.json');
+const { unitStatus, retiredUnit } = require('./units.cjs');
 
 const DIMENSIONLESS_VECTOR = 'A0E0L0I0M0H0T0D1';
-const DEPRECATED_D = new Set(convTable.deprecatedCodes.D || []);
-const DEPRECATED_X = new Set(convTable.deprecatedCodes.X || []);
+// Below it a double has fewer than its 15 to 17 digits, in the end only one.
+const SMALLEST_IN_FULL = 2 ** -1022;
 const UNITS = Object.freeze(Object.assign(Object.create(null), convTable.units));
 
 // Explicit allowlist of additive extensive CBV physical measurements suitable
@@ -35,10 +41,12 @@ const EXTENSIVE_MEASUREMENTS = Object.freeze([
   'Mass', 'Volume', 'AmountOfSubstance', 'Area', 'Length', 'Time', 'Energy', 'ElectricCharge',
 ]);
 
+const UNIT_COUNT = Object.keys(UNITS).length;
 const UNIT_CONVERT_LIMITS = Object.freeze([
-  'Conversions cover only the 112 reviewed UN/CEFACT Rec 20 codes in unit-conversions.json using pinned QUDT conversionMultiplier and conversionOffset factors.',
+  'Conversions cover only the ' + UNIT_COUNT + ' reviewed UN/CEFACT Rec 20 codes in unit-conversions.json using pinned QUDT conversionMultiplier and conversionOffset factors.',
   'Same-dimension units that do not share a CBV MeasurementType (for example Energy JOU and Torque NU) are never converted.',
   'Cross-dimension conversions (for example mass KGM to volume LTR or count C62) require material density or pack ratios outside the unit table and fail closed.',
+  'A count (C62) becomes a percentage or a part-per ratio only when measurement Dimensionless is stated; temperatures below absolute zero are refused.',
   'Deprecated (D) and marked-for-deletion (X) status reflects the pinned 2022-02-01 Rec 20 snapshot, not a live UN/CEFACT lookup.',
 ]);
 
@@ -109,6 +117,14 @@ function sharedMeasurements(fromCode, toCode) {
   return a.measurements.filter(m => setB.has(m));
 }
 
+// The table lists C62 under Count and Dimensionless, P1 (percent), 59 (ppm) and
+// 61 (ppb) under Dimensionless only. Nothing in the data tells a count from a
+// ratio of one, so the caller has to say which it is.
+function countAsRatio(fromCode, toCode) {
+  const isCount = code => UNITS[code].measurements.includes('Count');
+  return isCount(fromCode) !== isCount(toCode);
+}
+
 function convertiblePeers(code, { allowAffine = true } = {}) {
   if (typeof code !== 'string' || !Object.hasOwn(UNITS, code)) return [];
   const entry = UNITS[code];
@@ -116,7 +132,7 @@ function convertiblePeers(code, { allowAffine = true } = {}) {
   return Object.keys(UNITS)
     .filter(other => other !== code &&
       (!UNITS[other].affine || allowAffine) &&
-      sharedMeasurements(code, other).length > 0)
+      sharedMeasurements(code, other).length > 0 && !countAsRatio(code, other))
     .sort();
 }
 
@@ -126,8 +142,7 @@ function auditUnitCode(code) {
     const entry = UNITS[code];
     return {
       code,
-      status: 'active-reviewed',
-      rec20Status: 'active',
+      ...unitStatus(code),
       dimension: entry.dimension,
       multiplier: entry.multiplier,
       offset: entry.offset,
@@ -136,36 +151,9 @@ function auditUnitCode(code) {
       convertibleWith: convertiblePeers(code),
     };
   }
-  if (DEPRECATED_D.has(code)) {
-    return {
-      code,
-      status: 'deprecated',
-      rec20Status: 'D',
-      dimension: null,
-      multiplier: null,
-      offset: null,
-      affine: null,
-      measurements: [],
-      convertibleWith: [],
-    };
-  }
-  if (DEPRECATED_X.has(code)) {
-    return {
-      code,
-      status: 'marked-for-deletion',
-      rec20Status: 'X',
-      dimension: null,
-      multiplier: null,
-      offset: null,
-      affine: null,
-      measurements: [],
-      convertibleWith: [],
-    };
-  }
   return {
     code,
-    status: 'unreviewed',
-    rec20Status: null,
+    ...unitStatus(code),
     dimension: null,
     multiplier: null,
     offset: null,
@@ -188,7 +176,7 @@ function canConvert(fromCode, toCode, options = {}) {
   if (options.measurement !== undefined) {
     return shared.includes(options.measurement);
   }
-  return true;
+  return !countAsRatio(fromCode, toCode);
 }
 
 function convertUnit(value, fromCode, toCode, options = {}) {
@@ -199,13 +187,9 @@ function convertUnit(value, fromCode, toCode, options = {}) {
 
   for (const [field, code] of [['from', fromCode], ['to', toCode]]) {
     if (!Object.hasOwn(UNITS, code)) {
-      if (DEPRECATED_D.has(code)) {
-        throw new ProfileError(field, `unit code ${code} is deprecated in UN/CEFACT Rec 20 (status D)`, 'DEPRECATED_UNIT');
-      }
-      if (DEPRECATED_X.has(code)) {
-        throw new ProfileError(field, `unit code ${code} is marked for deletion in UN/CEFACT Rec 20 (status X)`, 'DEPRECATED_UNIT');
-      }
-      throw new ProfileError(field, `unit code ${code} is outside the 112 reviewed conversion table entries`, 'UNKNOWN_UNIT');
+      const retired = retiredUnit(code);
+      if (retired) throw new ProfileError(field, retired, 'DEPRECATED_UNIT');
+      throw new ProfileError(field, `unit code ${code} is outside the ${UNIT_COUNT} reviewed conversion table entries`, 'UNKNOWN_UNIT');
     }
   }
 
@@ -225,6 +209,11 @@ function convertUnit(value, fromCode, toCode, options = {}) {
   if (options.measurement !== undefined && !shared.includes(options.measurement)) {
     throw new ProfileError('measurement',
       `units ${fromCode} and ${toCode} are not both reviewed under measurement ${options.measurement}`,
+      'INCOMPATIBLE_MEASUREMENT');
+  }
+  if (options.measurement === undefined && countAsRatio(fromCode, toCode)) {
+    throw new ProfileError('to',
+      `${fromCode} -> ${toCode} would turn a count into a ratio; state the measurement Dimensionless if the value is a ratio of one`,
       'INCOMPATIBLE_MEASUREMENT');
   }
   if (!allowAffine && (from.affine || to.affine)) {
@@ -305,6 +294,20 @@ function convertUnit(value, fromCode, toCode, options = {}) {
 
   if (Object.is(converted, -0)) converted = 0;
   if (Object.is(siValue, -0)) siValue = 0;
+  // siValue is in kelvin here. It is exact for every accepted temperature unit,
+  // so -273.15 CEL and -459.67 FAH are exactly zero and still allowed.
+  if (from.measurements.includes('Temperature') && siValue < 0) {
+    throw new ProfileError('value', `${value} ${fromCode} is below absolute zero`, 'BELOW_ABSOLUTE_ZERO');
+  }
+  // Beyond the range of a double an amount would come out as Infinity, or as 0
+  // although it is there. A temperature may really become 0.
+  // Shortly above 0 it loses digits first: 3e-321 g would be 5e-324 kg.
+  for (const result of [converted, siValue]) {
+    const small = result === 0 ? value !== 0 && !from.measurements.includes('Temperature') : Math.abs(result) < SMALLEST_IN_FULL && result !== value;
+    if (Number.isFinite(result) && !small) continue;
+    throw new ProfileError('value', `${value} ${fromCode} is too ${small ? 'small' : 'large'} to convert: the result would come out as ${result}` +
+      (small && result ? ' with digits lost' : ''), 'OUT_OF_RANGE');
+  }
 
   return {
     schema: 'epcis/unit-conversion/1.0',
@@ -379,11 +382,13 @@ function auditUnitCodes(codes) {
 function auditDocumentUnits(documents) {
   check(Array.isArray(documents) && documents.length > 0, 'documents', 'supply at least one EPCIS document', 'InvalidInput');
   const occurrences = [];
+  let read = 0;
   const add = (code, eventID, field) => {
     occurrences.push({ eventID, field, ...auditUnitCode(code) });
   };
   for (const doc of documents) {
     const events = validateDocument(doc, true);
+    read += events.length;
     for (const ev of events) {
       for (const listName of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
         (ev[listName] || []).forEach((q, idx) => {
@@ -402,8 +407,9 @@ function auditDocumentUnits(documents) {
   return {
     schema: 'epcis/unit-audit/1.0',
     mode: 'documents',
-    ok: !hasDeprecated,
-    reviewRequired: hasDeprecated || summary.unreviewed > 0,
+    ok: read ? !hasDeprecated : null,
+    reviewRequired: !read || hasDeprecated || summary.unreviewed > 0,
+    ...(read ? {} : { alerts: [{ reason: 'NO_EVENTS', detail: 'there is no event in the input, so no unit was looked at' }] }),
     total: occurrences.length,
     summary,
     occurrences,

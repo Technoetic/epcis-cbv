@@ -140,6 +140,8 @@ test('T15 judges every connection, and says so when it cannot read one', () => {
   table([
     ['T15', 'pass', 'limit in the call', py("psycopg.connect(os.environ['A'], connect_timeout=5)")],
     ['T15', 'fail', 'the second call has none', py("a = psycopg.connect(os.environ['A'], connect_timeout=5)\nb = psycopg.connect(os.environ['B'])")],
+    ['T15', 'fail', 'a bracket in a string of the call before', py("a = psycopg.connect('options=(')\nb = psycopg.connect(DSN, connect_timeout=T)")],
+    ['T15', 'pass', 'a bracket in a string of the same call', py("psycopg.connect('options=)', connect_timeout=T)")],
     ['T15', 'fail', 'only a parameter has that name', py('def go(dsn, connect_timeout: int = 5):\n    return psycopg.connect(dsn)')],
     ['T15', 'pass', 'limit in the connection text', py("DSN = 'host=db connect_timeout=5'\npsycopg.connect(DSN)")],
     ['T15', 'not_checked', 'JavaScript pool without a visible limit', [F('src/db.js', "const { Pool } = require('pg');\nnew Pool({ connectionString: process.env.DSN });")]],
@@ -148,8 +150,12 @@ test('T15 judges every connection, and says so when it cannot read one', () => {
 });
 
 const wal = "import os, sqlite3\nos.makedirs('d', exist_ok=True)\nc = sqlite3.connect('d/x')\nc.execute('PRAGMA journal_mode = WAL')\nc.execute('PRAGMA busy_timeout = 5000')\nc.execute('BEGIN IMMEDIATE')";
+const two = (first, second) => `import os, sqlite3\nos.makedirs('d', exist_ok=True)\nc = sqlite3.connect('d/x'${first})\nc.execute('PRAGMA journal_mode = WAL')\nc.execute('BEGIN IMMEDIATE')\nd = sqlite3.connect('d/x'${second})`;
 const parent = 'CREATE TABLE prod.log (id int, at timestamptz) PARTITION BY RANGE (at);\n';
 const calibration = 'CREATE TABLE master.equipment_calibrations (equip_id bigint, valid_period tstzrange);\n';
+const SHIPPED = 'CREATE TABLE mes.shipments (shipment_id uuid, customer_name text);\n';
+const SHIPPED_LOTS = 'CREATE TABLE mes.shipment_lots (shipment_id uuid, lot_id uuid, shipped_qty numeric, uom text, handling_unit_no text);\n';
+const delivered = (columns) => `CREATE TABLE sales.deliveries (id int, customer_id int);\nCREATE TABLE sales.delivery_lines (delivery_id int, ${columns});`;
 const swap = (insert) => `WITH unmounted AS (UPDATE trace.unit_genealogy SET link_status = 'UNMOUNTED' WHERE edge_id = 1 RETURNING *) INSERT INTO trace.unit_genealogy (parent_unit_id) ${insert};`;
 const tenant = (using) => `CREATE TABLE lots (id bigint, site_id int);\nALTER TABLE ONLY lots ENABLE ROW LEVEL SECURITY;\nALTER TABLE lots\n  FORCE ROW LEVEL SECURITY;\nCREATE POLICY p ON lots USING (${using});\n`;
 const SITE = "site_id = NULLIF(current_setting('app.site_id', true), '')::int";
@@ -176,6 +182,33 @@ test('T16 follows the loops of an installation script and knows who can log in',
   ]);
 });
 
+// What pg_dump writes: owners and rights, but no roles. With --no-owner only the rights are left.
+const dumped = ({ roles = '', owner = true, wide = 'prod.log_default', to = 'owner_role', grants = 'GRANT SELECT ON TABLE prod.log TO app_role;' }) => `${roles}
+CREATE TABLE prod.log (id int, plant_id int, at date) PARTITION BY RANGE (at);\nCREATE TABLE prod.log_default (id int, plant_id int, at date);
+${owner ? 'ALTER TABLE prod.log OWNER TO owner_role;\nALTER TABLE prod.log_default OWNER TO owner_role;' : ''}
+ALTER TABLE ONLY prod.log ATTACH PARTITION prod.log_default DEFAULT;
+CREATE POLICY plant ON prod.log TO app_role, owner_role USING ${PLANT};\nCREATE POLICY plant ON prod.log_default TO app_role, owner_role USING ${PLANT};
+CREATE POLICY wide ON ${wide} TO ${to} USING (true);
+ALTER TABLE prod.log ENABLE ROW LEVEL SECURITY;\nALTER TABLE ONLY prod.log FORCE ROW LEVEL SECURITY;
+ALTER TABLE prod.log_default ENABLE ROW LEVEL SECURITY;\nALTER TABLE ONLY prod.log_default FORCE ROW LEVEL SECURITY;
+${grants}`;
+
+test('T16 does not guess whether the owner in a dump can log in', () => {
+  table([
+    ['T16', 'not_checked', 'the owner, and no roles', dumped({})],
+    ['T16', 'not_checked', 'no owner either: everybody else has rights', dumped({ owner: false })],
+    ['T16', 'not_checked', 'the owner, on the whole table', dumped({ wide: 'prod.log' })],
+    ['T16', 'pass', 'the roles are there', dumped({ roles: 'CREATE ROLE owner_role NOLOGIN;\nCREATE ROLE app_role LOGIN;' })],
+    ['T16', 'fail', 'the owner can log in', dumped({ roles: 'CREATE ROLE owner_role LOGIN;\nCREATE ROLE app_role LOGIN;' })],
+    ['T16', 'fail', 'the application', dumped({ to: 'app_role' })],
+    ['T16', 'fail', 'the application next to the owner', dumped({ to: 'app_role, owner_role' })],
+    ['T16', 'fail', 'everybody', dumped({ to: 'PUBLIC' })],
+    ['T16', 'fail', 'the application, and no owners', dumped({ owner: false, to: 'app_role' })],
+    ['T16', 'fail', 'no owners, on the whole table', dumped({ owner: false, wide: 'prod.log' })],
+    ['T16', 'fail', 'neither owners nor rights', dumped({ owner: false, grants: '' })],
+  ]);
+});
+
 test('the other controls read other spellings of the same thing', () => {
   table([
     ['T01', 'fail', 'WITHOUT OVERLAPS over two lines', 'CREATE TABLE r (id int, p tstzrange, PRIMARY KEY (id, p WITHOUT\n OVERLAPS));'],
@@ -193,6 +226,15 @@ test('the other controls read other spellings of the same thing', () => {
     ['T07', 'fail', 'gone with its column', `${calibration}ALTER TABLE master.equipment_calibrations ADD EXCLUDE USING gist (equip_id WITH =, valid_period WITH &&);\nALTER TABLE master.equipment_calibrations DROP COLUMN valid_period;`, 'full'],
     ['T08', 'pass', 'quoted names', 'CREATE TABLE "mes"."shipments" (id int); CREATE TABLE "mes"."shipment_units" (id int);', 'full'],
     ['T08', 'fail', 'names only in a string', "CREATE TABLE mes.x (id int); SELECT 'mes.shipments mes.shipment_units';", 'full'],
+    ['T08', 'fail', 'lots alone say nothing about units', `${SHIPPED}${SHIPPED_LOTS}`, 'full'],
+    ['T08', 'fail', 'the units are dropped, the lots stay', `${SHIPPED}CREATE TABLE mes.shipment_units (shipment_id uuid, unit_id uuid);\n${SHIPPED_LOTS}DROP TABLE mes.shipment_units;`, 'full'],
+    ['T08', 'pass', 'own table with a serial', delivered('serial_no text'), 'full'],
+    ['T08', 'pass', 'own table with a unit ID', delivered('product_unit_id uuid'), 'full'],
+    ['T08', 'fail', 'a price per unit names no product', delivered('item text, qty numeric, unit_price numeric'), 'full'],
+    ['T08', 'fail', 'a unit of measure names no product', delivered('item text, qty numeric, unit text'), 'full'],
+    ['T08', 'fail', 'a box names no product', delivered('handling_unit_id int'), 'full'],
+    ['T08', 'pass', 'unknown project with a serial', delivered('serial_no text')],
+    ['T08', 'not_checked', 'unknown project with a price per unit', delivered('item text, qty numeric, unit_price numeric')],
     ['T10', 'pass', 'SELECT FROM unmounted', swap('SELECT parent_unit_id FROM unmounted')],
     ['T10', 'fail', 'no guard', swap('VALUES (1)')],
     ['T11', 'fail', 'pg_try_advisory_lock', 'SELECT pg_try_advisory_lock(1);'],
@@ -203,6 +245,11 @@ test('the other controls read other spellings of the same thing', () => {
     ['T13', 'pass', 'warning in a comment', py("# never SET LOCAL app.plant_id = %s\ncur.execute(\"SELECT set_config('app.plant_id', %s, true)\", (p,))")],
     ['T14', 'pass', 'all four', py(wal)],
     ['T14', 'fail', 'busy_timeout = 0', py(wal.replace('5000', '0'))],
+    ['T14', 'pass', 'each connection with its own time', py(two(', timeout=5', ', timeout=5'))],
+    ['T14', 'fail', 'only the second connection has a time', py(two('', ', timeout=5'))],
+    ['T14', 'pass', 'one argument per line', py(two('', '').replace(/'d\/x'/g, "\n    'd/x',\n    timeout=30,\n"))],
+    ['T14', 'pass', 'the second connection with one argument per line', py(two(', timeout=30', ',\n    timeout=30,\n'))],
+    ['T14', 'fail', 'PRAGMA on the first connection only', py(`${wal}\nd = sqlite3.connect('d/x', timeout=0)`)],
     ['T14', 'fail', 'module under another name', py("import sqlite3 as db\nc = db.connect('x')\nc.execute('INSERT INTO t VALUES (1)')")],
     ['T14', 'not_checked', 'SQLite in JavaScript', [F('src/buffer.js', "require('better-sqlite3')('x').exec('INSERT INTO q VALUES (1)');")]],
     ['T16', 'pass', 'own names, sound', tenant(SITE)],

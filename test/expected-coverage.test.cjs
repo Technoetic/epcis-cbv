@@ -12,7 +12,7 @@ const event = (n, changes = {}) => ({
   eventTime: T0, eventTimeZoneOffset: '+00:00', recordTime: RID, ...changes,
 });
 const doc = (...events) => ({ '@context': [PINNED], type: events.length ? 'EPCISDocument' : 'EPCISQueryDocument', schemaVersion: '2.0',
-  creationDate: T1, epcisBody: events.length ? { eventList: events } : { queryResults: { resultsBody: { eventList: [] } } } });
+  creationDate: T1, epcisBody: events.length ? { eventList: events } : { queryResults: { queryName: 'q', resultsBody: { eventList: [] } } } });
 const scope = (changes = {}) => ({ id: 'expected-1', plant: 'plant-1', lot: LOT, eventType: 'ObjectEvent',
   bizStep: 'shipping', window: { ge: T0, lt: T1 }, expectedCount: 1, ...changes });
 const source = (index, changes = {}) => ({ id: 'file-' + index, plant: 'plant-1', documentIndex: index, ...changes });

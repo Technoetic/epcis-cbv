@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psycopg
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "kits" / "full" / "edge"))
@@ -59,21 +59,73 @@ def flush(dsn, payloads, barrier=None):
         return report, [r[0] for r in reasons]
 
 
+def verify_connection_strings():
+    """The security check has to read a connection string the way libpq reads it."""
+    passwords = ("", ":plain", ":pa#ss", ":7#x", ":pa?ss", ":pa[1]", ":a:b", ":a,b", ":a=b&c", ":%2F%40", ":a/b", ":a@b")
+    places = ("127.0.0.1", "db.example.com:6432", "[::1]:5432", "[::1", "[]", "[::1]x", "", "localhost,db.example.com:1",
+              "localhost%2Cdb.example.com", ",", "%2Ftmp", "db.example.com:x")
+    tails = ("", "/", "/mes", "?sslmode=verify-full", "/mes?host=db.example.com&sslmode=verify-ca", "/mes#x?sslmode=prefer",
+             "/mes?hostaddr=192.0.2.7&ssl=true", "/mes?sslmode=require&", "/mes?sslmode", "/mes?sslmode=a=b",
+             "/mes?sslmode=verify-full&&host=x", "/mes?service=plant", "/mes?host=%2Ftmp")
+    strings = [f"postgresql://edge{password}@{place}{tail}" for password in passwords for place in places for tail in tails]
+    strings += ["postgresql://", "postgres:///mes", "postgresql://:1#x@db.example.com/mes", "postgresql://a?b=c@d&host=x",
+                "host = 'db.example.com'  sslmode=verify-full", "host='a\\'b' password='x y'", "host=", "mes", "host='a"]
+    both, differences = 0, []
+    for text in strings:
+        try:
+            theirs = conninfo_to_dict(text)
+        except psycopg.ProgrammingError:
+            continue  # no connection can come from it, whatever the check says
+        try:
+            ours = edge._dsn_parameters(text)
+        except edge.InsecureConnection:
+            # Only addresses that cannot be meant as libpq reads them may be refused here: a port that is
+            # not a number, or a second "@", because libpq ends the password at the first one.
+            if text.partition("://")[2].partition("/")[0].count("@") < 2 \
+                    and str(theirs.get("port", "0")).replace(",", "").isdigit():
+                differences.append(f"{text} is refused, although libpq reads it")
+            continue
+        both += 1
+        differences += [f"{key} of {text}: {ours.get(key)!r} and {theirs.get(key)!r}"
+                        for key in ("host", "hostaddr", "sslmode", "service") if ours.get(key) != theirs.get(key)]
+    check(not differences, f"{len(differences)} connection strings are not read like libpq: " + "; ".join(differences[:20]))
+    check(both > 500, "too few connection strings compared")
+
+
+def verify_refusals(dsn):
+    """One row the server refuses must not hold up the others, and the refusal needs a reason."""
+    good, unknown_plant, too_long = scan(), dict(scan(), plant_id=32000), scan()
+    with closing(edge.init_sqlite_buffer(":memory:")) as queue:
+        for item in (too_long, good, unknown_plant):
+            edge.enqueue_local(queue, item)
+        # Skip the local check to see that the server enforces the same limit.
+        queue.execute("UPDATE pending_measurements SET test_step_code=? WHERE meas_id=?", ("x" * 49, too_long["meas_id"]))
+        original, edge.TEXT_LIMITS = edge.TEXT_LIMITS, {}
+        try:
+            total, errors = edge.run_once(queue, pg_dsn=dsn)
+        finally:
+            edge.TEXT_LIMITS = original
+        check(total == (1, 0, 0, 2) and not errors, "refused rows set aside")
+        kept = dict(queue.execute("SELECT meas_id, sqlstate FROM rejected").fetchall())
+        check(kept == {too_long["meas_id"]: "22001", unknown_plant["meas_id"]: "23503"}, "refusal reasons")
+
+
 def verify_edge(db, dsn):
     base = scan()
     changed = dict(base, measurements={"v": 22})
     shifted = dict(changed, measured_at="2027-01-01T00:00:01Z")
     retry = dict(base, measured_at="2027-01-01T08:59:59+09:00", measurements={"a": [1, 2], "v": 12})
-    check(flush(dsn, [base]) == ((1, 0, 0), []), "insert")
-    check(flush(dsn, [retry]) == ((0, 1, 0), []), "replay")
+    check(flush(dsn, [base]) == ((1, 0, 0, 0), []), "insert")
+    check(flush(dsn, [retry]) == ((0, 1, 0, 0), []), "replay")
     other = scan()
-    check(flush(dsn, [changed, other]) == ((1, 0, 1), ["PAYLOAD_CONFLICT"]), "mixed batch")
-    check(flush(dsn, [shifted, other]) == ((0, 1, 1), ["TIME_CONFLICT"]), "cross-month conflict")
+    check(flush(dsn, [changed, other]) == ((1, 0, 1, 0), ["PAYLOAD_CONFLICT"]), "mixed batch")
+    check(flush(dsn, [shifted, other]) == ((0, 1, 1, 0), ["TIME_CONFLICT"]), "cross-month conflict")
     check(db.execute("SELECT measurements->>'v' FROM trace.test_measurements WHERE meas_id=%s",
                      (base["meas_id"],)).fetchall() == [("12",)], "original protected")
     # Simulate a detached fact. Its permanent receipt must still prevent reinsertion.
     db.execute("DELETE FROM trace.test_measurements WHERE meas_id=%s", (other["meas_id"],))
-    check(flush(dsn, [other]) == ((0, 0, 1), ["ORIGINAL_UNAVAILABLE"]), "cold original")
+    check(flush(dsn, [other]) == ((0, 0, 1, 0), ["ORIGINAL_UNAVAILABLE"]), "cold original")
+    verify_refusals(dsn)
     # App roles cannot alter accepted facts or manufacture a receipt on their own.
     for sql in ("UPDATE trace.test_measurements SET overall_pass=false",
                 "INSERT INTO trace.ingest_receipts SELECT * FROM trace.ingest_receipts"):
@@ -99,7 +151,7 @@ def verify_races(db, dsn, edge_dsn):
         with ThreadPoolExecutor(max_workers=2) as pool:
             tasks = [pool.submit(flush, edge_dsn, [event], barrier) for event in (winner, other)]
             totals = tuple(map(sum, zip(*(task.result(timeout=25)[0] for task in tasks))))
-        check(totals == ((1, 1, 0) if mode == "same" else (1, 0, 1)), "concurrent " + mode)
+        check(totals == ((1, 1, 0, 0) if mode == "same" else (1, 0, 1, 0)), "concurrent " + mode)
         check(db.execute("SELECT count(*) FROM trace.test_measurements WHERE meas_id=%s",
                          (winner["meas_id"],)).fetchone() == (1,), "one measurement across months")
 
@@ -182,6 +234,7 @@ def main():
     edge_dsn = make_conninfo(dsn, options="-c role=edge_ingest_rw -c statement_timeout=10000")
     with tempfile.TemporaryDirectory() as tmp, psycopg.connect(dsn, autocommit=True) as db:
         os.environ["HYPOTHESIS_STORAGE_DIRECTORY"] = tmp
+        verify_connection_strings()
         verify_edge(db, edge_dsn)
         verify_races(db, dsn, edge_dsn)
         verify_histories(db)

@@ -105,6 +105,11 @@ test('an older log stays readable and says that its times are not protected', ()
   assert.deepEqual([grown.schema, grown.entries[2].leafHash], ['epcis/transparency-log/1.0', named(leaf('{"n":3}'))]);
   const proof = transparencyConsistencyProof(grown, 2);
   assert.equal(verifyTransparencyConsistency(2, old.rootHash, 3, grown.rootHash, proof).consistent, true);
+  // One wrong size or one wrong root in the proof is enough to refuse it.
+  for (const [change, code] of [[{ oldSize: 1 }, 'SIZE_MISMATCH'], [{ newSize: 4 }, 'SIZE_MISMATCH'], [{ oldRoot: grown.rootHash }, 'ROOT_MISMATCH'], [{ newRoot: old.rootHash }, 'ROOT_MISMATCH']]) {
+    const wrong = verifyTransparencyConsistency(2, old.rootHash, 3, grown.rootHash, { ...proof, ...change });
+    assert.deepEqual([wrong.valid, codes(wrong)], [false, [code]], JSON.stringify(change));
+  }
 });
 
 test('an entry of an old log cannot be passed off as one with a protected time', () => {
@@ -135,4 +140,14 @@ test('a proof holds at most 64 hashes', () => {
   assert.match(receipt.errors[0].detail, /holds 65 hashes, at most 64/);
   const proof = { ...transparencyConsistencyProof(plain, 2), consistencyPath: long };
   assert.equal(verifyTransparencyConsistency(2, proof.oldRoot, 3, proof.newRoot, proof).errors[0].code, 'INVALID_CONSISTENCY_PATH');
+});
+
+test('a log that could not be read again is not made', () => {
+  const nested = levels => { let x = { v: 1 }; while (--levels) x = { n: x }; return x; };
+  const { parseJSON } = require('../kits/full/epcis/input.cjs');
+  const deep = createTransparencyLog([nested(45)], { timestamp: TIME });
+  assert.deepEqual(parseJSON(Buffer.from(JSON.stringify(deep, null, 2))), JSON.parse(JSON.stringify(deep)));
+  assert.throws(() => createTransparencyLog([nested(46)], { timestamp: TIME }), { code: 'InvalidInput', message: /nested more than 45 levels/ });
+  // Many entries on one level are no depth.
+  assert.equal(createTransparencyLog([{ list: Array(200000).fill(0) }], { timestamp: TIME }).entries.length, 1);
 });

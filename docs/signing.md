@@ -7,7 +7,7 @@
 | 보낸 파일이 바뀌지 않았음을 확인하게 하기 | [서명](#sign) |
 | 기록을 나중에 끼워 넣거나 지우지 않았음을 보이기 | [투명성 로그](#log) |
 | 로트·일련번호를 숨긴 채 사건만 넘기기 | [가리기](#mask) |
-| 서명을 깨뜨리지 않고 일부 필드만 가려 넘기기 | [SD-JWT 선택적 공개](#sd-jwt) |
+| 서명을 유지한 채 일부 필드만 빼고 넘기기 | [일부만 보여 주기](#sd-jwt) |
 
 명령은 플러그인 루트에서 실행합니다. **Windows PowerShell 5.1에서는 `>` 대신 [Out-File로 저장](results.md#save)하세요.** 예제의 `did:web:example.org`는 여러분 회사의 식별자로 바꿉니다.
 
@@ -88,13 +88,14 @@ node scripts/epcis.cjs dte verify --file dte.json --verify-key ../my-keys/signin
 | 서명한 뒤에 누군가 `@context`를 덧붙임 | `CONTEXT_ADDED_AFTER_SIGNING` | 0, 검토 필요 |
 | 폐지 목록 주소(`credentialStatus`)가 있는데 확인하지 않음 | `CREDENTIAL_STATUS_NOT_CHECKED` | 0, 검토 필요 |
 | 검증 기록에 적힌 판정이 불합격 | `RECORDED_VERDICT_FAILED` | 0, 검토 필요 |
+| 검증 기록이 사건이 없는 문서에 관한 것 | `RECORDED_VERDICT_EMPTY` | 0, 검토 필요 |
 | 검증 기록을 원본과 비교하지도, 서명을 확인하지도 못함 | `RECEIPT_NOT_CONFIRMED` | 0, 검토 필요 |
 | 가린 검증 기록을 둘러싼 보고서를 비밀값 없이 확인함 | `REPORT_NOT_COMPARED` | 0, 검토 필요 |
 | 판정에 적힌 숫자가 원본으로 다시 계산한 값과 다름 | `JUDGMENT_CONTENTS_DIFFER` | 2 |
 | 서명을 확인하지 못한 판정을 다시 계산하지도 못함 | `JUDGMENT_NOT_RECALCULATED` | 검토 필요, 코드는 `status`를 따름 |
 | 판정이 기본 프로파일의 이름을 쓰는데 결정이 다름 | `PROFILE_NAME_TAKEN` | 검토 필요, 코드는 `status`를 따름 |
 
-`KEY_OWNER_NOT_STATED`, `SIGNATURE_NOT_CHECKED`, `CONTEXT_ADDED_AFTER_SIGNING`, `CREDENTIAL_STATUS_NOT_CHECKED`, `RECEIPT_NOT_CONFIRMED`, `REPORT_NOT_COMPARED`가 나오면 `authenticated`가 `false`이므로 `--require-authenticated`를 주면 종료 코드 2입니다. `RECORDED_VERDICT_FAILED`는 서명이 아니라 기록에 적힌 판정을 말하므로 `authenticated`를 바꾸지 않습니다.
+`KEY_OWNER_NOT_STATED`, `SIGNATURE_NOT_CHECKED`, `CONTEXT_ADDED_AFTER_SIGNING`, `CREDENTIAL_STATUS_NOT_CHECKED`, `RECEIPT_NOT_CONFIRMED`, `REPORT_NOT_COMPARED`가 나오면 `authenticated`가 `false`이므로 `--require-authenticated`를 주면 종료 코드 2입니다. `RECORDED_VERDICT_FAILED`와 `RECORDED_VERDICT_EMPTY`는 서명이 아니라 기록에 적힌 판정을 말하므로 `authenticated`를 바꾸지 않습니다. 위 표에 없는 이름은 [결과 읽는 법](results.md#signature)에서 찾으세요.
 
 **덧붙은 `@context`.** `@context`는 필드 이름이 무엇을 뜻하는지 정합니다. W3C 규칙은 서명한 목록 뒤에 다른 것이 붙어도 서명을 맞는 것으로 봅니다. 그래서 `signature`는 `verified`이지만, 덧붙은 부분은 서명한 사람의 말이 아니므로 파일 전체를 믿지 않습니다. 보낸 쪽에서 원래 파일을 다시 받으세요.
 
@@ -185,7 +186,7 @@ node scripts/epcis.cjs dte prove --masked masked.json --original kits/full/examp
 | 가린 파일만 | 사건의 순서, 종류, 시각, 수량을 봅니다. 같은 물건이 여러 사건에 나오는 것은 압니다. | 어느 로트인지 알아내거나 짐작한 번호가 맞는지 시험하기 |
 | 가린 파일과 비밀값 | 자기가 아는 번호가 들어 있는지 `dte prove`로 확인합니다. | 모르는 번호를 되돌려 읽기. 다만 짐작한 번호는 하나씩 시험할 수 있습니다. |
 
-- `dte prove`의 `matches`는 두 곳에 다 있는 식별자이고 `unmatched`는 가린 파일에 없는 식별자입니다. `linked: true`는 하나라도 맞았다는 뜻입니다. 물건이나 사건이 맞았는지는 `goodsOrEventMatched`에 있습니다. 장소와, 로트도 일련번호도 없는 품목 번호(GTIN)는 물건으로 치지 않습니다. 다른 납품에도 똑같이 나오기 때문입니다. `--original`로 준 문서와 장소, 거래처, 주문 번호, 품목 번호 따위만 같으면 `NO_GOODS_OR_EVENT_MATCHED`로 알립니다. 종료 코드는 0입니다.
+- `dte prove`의 `matches`는 두 곳에 다 있는 식별자이고 `unmatched`는 가린 파일에 없는 식별자입니다. `linked: true`는 하나라도 맞았다는 뜻입니다. `--uri`로 번호를 줄 때는 원본에 적힌 글자 그대로 주세요. 원본에 `ext:unit1`로 적힌 번호를 전체 주소로 주면 `unmatched`로 나옵니다. 물건이나 사건이 맞았는지는 `goodsOrEventMatched`에 있습니다. 장소와, 로트도 일련번호도 없는 품목 번호(GTIN)는 물건으로 치지 않습니다. 다른 납품에도 똑같이 나오기 때문입니다. `--original`로 준 문서와 장소, 거래처, 주문 번호, 품목 번호 따위만 같으면 `NO_GOODS_OR_EVENT_MATCHED`로 알립니다. 종료 코드는 0입니다.
 - 비밀값은 개인키처럼 보관합니다. 잃어버리면 가린 파일을 확인할 수 없으므로 원본을 새 비밀값으로 다시 가려야 합니다.
 - 비밀값을 받은 사람은 가린 번호를 시험할 수 있으므로 **거래처마다 다른 비밀값**을 만드세요. 같은 비밀값으로 가린 파일끼리는 같은 물건을 서로 이어 볼 수 있습니다.
 - 당사자를 해시 대신 공개해도 되는 식별자로 바꾸려면 `--party-map 내-대응표.json`을 줍니다. `{"<장소나 회사 주소>": "did:web:example.com"}` 형식입니다.
@@ -211,17 +212,65 @@ node scripts/epcis.cjs contracts verifyReceipt --receipt receipt-only.json --ver
 쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0140)에 있습니다.
 
 <a id="sd-jwt"></a>
-## 6. SD-JWT 선택적 공개 (`dte sd-sign` · `sd-disclose` · `sd-verify`)
+## 6. 서명을 유지한 채 일부만 보여 주기 (SD-JWT)
 
-`dte mask`는 필드를 가리면 원래 서명이 깨집니다. **v0.17.0**의 RFC 9901 SD-JWT 명령은 발행자가 각 민감 필드의 솔트 SHA-256 다이제스트(`_sd`)를 Ed25519 JWS로 서명해 두므로, 중개자가 개인키 없이 선택한 필드만 빼고 전달해도 받는 쪽에서 발행자 서명을 오프라인으로 검증할 수 있습니다.
+`dte mask`로 필드를 가리면 원래 서명이 깨집니다. 아래 세 명령은 처음 서명한 회사의 서명을 그대로 둔 채 일부 필드를 빼고 넘기게 합니다. 서명할 때 필드마다 값 대신 해시를 넣고 값은 따로 붙여 두므로, 넘기는 쪽은 보여 주기 싫은 값만 떼어 내면 됩니다. 받는 쪽은 인터넷 없이 서명과 값을 확인합니다. 형식은 [RFC 9901](https://www.rfc-editor.org/rfc/rfc9901)입니다.
 
 ```sh
 node scripts/epcis.cjs dte sd-sign --file kits/full/examples/epcis/r7.json --id https://example.org/credentials/sd-r7 --issuer did:web:example.org --issuer-name "Example Org" --valid-from 2026-12-26T00:00:00Z --valid-until 2036-12-26T00:00:00Z --sign-key ../my-keys/signing-key.pem --verification-method did:web:example.org#key-1 --decoys 2 > sd-issued.json
-node scripts/epcis.cjs dte sd-disclose --file sd-issued.json --hide bizLocation --hide sourceList > sd-redacted.json
+node scripts/epcis.cjs dte sd-disclose --file sd-issued.json --hide bizTransactionList > sd-redacted.json
 node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/examples/epcis/r7.json --verify-key ../my-keys/signing-key.pub.pem --key-owner did:web:example.org --require-authenticated
 ```
 
-- **기본 선택적 공개 필드**: `readPoint`, `bizLocation`, `sourceList`, `destinationList`, `bizTransactionList`, `ilmd`, `sensorElementList`, `certificationInfo`, 그리고 `ext:`/`x_*:` 확장 필드입니다. `--disclose-field <이름>`(반복 가능) 또는 `--disclose-all`로 대상을 바꿀 수 있고, `--decoys N`(0~16)으로 사건당 미끼 다이제스트를 넣어 가린 필드 수를 흐릴 수 있습니다.
-- **발췌(`sd-disclose`)**: 개인키가 필요 없습니다. `--reveal <필드>`(유지할 필드만 지정, `*`는 전체, `event[0].readPoint`처럼 특정 사건 지정 가능) 또는 `--hide <필드>`(가릴 필드 지정) 중 하나를 씁니다.
-- **검증(`sd-verify`)**: `alg: EdDSA`, `typ: epcis-dte+sd-jwt`, `_sd_alg: sha-256`만 허용하며 위변조·중복·미사용 disclosure, `_sd`/`...` 예약 키 침해, 기존 필드 충돌, 유효 기간 초과, `--key-owner` 불일치를 모두 fail-closed로 거절합니다. `--source`를 주면 공개된 필드가 원본과 같은지 검사하고 가린 필드 목록을 `sourceComparison.redactedByEvent`에 표시합니다.
-- **한계**: 같은 발행본에서 파생한 두 제시본은 동일한 발행자 JWS 서명을 공유하므로 두 제시본을 모두 받은 검증자는 연결할 수 있습니다. 비연결 다중 제시(W3C `vc-di-bbs` BBS+ 페어링)와 키 바인딩 JWT(`kb+jwt`) 오프라인 검증은 범위 밖입니다. [참고문헌](references.md#evidence-v0170)
+| 명령 | 누가 쓰나 | 하는 일 |
+|---|---|---|
+| `dte sd-sign` | 서명하는 회사 | 개인키로 서명합니다. **결과에는 모든 값이 들어 있습니다.** 다 보여 줘도 되는 상대에게만 보내세요. |
+| `dte sd-disclose` | 넘기는 회사 | 개인키 없이 값을 떼어 냅니다. `--hide <필드>`로 가릴 것을, 또는 `--reveal <필드>`로 남길 것을 고릅니다. 위 예는 주문 번호를 가립니다. **거래처에는 이 결과를 보냅니다.** |
+| `dte sd-verify` | 받는 회사 | 서명, 유효 기간, 서명한 쪽, 보이는 사건의 규칙을 확인합니다. `--source`를 주면 원본 문서와도 비교합니다. |
+
+### 가릴 수 있는 필드
+
+| 필드 | 가릴 수 있나 |
+|---|---|
+| `type`, `eventID`, `eventTime`, `eventTimeZoneOffset`, `action`, `errorDeclaration` | 언제나 보입니다. 가리려고 하면 거절합니다. |
+| `readPoint`, `bizLocation`, `sourceList`, `destinationList`, `bizTransactionList`, `ilmd`, `sensorElementList`, `certificationInfo`, 접두사가 있는 확장 필드 | 따로 정하지 않아도 가릴 수 있습니다. |
+| 제품·상자 번호(`epcList`, `childEPCs` 등), 수량, `bizStep`, `disposition`, 그 밖의 필드 | `sd-sign` 때 `--disclose-field epcList`처럼 적어야 가릴 수 있습니다. |
+
+`--disclose-field`를 하나라도 적으면 **적은 필드만** 가릴 수 있습니다. 둘째 줄의 필드도 함께 가리려면 모두 적으세요. `--disclose-all`은 언제나 보이는 것을 뺀 모든 필드를 가릴 수 있게 합니다. 사건의 수, `eventID`, 확장 필드에 쓴 접두사와 그 주소는 가릴 수 없습니다. `@context`에 `ext:recipe`처럼 이름째로 정의한 필드는 값을 가려도 이름이 남습니다. `--decoys 2`는 사건마다 뜻 없는 해시를 둘씩 더 넣어, 받는 쪽이 해시 개수로 가린 필드 수를 짐작하기 어렵게 합니다.
+
+### 넘기는 쪽이 볼 것
+
+`sd-disclose`는 무엇을 가렸고 받는 쪽이 어떤 필드를 읽을 수 있는지 화면(표준 오류 출력)에만 적습니다. 거래처로 가는 파일에는 가린 필드의 이름과 개수가 들어가지 않습니다.
+
+| 상황 | 결과 |
+|---|---|
+| `--hide`가 아무것도 가리지 못함(오타, 대소문자, 없는 사건 번호) | 파일을 만들지 않고 종료 코드 1 |
+| `--hide`로 적은 필드가 가릴 수 없게 서명되어 있음 | 파일을 만들지 않고 종료 코드 1. 가리려면 `--disclose-field`를 넣어 다시 서명해야 합니다. `--hide "*"`만 가릴 수 있는 것을 가리고 나머지를 화면에 적습니다. |
+| 가린 번호를 다른 필드에서 읽을 수 있음 | `HIDDEN_VALUE_STILL_SHOWN`, 종료 코드 0. `bizLocation`을 가려도 `readPoint`에 같은 장소가 있으면 읽힙니다. 그 필드도 가리세요. URN과 웹 주소처럼 표기가 다르거나, 그 장소의 문 번호만 보여도 알립니다. **번호만 비교하므로** `ilmd`에 글로 적은 로트가 제품 번호 안에도 있는 것은 알리지 못합니다. |
+| `eventID`가 사건 내용의 해시(`ni:///sha-256;…`)임 | `HIDDEN_VALUE_GUESSABLE`, 종료 코드 0. 장소나 짧은 번호는 하나씩 넣어 보는 방법으로 알아낼 수 있습니다. 그러면 곤란한 사건에는 `eventID`로 UUID를 적어 서명하세요. |
+| `--reveal`로 적은 필드가 어느 사건에도 없음 | `NOTHING_TO_REVEAL`, 종료 코드 0 |
+
+사건 하나만 고르려면 `--hide "event[0].readPoint"`처럼 0부터 세는 번호를 붙입니다. `*`는 가릴 수 있는 모든 필드, `*ext`는 접두사가 있는 모든 필드입니다.
+
+### 받는 쪽이 볼 것
+
+`valid`, `signature`, `validity`, `signer`, `authenticated`의 뜻은 [`dte verify`](#verify)와 같습니다. 가린 필드가 있으므로 다음이 더 나옵니다.
+
+| 나오는 것 | 뜻 |
+|---|---|
+| `FIELDS_REDACTED` | 해시만 오고 값은 오지 않은 필드의 수입니다. 서명한 쪽이 더 넣은 뜻 없는 해시도 함께 셉니다. |
+| `RULES_NOT_CHECKED` | 가렸을 수 있는 필드가 있어야 판단할 수 있는 규칙과 그 사건입니다. 보이는 부분은 그대로 검사합니다. |
+| `content: partial`과 `SELECTIVE_SUBSET` | `--source`로 준 원본의 필드 일부가 가려졌습니다. 어느 사건의 어느 필드인지는 `sourceComparison.redactedByEvent`에 있습니다. |
+| `DIGESTS_BEYOND_SOURCE` | 원본의 필드로 설명되지 않는 해시의 수입니다. `--decoys`로 넣은 것이거나, 원본에 없는 필드를 서명하고 가린 것입니다. |
+| `SOURCE_SUBSET` | 원본의 사건 일부가 통째로 빠졌습니다. 검토 필요로 알립니다. |
+| `EVENT_MODIFIED`, `EVENT_EXTRA`, `SOURCE_MISMATCH` | 보이는 필드가 원본과 다름, 원본에 없는 사건, 접두사가 가리키는 주소가 다름. 종료 코드 2입니다. |
+| `HIDDEN_OUTSIDE_EVENTS` | 사건 밖의 값이 가려져 있습니다. 유효 기간의 끝이나 폐지 목록 주소일 수 있으므로 `authenticated`는 `false`입니다. 보낸 쪽에 그 값을 달라고 하세요. 이 도구의 `sd-sign`은 그런 파일을 만들지 않습니다. |
+
+### 알아 둘 것
+
+- 한 번 서명한 파일에서 만든 두 결과는 서명이 같습니다. 두 거래처가 서로 견주면 같은 원본에서 나온 것을 알 수 있습니다.
+- 목록의 원소 하나만 가린 파일과 받는 사람의 키로 묶은 파일(`kb+jwt`)은 읽지 못하고 종료 코드 2로 거절합니다. 발행자의 DID 문서와 폐지 목록도 찾지 않습니다. 폐지 목록을 직접 확인했으면 `dte verify`처럼 `--status-checked`를 주세요.
+- 증명서 하나에 사건은 1,000개, 가릴 수 있는 필드는 100,000개, 파일은 64 MiB까지입니다.
+- v0.17.0에서 `sd-disclose`로 만든 파일을 이미 보냈다면 [이 판의 안내](releases/v0.18.0.md#v0170-options)를 읽으세요. 가린 필드의 이름과 개수가 파일에 적혀 있었습니다.
+
+쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0170)에 있습니다.

@@ -8,7 +8,7 @@
 // which serials belong to a lot. Each used to decide this alone, and they
 // disagreed. They read it here instead.
 const { instant, term } = require('./profile.cjs');
-const { describe, flaw, keyOf } = require('./identity.cjs');
+const { describe, flaw, keyOf, namesMany, namesOne, plain } = require('./identity.cjs');
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -36,23 +36,30 @@ const step = ev => (ev.bizStep ? name('BizStep', ev.bizStep) : null);
 
 // One entry per thing. A serial is one unit; a quantity entry keeps the amount
 // and unit that the document states, or null when it states none. Two lines of
-// one lot in one unit, for example from two pallets, are one amount.
+// one lot in one unit, for example from two pallets, are one amount. single
+// marks a lot or a kind that stands in a list of units.
 const FIELDS = { epc: ['epcList', 'quantityList'], child: ['childEPCs', 'childQuantityList'],
   input: ['inputEPCList', 'inputQuantityList'], output: ['outputEPCList', 'outputQuantityList'] };
 
 function things(ev, role) {
   const [serials, quantities] = FIELDS[role];
-  const seen = new Set(), out = [];
-  for (const id of ev[serials] || []) {
+  const seen = new Set(), out = [], many = [], amounts = ev[quantities] || [];
+  const units = [...ev[serials] || [], ...amounts.map(q => q.epcClass).filter(namesOne)];
+  for (const id of units) {
     const key = keyOf(id);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ key, id, serial: true, quantity: 1, uom: null });
+    // A pallet number or a serial is one thing, also where a system writes every
+    // line as an amount. A lot among single units is a slip of the writer: how
+    // much was meant is not known.
+    if (!namesMany(id)) out.push({ key, id, serial: true, quantity: 1, uom: null });
+    else if (!amounts.some(q => keyOf(q.epcClass) === key)) many.push({ epcClass: id, single: true });
   }
   const lines = new Map();
-  for (const q of ev[quantities] || []) {
+  for (const q of [...many, ...amounts]) {
+    if (namesOne(q.epcClass)) continue;
     const x = { key: keyOf(q.epcClass), id: q.epcClass, serial: false,
-      quantity: typeof q.quantity === 'number' ? q.quantity : null, uom: q.uom ?? null };
+      quantity: typeof q.quantity === 'number' ? q.quantity : null, uom: q.uom ?? null, ...(q.single && { single: true }) };
     const line = x.key + ' ' + x.uom + (x.quantity === null ? ' unknown' : ''), same = lines.get(line);
     if (same) {
       if (x.quantity !== null) same.quantity = Number(addUp([same.quantity, x.quantity]));
@@ -69,11 +76,52 @@ function things(ev, role) {
 // recorded in the last. Without an ID each event is its own process.
 const processID = ev => (ev.transformationID ? 'process:' + keyOf(ev.transformationID) : 'event:' + ev.eventID);
 
-// Lot numbers written as master data on the event that created the serials.
-function lotNumbers(ev) {
-  return Object.entries(ev.ilmd || {})
-    .filter(([k, v]) => /^[^:]+:(?:lotNumber|hasBatchLotNumber)$/.test(k) && typeof v === 'string' && v.trim())
-    .map(([, v]) => v.trim());
+// An order in all its spellings. Only a document number (GDTI) is a URN and a
+// Digital Link. In another address the query string may be the number.
+const orderID = id => (describe(id).scheme === 'gdti' ? keyOf(id) : plain(id));
+
+// Whether a report adds up the amount that an event states. Somebody who only
+// sees the goods, such as a sensor or an inspector, adds nothing.
+const ADDED_UP = new Set([...LEAVES, ...ARRIVES, ...BEFORE_LEAVING, ...SOLD, ...GATES, 'void_shipping']);
+const addsUp = ev => ev.action !== 'OBSERVE' || ADDED_UP.has(step(ev)) || (!ev.bizStep && !!(ev.sourceList || ev.destinationList || ev.bizTransactionList));
+
+// Lot numbers written as master data on the event that created the serials:
+// with a prefix of GS1 or of one's own, or under the full address. JSON-LD
+// also writes a value as { "@value": ... } or as a list.
+const LOT_FIELD = /(?:[:/#]|^urn:epcglobal:cbv:mda)(?:lotNumber|hasBatchLotNumber)$/;
+// Words that a system writes when it does not know the lot, and texts that are
+// an address or an element string: no number of a lot.
+const NO_LOT = /^(?:n\/a|none|null|undefined|unknown|tbd|[-?.]+|\uC5C6\uC74C|\uBBF8\uC0C1|\uBBF8\uC815)$|^(?:urn:|https?:\/\/|\(\d{2,4}\))/i;
+function lotTexts(value, item) {
+  if (Array.isArray(value)) return value.flatMap(x => lotTexts(x, item));
+  if (value !== null && typeof value === 'object') return lotTexts(value['@value'] ?? value['@id'], item);
+  const text = typeof value === 'string' ? value.trim() : Number.isSafeInteger(value) && value >= 0 ? String(value) : '';
+  // The identifier of a lot has its number. For goods of another item it says nothing.
+  const { lot } = describe(text);
+  if (lot) return !item || describe(lot).item === item ? [describe(lot).parts[1][1]] : [];
+  return !text || NO_LOT.test(text) ? [] : [text];
+}
+// The numbers that an event gives to serials of this item, or of any one.
+const lotNumbers = (ev, item) => Object.entries(ev.ilmd || {}).filter(([k]) => LOT_FIELD.test(k)).flatMap(([, v]) => lotTexts(v, item));
+
+// The first field of an event that may hold a lot number and was not read: one
+// without a readable value, one in another place, or one whose name is close.
+const NOT_A_NUMBER = /^(?:size|qty|quantity|amount|count|date|time|start|end|status|type|weight|unit|uom)$/;
+function lotLike(key) {
+  const words = key.replace(/^.*[:/#]/s, '').replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  return words.some(x => /^(?:lot|batch)(?:lot)?(?:s|es|no|nr|num|number|id|code)?$|로트|배치/.test(x)) && !words.some(x => NOT_A_NUMBER.test(x));
+}
+function unreadLot(ev, item) {
+  const find = (value, path) => {
+    for (const [k, v] of Object.entries(value !== null && typeof value === 'object' ? value : {})) {
+      const at = Array.isArray(value) ? path : path + (/^[\p{L}\p{N}_.:/#@-]{1,120}$/u.test(k) ? k : '?');
+      if (/[:/#]/.test(k) && lotLike(k) && !(path === 'ilmd.' && LOT_FIELD.test(k) && lotTexts(v, item).length)) return at;
+      const deeper = find(v, Array.isArray(value) ? path : at + '.');
+      if (deeper) return deeper;
+    }
+    return null;
+  };
+  return find(ev.ilmd, 'ilmd.') || find(Object.fromEntries(Object.entries(ev).filter(([k]) => k.includes(':'))), '');
 }
 
 // Work in equal decimal units without binary rounding: 0.1 and 0.2 make 0.3.
@@ -95,16 +143,56 @@ function addUp(values) {
 }
 
 // One key for the parts of a site: everything below one location number, and
-// the door and the hall that an event names together.
-function sitesOf(events) {
-  const up = new Map(), one = new Map();
+// the door and the hall that an event names together. A place that cannot be
+// read keeps its text, and is listed in lost: it may be any other one. With
+// `apart`, places that surely belong to two companies stay two sites, and two
+// has the bizLocation of an event that names both.
+function sitesOf(events, apart = false) {
+  const up = new Map(), one = new Map(), two = new Map(), lost = new Set(), known = new Map();
   const top = x => { const path = []; while (up.has(x)) { path.push(x); x = up.get(x); } for (const y of path) up.set(y, x); return x; };
+  const read = id => {
+    const d = describe(id), near = d.problem || d.gs1 ? null : flaw(id);
+    if (d.problem || (near && !near.own)) return null;
+    // Halls and doors with names of the company, below the number of the site.
+    const gln = near && /\/(?:414|gln)\/(\d{13})\//.exec(id);
+    return gln ? 'https://id.gs1.org/414/' + gln[1] : d.gs1 ? d.key.replace(/\/254\/.*$/, '') : d.key;
+  };
+  const site = id => { if (!known.has(id)) known.set(id, read(id)); return known.get(id); };
   for (const ev of events) {
-    const [a, b] = [ev.readPoint?.id, ev.bizLocation?.id].filter(Boolean).map(x => keyOf(x).replace(/\/254\/.*$/, ''));
-    if (a !== undefined) one.set(ev.eventID, a);
-    if (b !== undefined && top(a) !== top(b)) up.set(top(a), top(b));
+    const written = [ev.readPoint?.id, ev.bizLocation?.id].filter(Boolean), [a, b] = written.map(site).filter(x => x !== null);
+    if (!written.length) continue;
+    if (a === undefined) lost.add(written[0]);
+    one.set(ev.eventID, a ?? written[0]);
+    if (b === undefined || top(a) === top(b)) continue;
+    if (apart && otherCompany(top(a), top(b))) { two.set(ev.eventID, b); continue; }
+    // The location number stands for the site: it also says whose site it is.
+    if (describe(top(a)).gs1 && !describe(top(b)).gs1) up.set(top(b), top(a)); else up.set(top(a), top(b));
   }
-  return new Map([...one].map(([id, a]) => [id, top(a)]));
+  const tops = map => new Map([...map].map(([id, a]) => [id, top(a)]));
+  return { at: tops(one), two: tops(two), lost };
+}
+
+// Whether two sites surely belong to two companies. No GS1 company prefix is
+// shorter than six digits, so two location numbers that differ in the first six
+// have two prefixes. Two addresses are told apart by the domain: what their hosts
+// have in common at the end has to be more than an ending below which everybody
+// can register a name. Of a location number and an address, of a URN, and of hosts
+// that only the own network knows (one word, an IP address, .local) nobody can tell.
+const ENDING = /^(?:ac|co|com|ed|edu|go|gob|gouv|gov|gv|ltd|ne|net|nom|or|org|pe|plc|re|sch)\.[a-z]{2}$/;
+const NO_DOMAIN = /^[^.]*$|^[\d.]+$|(?:^|\.)(?:arpa|corp|home|internal|intranet|lan|local|localdomain|localhost|private|gs1\.org)$/;
+function ownerOf(site) {
+  const { gs1, parts } = describe(site);
+  if (gs1) return { prefix: parts[0][0] === '414' ? parts[0][1].slice(0, 6) : null };
+  const host = /^https?:\/\/(?:[^/?#@]*@)?([^/?#:]*)/.exec(site)?.[1].replace(/\.$/, '') ?? '';
+  return { labels: NO_DOMAIN.test(host) ? null : host.split('.').reverse() };
+}
+function otherCompany(a, b) {
+  const x = ownerOf(a), y = ownerOf(b);
+  if (x.prefix && y.prefix) return x.prefix !== y.prefix;
+  if (!x.labels || !y.labels) return false;
+  const differs = x.labels.findIndex((label, i) => label !== y.labels[i]);
+  if (differs < 0 || differs === y.labels.length) return false; // one host is the end of the other
+  return differs < 2 || (differs === 2 && ENDING.test(x.labels[1] + '.' + x.labels[0]));
 }
 
 /**
@@ -137,9 +225,13 @@ function sitesOf(events) {
  * lotOf       Map serial key -> Set of lot keys
  * seen        every key that any event names
  * aliases     [{ from, to }] texts that differ from their key
- * problems    [{ id, reason, own }] texts that look like GS1 identifiers but cannot be read
+ * problems    [{ id, reason, own }] keys that look like GS1 identifiers but cannot be read
  *             own is true when a company put names of its own behind a valid key
  * siteOf      eventID -> one key for the site at which it happened, or null
+ * lostSite    whether such a key may be any site: none was given, or none that
+ *             can be read
+ * placesOf    eventID -> the sites that it names: none, one, or two when its
+ *             bizLocation (first) and its readPoint surely belong to two companies
  */
 function read(events, options = {}) {
   const until = options.until ?? null;
@@ -165,13 +257,15 @@ function read(events, options = {}) {
 
   // Everything inside a container right now, through any depth. A serial is one
   // thing, but two cases on one pallet can each hold an amount of the same lot.
+  // Cases without serial numbers are one container under one number.
   function contents(container, from = live) {
     const visited = new Set([container]), found = [], queue = [container];
     for (const at of queue) {
       for (const m of from.get(at)?.values() || []) {
-        if (m.serial && visited.has(m.member)) continue;
+        const again = visited.has(m.member);
+        if (m.serial && again) continue;
         found.push(m);
-        if (!m.serial) continue;
+        if (again) continue;
         visited.add(m.member);
         queue.push(m.member);
       }
@@ -281,6 +375,13 @@ function read(events, options = {}) {
     }
   }
 
+  // Serials for which an event has a field that looks like a lot number and is
+  // none that this tool reads. The event that made them speaks first.
+  const lotFields = new Map();
+  function lotOfEvent(ev, item, made) {
+    const numbers = made ? lotNumbers(ev, item) : [];
+    return { keys: numbers.map(x => keyOf(item + '/10/' + encodeURIComponent(x))), field: numbers.length ? null : unreadLot(ev, item) };
+  }
   function lot(key, serial, eventID) {
     if (!lots.has(key)) lots.set(key, new Map());
     if (!lots.get(key).has(serial)) lots.get(key).set(serial, eventID);
@@ -297,13 +398,17 @@ function read(events, options = {}) {
     for (const role of Object.keys(FIELDS)) for (const x of things(ev, role)) note(x.id);
     const made = ev.type === 'TransformationEvent' ? 'output' : ev.type === 'ObjectEvent' && ev.action === 'ADD' ? 'epc' : null;
     for (const role of ['epc', 'child', 'input', 'output']) {
+      const said = new Map(); // item -> what the event says about the lot of its serials
       for (const x of things(ev, role)) {
         if (!x.serial) continue;
         const d = describe(x.id);
         if (d.lot) lot(d.lot, x.key, ev.eventID);
-        if (role === made && d.item) {
-          for (const number of lotNumbers(ev)) lot(keyOf(d.item + '/10/' + encodeURIComponent(number)), x.key, ev.eventID);
-        }
+        // Beside inputs a lot number belongs to what was made of them.
+        if (!d.item || role === 'input') continue;
+        if (!said.has(d.item)) said.set(d.item, lotOfEvent(ev, d.item, role === made));
+        const { keys, field } = said.get(d.item);
+        for (const key of keys) lot(key, x.key, ev.eventID);
+        if (field && (role === made || !lotFields.has(x.key))) lotFields.set(x.key, { eventID: ev.eventID, name: field });
       }
     }
     if (ev.type === 'TransformationEvent') {
@@ -326,7 +431,8 @@ function read(events, options = {}) {
             eventID: ev.eventID, time, container: input.key, addedBy: m.addedBy, membership: m, ...(again ? { again } : {}) });
           // What was used is no longer in the crate when the crate is filled
           // again. A container that comes out of the process keeps its contents.
-          if (again || returns.get(id).has(input.key)) continue;
+          // Of cases without serial numbers others may still be full.
+          if (again || returns.get(id).has(input.key) || namesMany(m.container)) continue;
           const slot = m.kind + ' ' + m.member;
           m.to = time;
           m.removedBy = ev.eventID;
@@ -343,7 +449,14 @@ function read(events, options = {}) {
   // goods had left and nothing shows them back: that process was written down
   // late, often at the end of the shift, and what left had the input in it.
   let sites = null, atHand = null;
-  const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).get(eventID) ?? null;
+  const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).at.get(eventID) ?? null;
+  const lostSite = site => site === null || sites.lost.has(site);
+  let whose = null;
+  function placesOf(eventID) {
+    whose ||= sitesOf(list.map(x => x.ev), true);
+    const site = whose.at.get(eventID);
+    return site === undefined || whose.lost.has(site) ? [] : [whose.two.get(eventID), site].filter(Boolean);
+  }
   for (const p of processes.values()) {
     const first = all => { const at = new Map(); for (const x of all) if (!(at.get(x.key)?.time <= x.time)) at.set(x.key, x); return at; };
     const used = first([...p.inputs, ...p.contents]);
@@ -355,15 +468,15 @@ function read(events, options = {}) {
     }
   }
 
-  const aliases = [], problems = [];
+  const aliases = [], problems = [], told = new Set();
   for (const id of [...named].sort(compareText)) {
     const d = describe(id), near = d.problem || d.gs1 ? null : flaw(id);
     if (d.problem) problems.push({ id, reason: d.problem });
     // An address of a company that was meant to be a GS1 Digital Link.
-    else if (near && !near.sure) problems.push({ id, reason: near.reason, own: near.own });
-    else if (d.key !== id) aliases.push({ from: id, to: d.key });
+    else if (near && !near.sure && !told.has(d.key)) { told.add(d.key); problems.push({ id: d.key, reason: near.reason, own: near.own }); }
+    if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
-  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, seen, aliases, problems, siteOf };
+  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, seen, aliases, problems, siteOf, lostSite, placesOf };
 }
 
 // Could this thing, or this much of a lot, have been at hand when it went into
@@ -475,6 +588,85 @@ function carrier({ inside }, key) {
   return !item && holds !== 'no' && (holds === 'always' || scheme === 'grai' || (inside.get(key) || []).some(m => m.kind === 'packed'));
 }
 
+// Words for what carries goods, in the names that companies give. A number may
+// follow at once (PLT0055), and so may a word for one (palletId). In Korean the
+// end of a longer word says what the thing is. hu is a language as well, so
+// hardly a letter may come after it.
+const NUMBER = '(?:no|nr|num|number|id|code|번호)';
+const CARRIER = new RegExp('(?<![\\p{L}\\p{N}])(?:pallets?|palettes?|pals?|plts?|skids?|cartons?|ctns?|box(?:es)?|crates?|cases?|totes?|bins?|containers?|cntrs?|' +
+  'cages?|trolleys?|carts?|racks?|baskets?|lpns?|hus?(?:(?=' + NUMBER + '(?!\\p{L}))|(?![^\\p{L}]*\\p{L}[^\\p{L}]*\\p{L}))|trucks?|trailers?|lorry|lorries|vans?|vehicles?|wagons?|' +
+  '[\\p{L}\\p{N}]*(?:[팔파빠](?:레트|렛트?)|팰[릿렛]|상자|박스|카톤|대차|카트|용기|[컨콘]테이너|토트|크레이트|케이지|바구니|트럭|트레일러|차량|화물차))' + NUMBER + '?(?!\\p{L})', 'gu');
+// A name as it is compared here, and where the host ends: that only says who
+// gave the name. The number of an asset (GIAI) begins with that of the company.
+function spelled(id) {
+  const host = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i.exec(id)?.[0] ?? '';
+  let text = id.slice(host.length);
+  try { text = decodeURIComponent(text); } catch { /* read it as it is written */ }
+  if (describe(id).scheme === 'giai') text = text.replace(/^(\/8004\/\d+)(?=\D)/, '$1-');
+  return { text: host + text.normalize('NFC').toLowerCase(), host: host.length };
+}
+// The last such word in a name: where it ends, what it says together with the
+// words that it is joined to (box-labels are no boxes), and whether the name goes
+// on to something else (container/3/units/17).
+function carrierWord({ text, host }) {
+  const m = [...text.slice(host).matchAll(CARRIER)].at(-1);
+  if (!m) return null;
+  const end = host + m.index + m[0].length, after = end + /^[^/:#?=&]*/.exec(text.slice(end))[0].length;
+  return { end, kind: text.slice(0, /\d/.test(text.slice(end, after)) ? end : after), more: /[/:#?=&][^\d/:#?=&]+[/:#?=&]/.test(text.slice(after)) };
+}
+// What a name shares with others of its kind: everything before its last part.
+// Right behind the host, and in the number of an asset, the letters count too:
+// P0055 and S0012 are two kinds. A UUID says nothing.
+function beginning(id, text) {
+  if (/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(text)) return null;
+  if (describe(id).scheme === 'giai') return text.replace(/\d+$/, '');
+  const [, start = '', last] = /^(.*[^\p{L}\p{N}])?([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/su.exec(text) || [, text, ''];
+  return /^(?:[a-z][a-z\d+.-]*:\/\/[^/?#]*\/|urn:[^:]*:)$/.test(start) ? start + /^\p{L}*/u.exec(last)[0] : start;
+}
+
+/**
+ * Whether a number of the company's own looks like that of a container: by a
+ * word in it, or because the documents pack goods into others of that kind.
+ * Not when the goods in question are named in this way, and not for what came
+ * out of a process. A GS1 identifier says itself what it is, except that of an
+ * asset: a trailer and a machine both have one.
+ * parents  keys that packing events use as containers
+ * goods    keys of the goods in question; made(key): did a process make it?
+ */
+function containerByName({ parents, goods, made }) {
+  const other = id => describe(id).gs1 && describe(id).scheme !== 'giai', own = new Set(), kinds = new Set();
+  for (const id of goods) {
+    if (other(id)) continue;
+    const name = spelled(id), word = carrierWord(name);
+    own.add(beginning(id, name.text));
+    if (word && !word.more) own.add(word.kind);
+  }
+  for (const id of parents) if (!other(id) && !made(id)) kinds.add(beginning(id, spelled(id).text));
+  return id => {
+    if (other(id) || describe(id).holds !== 'maybe' || made(id)) return false;
+    const name = spelled(id), word = carrierWord(name), start = beginning(id, name.text), alike = start !== null && own.has(start);
+    // Goods and pallets can lie in one folder: things/SN-1 and things/PLT-17.
+    if (word) return !own.has(word.kind) && !(alike && start.length >= word.end);
+    return start !== null && kinds.has(start) && !alike;
+  };
+}
+
+// A pallet that was packed together with goods is the one that they stand on,
+// and so it is in one logistic unit with full cartons. On a truck, and next to
+// others of its kind, a pallet has a load of its own.
+function underGoods({ inside, holding }, isBox) {
+  const loads = new Map(), kindOf = id => (describe(id).scheme === 'grai' ? /\/8003\/\d{14}/.exec(id)?.[0] : describe(id).gs1 && describe(id).scheme !== 'giai' ? describe(id).scheme : beginning(id, spelled(id).text));
+  const full = m => (inside.get(m.member) || []).some(x => x.kind === 'packed' && met(x, m));
+  // What each container holds is looked up once, with the kind of the full ones.
+  const load = id => loads.get(id) || loads.set(id, inside.get(id).filter(m => m.kind === 'packed').flatMap(m => (!carrier({ inside }, m.member) && !isBox(m.member) ? [{ m, kind: null }]
+    : ['sscc', 'grai'].includes(describe(id).scheme) && full(m) ? [{ m, kind: kindOf(m.member) }] : []))).get(id);
+  return (key, time) => {
+    const own = holding.has(key) ? kindOf(key) : null;
+    return (holding.get(key) || []).some(m => m.kind === 'packed' && (time === null || (m.from <= time && (m.to === null || m.to >= time))) &&
+      load(m.container).some(x => x.m.member !== key && (x.kind === null || x.kind !== own) && met(x.m, m)));
+  };
+}
+
 // What goes into a process at such a step is meant to end there. After
 // decommissioning only the number is gone; the goods may get another one.
 const scraps = ev => step(ev) === 'destroying' ||
@@ -525,4 +717,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, lotNumbers, read, reaches, carrier, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp };

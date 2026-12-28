@@ -1,6 +1,7 @@
 'use strict';
 
-const { TYPES, check, object, list, instant, byTime, uri, term } = require('./profile.cjs');
+const { TYPES, check, object, list, instant, byTime, uri, expand, term } = require('./profile.cjs');
+const { asWritten } = require('./eventid.cjs');
 
 const fields = {
   eventType: e => [e.type],
@@ -31,18 +32,19 @@ const cbv = { EQ_bizStep: 'BizStep', EQ_disposition: 'Disp', EQ_persistentDispos
   EQ_persistentDisposition_unset: 'Disp', EQ_errorReason: 'ER' };
 const integers = ['eventCountLimit', 'maxEventCount', 'EXISTS_errorDeclaration', 'EXISTS_sensorElementList'];
 
-function normalize(key, value) {
+function normalize(key, value, ext) {
   if (key === 'eventType') check(TYPES.includes(value), key, 'invalid event type');
   else if (key === 'EQ_action') check(['ADD', 'DELETE', 'OBSERVE'].includes(value), key, 'invalid action');
   else if (Object.hasOwn(cbv, key)) return term(cbv[key], value, key);
   else {
     uri(value, key);
     check(!key.startsWith('MATCH_') || !/^urn:epc:(?:idpat|pat):/i.test(value), key, 'use exact identifiers in this profile');
+    return expand(value, ext);
   }
   return value;
 }
 
-function predicate(key, value) {
+function predicate(key, value, ext) {
   const range = /^(GE|LT)_(eventTime|recordTime|errorDeclaration_Time)$/.exec(key);
   if (range) {
     const cutoff = instant(value, key);
@@ -60,15 +62,16 @@ function predicate(key, value) {
   if (specific) {
     const [, name, type] = specific;
     const kind = name === 'bizTransaction' ? 'BTT' : 'SDT';
-    term(kind, type, key);
-    extract = e => e[name + 'List']?.filter(x => x.type && term(kind, x.type) === type).map(x => x[name]);
+    const wanted = term(kind, type, key);
+    extract = e => e[name + 'List']?.filter(x => x.type && term(kind, x.type) === wanted).map(x => x[name]);
   }
   check(extract, 'query', 'unsupported query parameter');
-  const want = new Set(list(value, key, 1).map(x => normalize(key, x)));
-  return e => extract(e)?.some(x => x !== undefined && want.has(normalize(key, x)));
+  const want = new Set(list(value, key, 1).map(x => normalize(key, x, ext)));
+  return e => extract(e)?.some(x => x !== undefined && want.has(normalize(key, x, ext)));
 }
 
-function compile(query) {
+// ext are the prefixes of the events, for identifiers written prefix:name.
+function compile(query, ext = {}) {
   object(query, 'query');
   const { orderBy, orderDirection, maxEventCount, eventCountLimit, ...other } = query;
   if (orderBy !== undefined) check(['eventTime', 'recordTime'].includes(orderBy), 'orderBy', 'expected eventTime or recordTime');
@@ -77,7 +80,7 @@ function compile(query) {
   for (const n of [eventCountLimit, maxEventCount]) {
     if (n !== undefined) check(Number.isSafeInteger(n) && n > 0, 'query', 'expected a positive count');
   }
-  const tests = Object.entries(other).map(([k, v]) => predicate(k, v));
+  const tests = Object.entries(other).map(([k, v]) => predicate(k, v, ext));
   return events => {
     const results = events.filter(e => tests.every(test => test(e)));
     if (maxEventCount !== undefined) check(results.length <= maxEventCount, 'maxEventCount', 'result exceeds limit', 'TooLarge');
@@ -93,9 +96,11 @@ function compile(query) {
   };
 }
 
+// Events go out as their author wrote them, without an ID that was only
+// derived here to join them.
 function queryDocument(context, eventList, queryName = 'SimpleEventQuery') {
   return { '@context': context, type: 'EPCISQueryDocument', schemaVersion: '2.0',
-    creationDate: new Date().toISOString(), epcisBody: { queryResults: { queryName, resultsBody: { eventList } } } };
+    creationDate: new Date().toISOString(), epcisBody: { queryResults: { queryName, resultsBody: { eventList: eventList.map(asWritten) } } } };
 }
 
 function parameters(params) {
@@ -111,4 +116,7 @@ function parameters(params) {
   return query;
 }
 
-module.exports = { compile, parameters, queryDocument };
+// Every value in an event, however deep it stands.
+const values = x => (x !== null && typeof x === 'object' ? Object.values(x).flatMap(values) : [x]);
+
+module.exports = { compile, parameters, queryDocument, values };

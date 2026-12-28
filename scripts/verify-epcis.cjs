@@ -10,6 +10,9 @@ const { database, parseDatabase } = require('../kits/full/epcis/postgres.cjs');
 const { listen } = require('../kits/full/epcis/http.cjs');
 const { compile } = require('../kits/full/epcis/query.cjs');
 const { history } = require('../kits/full/epcis/history.cjs');
+const { capture: send } = require('../kits/full/epcis/input.cjs');
+const { TERMS } = require('../kits/full/epcis/profile.cjs');
+const cases = require('./capture-cases.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
 
 const example = name => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'kits/full/examples/epcis', name + '.json'), 'utf8'));
@@ -45,6 +48,7 @@ function verifyExchange({ exec, checks, linesOf }) {
   assert.ok(recordTime.endsWith('Z'));
   assert.deepEqual(original, list(example('cold-chain'))[0]);
   assert.deepEqual(trace(history([exported]), root).shipped, [a]);
+  verifyDocuments(run);
   checks.push('full.26_epcis_five_types_record_clock_and_extension_roundtrip');
 
   const filters = [example('r7-query'), { MATCH_epcClass: [root] }, { MATCH_anyEPC: [a] }, { MATCH_anyEPC: [b] },
@@ -60,6 +64,7 @@ function verifyExchange({ exec, checks, linesOf }) {
         #> '{epcisBody,queryResults,resultsBody,eventList}'),
         jsonb_array_length(trace.query_epcis(10,jsonb_build_object('LT_recordTime',trace.epcis_utc(t)))
         #> '{epcisBody,queryResults,resultsBody,eventList}') FROM boundary;`), ['8|0|0|0', '8|0']);
+  verifySpellings(run);
   checks.push('full.27_epcis_exact_match_roles_and_half_open_windows');
 
   const corrected = run(seed + capture(fix) + capture(fix) + seed +
@@ -119,6 +124,62 @@ function verifyExchange({ exec, checks, linesOf }) {
   assert.match(run(capture(fix, 'proceed'), true), /require rollback/);
   assert.match(run(capture({ ...r7, '@context': ['https://example.org/foreign'] }), true), /envelope/);
   checks.push('full.30_epcis_partial_transformations_delete_all_and_rejections');
+}
+
+const label = e => e.eventID + (e.errorDeclaration ? '!' : '');
+
+function verifyDocuments(run) {
+  // Every document of capture-cases.cjs, once as it is and once as the command
+  // line sends it. The events come back as their author wrote them.
+  const envelopes = [];
+  for (const [name, d] of Object.entries(cases.taken)) {
+    envelopes.push([name, d]);
+    const store = { capture: async tidy => { envelopes.push([name + ', tidied', tidy]); return { errors: [] }; } };
+    send(store, d).catch(() => {}); // a refusal leaves no second envelope, see the count below
+  }
+  assert.equal(envelopes.length, 2 * Object.keys(cases.taken).length);
+  const everything = "SELECT jsonb_agg(event - 'recordTime') FROM trace.epcis_history;\n";
+  const returned = run(envelopes.map(([, d]) => 'SAVEPOINT s;\n' + capture(d) + capture(d) + everything + 'ROLLBACK TO s;\n').join(''));
+  assert.equal(returned.length, 3 * envelopes.length);
+  envelopes.forEach(([name, d], i) => {
+    const [stored, again, events] = returned.slice(3 * i, 3 * i + 3);
+    const wrote = new Map(list(d).map(({ recordTime, ...e }) => [label(e), e]));
+    const [inserted, , declared, rejected] = stored.split('|').map(Number);
+    assert.deepEqual([inserted + declared, rejected], [wrote.size, 0], name);
+    assert.equal(again, '0|' + list(d).length + '|0|0', name);
+    assert.deepEqual(new Map(JSON.parse(events).map(e => [label(e), e])), wrote, name);
+  });
+  for (const [name, [before, d, , reason, place]] of Object.entries(cases.refused)) {
+    const said = run(before.map(x => capture(x)).join('') + capture(d), true);
+    assert.match(said, reason, name);
+    if (place !== undefined) assert.ok(said.includes('eventList[' + place + ']'), name);
+    assert.match(said, /^[^\r\n]*: +[A-Z][^\r\n]{40,}$/m, name);
+  }
+  assert.match(run(capture(cases.unread), true), /context address that is not read/);
+}
+
+function verifySpellings(run) {
+  const spellings = (kind, t) => [t, 'cbv:' + kind + '-' + t, 'https://ref.gs1.org/cbv/' + kind + '-' + t];
+  const spelled = ['BizStep', 'Disp', 'BTT', 'SDT', 'ER'].flatMap(kind => TERMS[kind].flatMap(t => spellings(kind, t).map(v => [kind, v, t])));
+  assert.deepEqual(run(`SELECT count(*) FROM jsonb_array_elements(${lit(spelled)}) x
+    WHERE trace.epcis_term(x.value->>0, x.value->1) = x.value->>2;`), [String(spelled.length)]);
+  // The same question to the database and to the events themselves.
+  const stored = ['terms with the prefix cbv:', 'terms as web addresses', 'own terms', 'identifiers with a prefix of the document', 'plain']
+    .map(name => cases.taken[name]);
+  const { ext } = stored[2]['@context'][1];
+  const questions = [
+    ...spellings('BizStep', 'shipping').map(v => ({ EQ_bizStep: [v] })),
+    ...spellings('Disp', 'in_transit').map(v => ({ EQ_disposition: [v] })),
+    ...spellings('ER', 'incorrect_data').map(v => ({ EQ_errorReason: [v] })),
+    { EQ_bizStep: ['ext:own'] },
+    ...['ext:', ext].flatMap(p => [{ EQ_eventID: [p + 'e1'] }, { MATCH_epc: [p + '1001'] }, { EQ_readPoint: [p + 'dock1'] }]),
+  ];
+  const answers = run(stored.map(d => capture(d)).join('') + questions.map(readback).join('')).slice(stored.length);
+  questions.forEach((q, i) => {
+    const expected = compile(q, { ext })(stored.flatMap(list)).map(label).sort();
+    assert.ok(expected.length > 0, JSON.stringify(q));
+    assert.deepEqual(JSON.parse(answers[i]).map(label).sort(), expected, JSON.stringify(q));
+  });
 }
 
 async function verifyHttp(config, checks) {
@@ -218,6 +279,7 @@ async function verifyHttp(config, checks) {
     assert.equal(results(await store.query({ EQ_eventID: [valid.eventID] })).length, 0);
     const dbRollback = await submit(doc(valid, { ...shipping, action: 'DELETE' }));
     assert.equal(dbRollback.success, false);
+    assert.match(dbRollback.errors[0].detail, /eventList\[1\].*different body.*own eventID/);
     assert.equal(results(await store.query({ EQ_eventID: [valid.eventID] })).length, 0);
     const proceed = await submit(mixed, 'proceed');
     assert.equal(proceed.success, false);

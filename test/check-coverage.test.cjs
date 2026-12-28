@@ -34,6 +34,12 @@ function cli(...args) {
 }
 const control = (report, id) => report.controls.find((c) => c.id === id);
 
+test('a settings file is told apart by its name and its ending', () => {
+  for (const [name, kind] of [['haproxy.cfg', 'haproxy'], ['etc/haproxy-db.conf', 'haproxy'], ['keepalived.conf', 'keepalived'], ['patroni.yml', 'patroni'],
+    ['patroni-2.yaml', 'patroni'], ['alerts.yml', 'prometheus'], ['db.alert.yaml', 'prometheus'], ['postgresql.conf', 'pg_conf'], ['conf.d/10-wal.conf', 'pg_conf'],
+    ['pg_hba.conf', 'pg_hba'], ['pgbouncer.ini', 'pgbouncer'], ['pgbackrest.conf', 'pgbackrest'], ['pgdata.mount', 'systemd']]) assert.equal(classifyFile(name), kind, name);
+});
+
 function project(files, run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'epcis-check-'));
   try {

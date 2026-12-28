@@ -4,30 +4,32 @@ const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
 const { MAX_RECEIPT_BYTES, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine } = require('./input.cjs');
 const { history } = require('./history.cjs');
+const { queryInFull, withID } = require('./eventid.cjs');
 const { foldState } = require('./fold.cjs');
 const { compile, queryDocument } = require('./query.cjs');
 const {
   toDigitalLink, toUrn, translate, inspectIdentifier, schemes,
 } = require('./digitallink.cjs');
-const { wrapDte, verifyDte, maskEvents, verifyConnectivity } = require('./dte.cjs');
-const { sdSignDte, sdDisclose, sdVerifyDte } = require('./sdjwt.cjs');
+const { wrapDte, verifyDte, maskEvents, verifyConnectivity, isEmpty } = require('./dte.cjs');
+const { issueSdJwt, presentSdJwt, sdVerifyDte } = require('./sdjwt.cjs');
 const { partnerReconcile, snapshotRevisit } = require('./reconcile.cjs');
 const { toProvJson } = require('./prov.cjs');
 const { readSecretFile, writeSecretFile } = require('./masking.cjs');
 const {
-  queryWindowDisclosure, disclosureForLocalQuery,
+  asWarnings, disclosureForLocalQuery,
   lotCooccurrence, identifierRetirementChain, sensorTraceAnomaly, lineageLeadTime,
 } = require('./contracts.cjs');
-const { runConformance, validationReceipt, verifyReceipt, openReceipt, blastRadius } = require('./assurance.cjs');
+const { runConformance, verifyReceipt, openReceipt, blastRadius } = require('./assurance.cjs');
 const { withdrawalImpact } = require('./withdrawal.cjs');
 const { evidenceCoverage, tableReport } = require('./evidence.cjs');
 const { weightedBlastRadius, judge, checkJudgment } = require('./lineage.cjs');
-const { readKeyFile, signDataIntegrity, verifyArtifact, trustExitCode } = require('./signing.cjs');
+const { readKeyFile, signDataIntegrity, assessTrust, verifyArtifact, trustExitCode } = require('./signing.cjs');
 const {
   LOG_REFUSALS, createTransparencyLog, transparencyReceipt, verifyTransparencyReceipt,
   transparencyConsistencyProof, verifyTransparencyConsistency,
 } = require('./transparency.cjs');
 const { auditUnitCodes, auditDocumentUnits, convertUnit } = require('./cbv/unit-convert.cjs');
+const { validate, reviewEmpty, documentsOf } = require('./cbv/cli.cjs');
 const { statusBasis } = require('./basis.cjs');
 const { commands, accepted } = require('./options.cjs');
 
@@ -43,10 +45,24 @@ function outputFile(value, what) {
 }
 
 // A report that can miss something: one line on stderr, and exit 2 if asked.
-function outputReview(report, opts) {
-  output(report);
+function outputReview(report, opts, format = x => x) {
+  output(format(report));
   reviewLine(report);
   if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
+}
+
+// The same content as a provenance record. The verdict and what is said on
+// stderr do not depend on it.
+function formatOf(opts, kind) {
+  check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format), 'format', 'expected json or prov-json', 'InvalidInput');
+  return (report, documents) => (opts.format === 'prov-json' ? toProvJson(report, { kind, documents }) : report);
+}
+
+// The same for a report that keeps its warnings in a disclosure.
+function outputDisclosed(report) {
+  output(report);
+  const { warnings } = report.disclosure.advisory || report.disclosure;
+  reviewLine({ alerts: warnings.map(x => ({ reason: x.code })), reviewRequired: warnings.length > 0 });
 }
 
 // What was made from a log, or why nothing was. A log that does not fit itself or
@@ -180,12 +196,12 @@ function runDl(args) {
 function runFold(args) {
   const { opts, reps } = parseArgs(args, accepted('fold', ''));
   const files = reps.file || [];
-  const docs = readFiles(files).map(x => x.doc);
+  const docs = documentsOf(readFiles(files));
   const folded = foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'],
     ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) });
   const alerts = [['UNRESOLVED_CORRECTIONS', folded.unresolved], ['MISSING_ORIGINALS', folded.absentOriginals],
     ['UNKNOWN_RECORD_TIME', folded.bitemporal.unknownRecordTime.map(x => x.eventID)]]
-    .filter(([, ids]) => ids.length).map(([reason, ids]) => ({ reason, count: ids.length, examples: ids.slice(0, 5) }));
+    .filter(([, ids]) => ids.length).map(([reason, ids]) => ({ reason, count: ids.length, examples: ids.slice(0, 5) })).concat(folded.alerts);
   const report = {
     profile: 'epcis/fold-state/1.0',
     asOf: folded.asOf,
@@ -193,9 +209,9 @@ function runFold(args) {
     stateDigest: folded.bitemporal.stateDigest,
     effectiveEventIDs: folded.bitemporal.effectiveEventIDs,
     reviewRequired: alerts.length > 0,
-    alerts,
-    effective: folded.effective,
-    declarations: folded.raw.filter(e => e.errorDeclaration),
+    alerts, notices: folded.notices,
+    effective: folded.effective.map(withID),
+    declarations: folded.raw.filter(e => e.errorDeclaration).map(withID),
     absentOriginals: folded.absentOriginals,
     unresolvedCorrections: folded.unresolved,
     ignored: folded.bitemporal.ignored,
@@ -239,6 +255,9 @@ function verifyKeyOptions(opts) {
   };
 }
 
+// The file is for others, so this line has to name what the alerts are about.
+const reviewNamed = ({ alerts, reviewRequired }) => reviewLine({ reviewRequired, alerts: alerts.map(({ reason, examples }) => ({ reason: reason + (examples ? ' (' + examples.join(', ') + ')' : '') })) });
+
 function maskOptions(opts) {
   return {
     ...(opts['secret-file'] !== undefined ? { secret: readSecretFile(opts['secret-file']) } : {}),
@@ -256,8 +275,8 @@ function runDte(args) {
     check(opts.id, 'id', 'supply --id <credential URI>', 'InvalidInput');
     check(opts.issuer, 'issuer', 'supply --issuer <DID>', 'InvalidInput');
     check(opts['issuer-name'], 'issuer-name', 'supply --issuer-name <name>', 'InvalidInput');
-    const docs = readFiles(reps.file).map(x => x.doc);
-    const credential = wrapDte(docs, {
+    const files = readFiles(reps.file);
+    const credential = wrapDte(files.map(x => x.doc), {
       id: opts.id, issuer: opts.issuer, issuerName: opts['issuer-name'],
       name: opts.name, validFrom: opts['valid-from'], validUntil: opts['valid-until'],
       untpContext: opts['untp-context'],
@@ -265,13 +284,18 @@ function runDte(args) {
       ...signingOptions(opts),
     });
     outputFile(credential, 'envelope');
+    reviewEmpty(files);
+    // dte verify refuses an envelope that has run out or was signed in the
+    // future. One that starts later was meant that way.
+    const alerts = assessTrust(credential).errors.filter(e => e.code !== 'NOT_YET_VALID').map(e => ({ reason: e.code }));
+    reviewLine({ alerts, reviewRequired: alerts.length > 0 });
     return;
   }
   if (sub === 'verify') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
     check(opts.file, 'file', 'supply --file <credential.json>', 'InvalidInput');
     const credential = readReceipt(opts.file);
-    const sourceDocs = reps.source && reps.source.length ? readFiles(reps.source).map(x => x.doc) : undefined;
+    const sourceDocs = reps.source && reps.source.length ? documentsOf(readFiles(reps.source)) : undefined;
     const report = verifyDte(credential, { ...(sourceDocs ? { documents: sourceDocs } : {}),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
@@ -292,7 +316,7 @@ function runDte(args) {
   }
   if (sub === 'mask') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
-    const docs = readFiles(reps.file || [], 1, 16, readDocumentOrEnvelope).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || [], 1, 16, readDocumentOrEnvelope));
     const partyMap = opts['party-map'] ? readJSON(opts['party-map']) : {};
     check(partyMap && typeof partyMap === 'object' && !Array.isArray(partyMap), 'party-map',
       'expected a JSON object mapping identifier URI to DID', 'InvalidInput');
@@ -309,11 +333,11 @@ function runDte(args) {
     const masked = readReceipt(opts.masked);
     const candidates = reps.uri && reps.uri.length
       ? reps.uri
-      : readFiles(reps.original || [], 1, 16, readDocumentOrEnvelope).map(x => x.doc);
+      : documentsOf(readFiles(reps.original || [], 1, 16, readDocumentOrEnvelope));
     const result = verifyConnectivity(masked, candidates, maskOptions(opts));
     output(result);
     reviewLine(result);
-    if (!result.linked) process.exitCode = 2;
+    if (!result.linked) process.exitCode = result.alerts.some(x => x.reason === 'NO_EVENTS') ? 3 : 2;
     return;
   }
   if (sub === 'sd-sign') {
@@ -324,9 +348,9 @@ function runDte(args) {
     check(opts['issuer-name'], 'issuer-name', 'supply --issuer-name <name>', 'InvalidInput');
     check(opts['sign-key'], 'sign-key', 'supply --sign-key <key.pem|jwk>', 'InvalidInput');
     check(opts['verification-method'], 'verification-method', 'supply --verification-method <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file).map(x => x.doc);
+    const files = readFiles(reps.file);
     const decoys = numberOpt(opts, 'decoys');
-    const sdJwt = sdSignDte(docs, {
+    const report = issueSdJwt(files.map(x => x.doc), {
       id: opts.id,
       issuer: opts.issuer,
       issuerName: opts['issuer-name'],
@@ -341,25 +365,34 @@ function runDte(args) {
       ...(opts['disclose-all'] ? { discloseAll: true } : {}),
       ...(decoys !== undefined ? { decoys } : {}),
     });
-    outputFile(sdJwt, 'sd-jwt');
+    outputFile(report.file, 'sd-jwt');
+    reviewEmpty(files);
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-disclose') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
     check(opts.file, 'file', 'supply --file <sdjwt.json>', 'InvalidInput');
     const input = readSdJwtInput(opts.file);
-    const derived = sdDisclose(input, {
+    const report = presentSdJwt(input, {
       ...(reps.reveal && reps.reveal.length ? { reveal: reps.reveal } : {}),
       ...(reps.hide && reps.hide.length ? { hide: reps.hide } : {}),
     });
-    outputFile(derived, 'sd-jwt');
+    outputFile(report.file, 'sd-jwt');
+    // The file is for the partner, so what is hidden is said here only. A name
+    // from the file of somebody else must not move the cursor.
+    const count = new Map(), plain = name => name.replace(/[^\x21-\x7e\xa1-\uffff]/g, '?');
+    for (const { claim } of report.hidden) count.set(claim, (count.get(claim) || 0) + 1);
+    console.error('epcis: hidden — ' + ([...count].map(([claim, n]) => plain(claim) + ' (' + n + ')').join(', ') || 'nothing') + '. The receiver can read ' + report.shown.map(plain).join(', ') +
+      (report.declared.length ? '. Of the hidden fields @context still has the names ' + report.declared.map(plain).join(', ') : ''));
+    reviewNamed(report);
     return;
   }
   if (sub === 'sd-verify') {
     const { opts, reps } = parseArgs(rest, accepted('dte', sub));
     check(opts.file, 'file', 'supply --file <sdjwt.json>', 'InvalidInput');
     const input = readSdJwtInput(opts.file);
-    const sourceDocs = reps.source && reps.source.length ? readFiles(reps.source).map(x => x.doc) : undefined;
+    const sourceDocs = reps.source && reps.source.length ? documentsOf(readFiles(reps.source)) : undefined;
     check(opts['verify-key'] !== undefined || (opts['key-owner'] === undefined && opts['verification-method'] === undefined),
       'verify-key', '--key-owner and --verification-method require --verify-key', 'InvalidInput');
     const report = sdVerifyDte(input, {
@@ -368,6 +401,7 @@ function runDte(args) {
       ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
       ...(opts['key-owner'] !== undefined ? { keyOwner: opts['key-owner'] } : {}),
       ...(opts['verification-method'] !== undefined ? { expectedVerificationMethod: opts['verification-method'] } : {}),
+      ...(opts['status-checked'] ? { statusChecked: true } : {}),
     });
     output(report);
     reviewLine(report);
@@ -393,15 +427,16 @@ function runContracts(args) {
     const manifest = readJSON(opts.manifest);
     // Preserve document slots: a missing or refused input is not an empty
     // export and must not shift subsequent source attribution.
-    const docs = readFiles(reps.file || [], 0, 16, file => {
+    const files = readFiles(reps.file || [], 0, 16, file => {
       try { return readJSON(file); }
       catch (error) {
         if (error instanceof ProfileError || ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(error.code)) return null;
         throw error;
       }
-    }).map(x => x.doc);
-    const report = require('./coverage.cjs').expectedEventCoverage(manifest, docs);
+    });
+    const report = require('./coverage.cjs').expectedEventCoverage(manifest, files.map(x => x.doc));
     output(report);
+    reviewEmpty(files);
     if (report.findings.length) process.exitCode = 2;
     else if (report.incompleteReasons.length) process.exitCode = 3;
     return;
@@ -429,24 +464,15 @@ function runContracts(args) {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.mask || (opts['secret-file'] === undefined && !opts['allow-guessable']), 'mask',
       '--secret-file and --allow-guessable require --mask', 'InvalidInput');
-    check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format),
-      'format', 'expected json or prov-json', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
-    const result = validationReceipt(docs, opts.profile || 'compliant',
-      { ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
-    if (opts.format === 'prov-json') {
-      console.log(receiptText(toProvJson(result, { kind: 'validationReceipt' }), 'prov-json receipt'));
-    } else {
-      console.log(receiptText(result));
-    }
-    if (result.receipt.masked) reviewLine(result.receipt.masked);
-    if (!result.valid) process.exitCode = 2;
-    return;
+    const format = formatOf(opts, 'validationReceipt');
+    const docs = documentsOf(readFiles(reps.file || []));
+    return validate(docs, opts.profile || 'compliant',
+      { receipt: true, format, ...(opts.mask ? { mask: true, maskOptions: maskOptions(opts) } : {}), ...signingOptions(opts) });
   }
   if (name === 'verifyReceipt') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.receipt, 'receipt', 'supply --receipt <receipt.json>', 'InvalidInput');
-    const documents = reps.file ? readFiles(reps.file).map(x => x.doc) : undefined;
+    const documents = reps.file ? documentsOf(readFiles(reps.file)) : undefined;
     const result = verifyReceipt(readReceipt(opts.receipt), {},
       { ...(documents ? { documents } : {}), ...(opts['allow-legacy'] ? { allowLegacy: true } : {}),
         ...(opts['secret-file'] !== undefined ? { maskOptions: maskOptions(opts) } : {}), ...verifyKeyOptions(opts) });
@@ -461,6 +487,7 @@ function runContracts(args) {
     check(opts['sign-key'], 'sign-key', 'supply --sign-key <key.pem|jwk>', 'InvalidInput');
     const artifact = readReceipt(opts.file);
     outputFile(signDataIntegrity(artifact, signingOptions(opts)), 'signed file');
+    reviewEmpty([{ file: opts.file, doc: artifact }]);
     return;
   }
   if (name === 'verifyArtifact') {
@@ -481,12 +508,18 @@ function runContracts(args) {
     check(files.length <= 256, 'file', 'supply at most 256 artifacts per call', 'InvalidInput');
     const artifacts = files.map(readReceipt);
     const existingLog = opts['existing-log'] !== undefined ? readLog(opts['existing-log']) : undefined;
-    outputLog(() => createTransparencyLog(artifacts, {
-      ...(existingLog !== undefined ? { existingLog } : {}),
-      ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
-      ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
-      ...signingOptions(opts),
-    }));
+    const empty = artifacts.flatMap((doc, i) => (isEmpty(doc) ? [i] : []));
+    outputLog(() => {
+      const log = createTransparencyLog(artifacts, {
+        ...(existingLog !== undefined ? { existingLog } : {}),
+        ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
+        ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
+        ...signingOptions(opts),
+      });
+      return !empty.length ? log : { ...log, reviewRequired: true, alerts: [...(log.alerts || []),
+        { reason: 'NO_EVENTS', detail: 'these entries are EPCIS documents without an event; the log holds them, and they say nothing', count: empty.length,
+          examples: empty.slice(0, 5).map(i => ({ index: log.treeSize - artifacts.length + i })) }] };
+    });
     return;
   }
   if (name === 'transparencyReceipt') {
@@ -544,6 +577,8 @@ function runContracts(args) {
     check(value !== undefined && opts.from && opts.to, 'convertUnit',
       'supply --value, --from and --to', 'InvalidInput');
     try {
+      // JavaScript reads 1e-400 as 0. The digits say that the amount is not 0.
+      check(value !== 0 || !/[1-9]/.test(opts.value.split(/e/i)[0]), 'value', opts.value.trim() + ' is too small to convert: it would be read as 0', 'OUT_OF_RANGE');
       output(convertUnit(value, opts.from, opts.to, {
         ...(opts.measurement !== undefined ? { measurement: opts.measurement } : {}),
         ...(opts['no-affine'] ? { allowAffine: false } : {}),
@@ -551,7 +586,7 @@ function runContracts(args) {
     } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
       if (['DEPRECATED_UNIT', 'UNKNOWN_UNIT', 'INCOMPATIBLE_DIMENSION',
-        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED'].includes(e.code)) {
+        'INCOMPATIBLE_MEASUREMENT', 'AFFINE_RATIO_DISALLOWED', 'BELOW_ABSOLUTE_ZERO', 'OUT_OF_RANGE'].includes(e.code)) {
         output({ ok: false, code: e.code, reason: e.reason || e.message });
         process.exitCode = 2;
         return;
@@ -571,15 +606,16 @@ function runContracts(args) {
       if (!result.ok) process.exitCode = 2;
       return;
     }
-    const result = auditDocumentUnits(readFiles(reps.file).map(x => x.doc));
+    const result = auditDocumentUnits(documentsOf(readFiles(reps.file)));
     output(result);
-    if (!result.ok) process.exitCode = 2;
+    if (result.alerts) reviewLine(result);
+    if (!result.ok) process.exitCode = result.alerts ? 3 : 2;
     return;
   }
   if (name === 'statusBasis') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     outputReview(statusBasis(docs, {
       root: opts.root,
       ...(opts.at !== undefined ? { at: opts.at } : {}),
@@ -614,7 +650,7 @@ function runContracts(args) {
   if (name === 'blastRadius') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     outputReview(blastRadius(docs, { root: opts.root,
       ...(budget !== undefined ? { budget } : {}),
@@ -624,7 +660,7 @@ function runContracts(args) {
   if (name === 'weightedBlastRadius') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     const tolerance = numberOpt(opts, 'tolerance');
     const maxDepth = numberOpt(opts, 'max-depth');
@@ -641,9 +677,8 @@ function runContracts(args) {
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
     check(!(opts.profile && opts['profile-file']), 'profile',
       'supply --profile or --profile-file, not both', 'InvalidInput');
-    check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format),
-      'format', 'expected json or prov-json', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const format = formatOf(opts, 'judgmentProfile');
+    const docs = documentsOf(readFiles(reps.file || []));
     const budget = numberOpt(opts, 'budget');
     const report = judge(docs, { root: opts.root,
       profile: opts['profile-file'] ? readJSON(opts['profile-file']) : opts.profile || 'baseline',
@@ -651,19 +686,13 @@ function runContracts(args) {
       ...(reps.exclude?.length ? { exclude: reps.exclude } : {}),
       maskOptions: maskOptions(opts),
       ...signingOptions(opts) });
-    if (opts.format === 'prov-json') {
-      output(toProvJson(report, { kind: 'judgmentProfile' }));
-      reviewLine(report);
-      if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
-    } else {
-      outputReview(report, opts);
-    }
+    outputReview(report, opts, format);
     return;
   }
   if (name === 'judgmentStaleness') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.judgment, 'judgment', 'supply --judgment <judgment.json>', 'InvalidInput');
-    const documents = reps.file ? readFiles(reps.file).map(x => x.doc) : undefined;
+    const documents = reps.file ? documentsOf(readFiles(reps.file)) : undefined;
     const result = checkJudgment(readReceipt(opts.judgment),
       { ...(documents ? { documents } : {}), maskOptions: maskOptions(opts), ...verifyKeyOptions(opts) });
     output(result);
@@ -674,20 +703,20 @@ function runContracts(args) {
   if (name === 'lineageLeadTime' || name === 'criticalPathLeadTime') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', 'lineageLeadTime'));
     check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const folded = (opts.at !== undefined || opts['as-of-record-time'] !== undefined)
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'],
         ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) })
       : history(docs);
-    output(lineageLeadTime(folded, opts.root, {
+    outputReview(lineageLeadTime(folded, opts.root, {
       ...(opts.at !== undefined && opts['as-of-record-time'] === undefined ? { at: opts.at } : {}),
       ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
-    }));
+    }), opts);
     return;
   }
   if (name === 'lotCooccurrence') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const resources = opts.resources ? opts.resources.split(',').map(s => s.trim()).filter(Boolean) : undefined;
@@ -724,7 +753,7 @@ function runContracts(args) {
         ? { fold: { eventTime: opts.at, recordTime: opts['as-of-record-time'],
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
-    output(result);
+    outputDisclosed(result);
     return;
   }
   if (name === 'identifierRetirementChain') {
@@ -735,37 +764,42 @@ function runContracts(args) {
     if (opts['event-id'] !== undefined) input.eventID = opts['event-id'];
     check(Object.keys(input).length > 0, 'contracts',
       'supply --identifier, --term or --event-id', 'InvalidInput');
-    const docs = reps.file && reps.file.length ? readFiles(reps.file).map(x => x.doc) : [];
-    const result = identifierRetirementChain(input, { documents: docs,
+    const files = reps.file && reps.file.length ? readFiles(reps.file) : [];
+    const result = identifierRetirementChain(input, { documents: files.map(x => x.doc),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}) });
     output(result);
+    const { alerts = [] } = result.advisory || result;
+    reviewLine({ alerts, reviewRequired: alerts.length > 0 });
+    // Only an event ID is looked for in the documents, so only then the answer says that there is no event at all.
+    if (input.eventID === undefined || !files.every(x => isEmpty(x.doc))) reviewEmpty(files);
     return;
   }
   if (name === 'queryWindowDisclosure') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const where = opts.where ? readJSON(opts.where) : {};
     const h = (opts.at !== undefined || opts['as-of-record-time'] !== undefined)
       ? foldState(docs, { eventTime: opts.at, recordTime: opts['as-of-record-time'] })
       : history(docs);
     if (opts.effective) check(!h.unresolved.length, 'correctiveEventIDs', 'include missing corrective events for the effective view', 'InvalidInput');
-    const events = opts.effective ? h.effective : h.raw;
-    const resultEvents = compile(where)(events);
+    const events = opts.effective ? h.effective : h.raw, asked = queryInFull(where, h);
+    const resultEvents = compile(asked)(events);
     const doc = queryDocument(h.context, resultEvents);
-    doc.disclosure = disclosureForLocalQuery(where, events, resultEvents, { effective: !!opts.effective,
+    doc.disclosure = disclosureForLocalQuery(asked, events, resultEvents, { effective: !!opts.effective, warnings: asWarnings(h.alerts),
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}) });
     output(doc);
+    reviewLine({ alerts: h.alerts, reviewRequired: h.alerts.length > 0 });
     return;
   }
   if (name === 'sensorTraceAnomaly') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    const docs = readFiles(reps.file || []).map(x => x.doc);
+    const docs = documentsOf(readFiles(reps.file || []));
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const numeric = {};
     for (const key of ['window-size', 'step', 'k', 'min-points', 'threshold', 'time-gap-factor',
-      'warmup', 'min-shift', 'scale-floor', 'defrost-fap', 'drift-threshold']) {
+      'warmup', 'min-shift', 'scale-floor', 'target', 'defrost-fap', 'drift-threshold']) {
       const v = numberOpt(opts, key);
       if (v !== undefined) numeric[key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
     }
@@ -774,11 +808,13 @@ function runContracts(args) {
       scoreBands = { high: numberOpt(opts, 'score-band-high'), medium: numberOpt(opts, 'score-band-medium') };
     }
     const calibration = opts.calibration ? readJSON(opts.calibration) : undefined;
+    const limits = { min: numberOpt(opts, 'min'), max: numberOpt(opts, 'max') };
     const result = sensorTraceAnomaly(docs, {
       root: opts.root, window,
       distance: opts.distance, normalize: opts.normalize,
       ...(opts.method !== undefined ? { method: opts.method } : {}),
-      ...numeric,
+      ...numeric, limits, measurement: opts.measurement, component: opts.component, uom: opts.uom,
+      ...(reps['baseline-from'] ? { baselineFrom: documentsOf(readFiles(reps['baseline-from'])) } : {}),
       ...(opts.classify ? { classify: true } : {}),
       ...(opts['score-axes'] ? { scoreAxes: true } : {}),
       ...(opts['interval-weighted'] ? { intervalWeighted: true } : {}),
@@ -793,59 +829,43 @@ function runContracts(args) {
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
     output(result);
-    const advisory = result.advisory || result;
-    const reasons = [
-      ...Object.keys(advisory.sourceAudit?.reasons || {}),
-      ...(advisory.crossSensorAudit?.reviewRequired ? ['SINGLE_DEVICE_DRIFT'] : []),
-      ...(advisory.insufficient ? ['INSUFFICIENT_POINTS'] : []),
-      ...new Set(advisory.anomalies.map(a => a.reason)),
-    ];
-    if (reasons.length) {
-      console.error('epcis: sensor review required — ' + reasons.join(', '));
-      if (opts['fail-on-review']) process.exitCode = 2;
-    }
+    const { limitCheck, reviewRequired } = result.advisory || result;
+    reviewLine(result.advisory || result);
+    // Stated limits give a verdict; the statistical signals alone do not.
+    if (limitCheck) process.exitCode = { within: 0, exceeded: 2 }[limitCheck.verdict] ?? 3;
+    // 2 and 3 of a verdict say already that somebody has to look.
+    if (reviewRequired && opts['fail-on-review'] && !process.exitCode) process.exitCode = 2;
     return;
   }
   if (name === 'partnerReconcile') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format),
-      'format', 'expected json or prov-json', 'InvalidInput');
-    const leftDocs = readFiles(reps.left || []).map(x => x.doc);
-    const rightDocs = readFiles(reps.right || []).map(x => x.doc);
+    const format = formatOf(opts, 'partnerReconcile');
+    const leftDocs = documentsOf(readFiles(reps.left || []));
+    const rightDocs = documentsOf(readFiles(reps.right || []));
     const clockSkewSec = numberOpt(opts, 'clock-skew-sec');
     const unitTolerance = numberOpt(opts, 'unit-tolerance');
     const report = partnerReconcile(leftDocs, rightDocs, {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
-    if (opts.format === 'prov-json') {
-      output(toProvJson(report, { kind: 'partnerReconcile' }));
-      reviewLine(report);
-      if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
-    } else {
-      outputReview(report, opts);
-    }
+    outputReview(report, opts, x => format(x, { left: leftDocs, right: rightDocs }));
+    // Without an event on both sides there was nothing to compare.
+    if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
   }
   if (name === 'snapshotRevisit') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
-    check(opts.format === undefined || ['json', 'prov-json'].includes(opts.format),
-      'format', 'expected json or prov-json', 'InvalidInput');
-    const beforeDocs = readFiles(reps.before || []).map(x => x.doc);
-    const afterDocs = readFiles(reps.after || []).map(x => x.doc);
+    const format = formatOf(opts, 'snapshotRevisit');
+    const beforeDocs = documentsOf(readFiles(reps.before || []));
+    const afterDocs = documentsOf(readFiles(reps.after || []));
     const clockSkewSec = numberOpt(opts, 'clock-skew-sec');
     const unitTolerance = numberOpt(opts, 'unit-tolerance');
     const report = snapshotRevisit(beforeDocs, afterDocs, {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
     });
-    if (opts.format === 'prov-json') {
-      output(toProvJson(report, { kind: 'snapshotRevisit' }));
-      reviewLine(report);
-      if (report.reviewRequired && opts['fail-on-review']) process.exitCode = 2;
-    } else {
-      outputReview(report, opts);
-    }
+    outputReview(report, opts, x => format(x, { before: beforeDocs, after: afterDocs }));
+    if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

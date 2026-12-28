@@ -67,9 +67,10 @@ test('a product of which nobody says what it was made of is asked about while th
   const out = ask([arrives, made, left]);
   assert.deepEqual(out.alerts, [{ eventID: made.eventID, transformationID: made.transformationID, ids: [unit(1)], reason: 'PROCESS_WITHOUT_INPUT' }]);
   assert.deepEqual([out.counts.produced, blast([arrives, made, left])], [0, ['PROCESS_WITHOUT_INPUT']]);
-  // Two systems wrote the number of one process in two ways: both halves ask.
+  // Two systems wrote the number of one process in two ways: both halves ask, and the two numbers are named.
   const twoNames = [arrives, process(2, { ...run('T-1'), inputQuantityList: [kg(RAW)] }), made, left];
-  assert.deepEqual([reasons(ask(twoNames).alerts), blast(twoNames)], [['PROCESS_WITHOUT_OUTPUT', 'PROCESS_WITHOUT_INPUT'], ['PROCESS_WITHOUT_OUTPUT', 'PROCESS_WITHOUT_INPUT']]);
+  const halves = ['PROCESS_WITHOUT_OUTPUT', 'PROCESS_WITHOUT_INPUT', 'IDENTIFIER_ALMOST_THE_SAME'];
+  assert.deepEqual([reasons(ask(twoNames).alerts), blast(twoNames)], [halves, halves]);
   // The way back from a product ends there.
   assert.deepEqual(reasons(ask([made, left], unit(1)).alerts), ['PROCESS_WITHOUT_INPUT']);
   // Before the lot was there, and after all of it had been used.

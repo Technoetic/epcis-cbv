@@ -35,8 +35,7 @@ const NUMBERS = ['value', 'minValue', 'maxValue', 'meanValue', 'sDev', 'percRank
 
 test('a reading of a type that the standard does not define keeps no number, unit or text', () => {
   for (const more of [{ type: 'https://example.com/voc/Latitude' }, { type: 'https://example.com/voc/ContractPrice', component: 'x' }, { type: 'ext:Latitude' },
-    // The name of a standard term of another kind is no measurement type.
-    { type: 'shipping' }, { type: 'https://ref.gs1.org/voc/Latitude' },
+    { type: 'https://ref.gs1.org/voc/Latitude' },
     // Standard types that can name the place.
     { type: 'Altitude' }, { type: 'https://ref.gs1.org/voc/Altitude' }, { type: 'Length', component: 'altitude' }, { type: 'Angle' },
     { type: 'Angle', component: 'latitude' }, { type: 'Angle', component: 'cbv:Comp-longitude' }, { type: 'Temperature', component: 'https://example.com/lat' },
@@ -50,6 +49,9 @@ test('a reading of a type that the standard does not define keeps no number, uni
       assert.equal(removed['sensorElementList[].sensorReport[].' + key], 1, key);
     }
   }
+  // The name of a standard term of another kind is no measurement type, and a
+  // bare word is no private one. Such a file is refused, so nothing leaves.
+  for (const type of ['shipping', 'Latitude']) assert.throws(() => masked({ type }), /unknown term for a measurement type/);
 });
 
 test('a reading of a standard type stays as it is, in every spelling of the type', () => {

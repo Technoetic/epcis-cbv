@@ -73,9 +73,43 @@ jobs:
       - name: Run Python edge Store-and-Forward tests
         run: python -m unittest discover -s test -v
 
+  # Fails below the share in scripts/planted-modules.json. planted.yml plants a larger sample every week.
+  planted-sample:
+    timeout-minutes: 15
+    name: Planted Errors (fixed sample)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Plant one error at a time and see whether the tests notice
+        run: node scripts/verify-planted.cjs --modules
+
+  # On the newest Node, the one a reader is most likely to have. unit-and-parity has the oldest major version.
+  documented-commands:
+    timeout-minutes: 10
+    name: Documented Commands & Links (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Run the commands of the documentation and check its links
+        run: node scripts/verify-docs.cjs
+
   postgres-17-live:
     timeout-minutes: 15
-    name: Live PostgreSQL 17 Verification (Full 37 + Lite 8)
+    name: Live PostgreSQL 17 Verification (Full 51 + Lite 10)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -145,7 +179,7 @@ jobs:
   all-passed:
     name: all-passed
     if: always()
-    needs: [unit-and-parity, platforms, postgres-17-live]
+    needs: [unit-and-parity, platforms, planted-sample, documented-commands, postgres-17-live]
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:

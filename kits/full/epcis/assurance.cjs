@@ -65,7 +65,8 @@ const EVENT = '/epcisBody/eventList/0/';
 const REPORT = EVENT + 'sensorElementList/0/sensorReport/0';
 const EXT = 'https://example.org/vocab/';
 const OTHER_ID = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab7000bb';
-const sense = report => doc => { ev(doc).sensorElementList = [{ sensorReport: [report] }]; };
+const sense = (report, sensorMetadata) => doc => { ev(doc).sensorElementList = [{ ...(sensorMetadata && { sensorMetadata }), sensorReport: [report] }]; };
+const made = ilmd => doc => { Object.assign(ev(doc), { action: 'ADD', bizStep: 'commissioning', disposition: 'active', ilmd }); };
 const declaration = (reason, ...correctiveEventIDs) => ({ declarationTime: '2026-12-16T14:00:00+09:00', reason,
   ...(correctiveEventIDs.length ? { correctiveEventIDs } : {}) });
 
@@ -133,6 +134,9 @@ const CASES = [
   { id: 'unsupported-prefix', rule: 'Only ext and x_name prefixes are extension prefixes',
     expect: { code: 'UnboundPrefix', pointer: EVENT + 'bizStep' },
     mutate: doc => { ev(doc).bizStep = 'foo:teleporting'; } },
+  { id: 'other-scheme-bizstep', rule: 'A term of a partner is a web address or a URN',
+    expect: { code: 'UnknownTerm', pointer: EVENT + 'bizStep' },
+    mutate: doc => { ev(doc).bizStep = 'ftp://example.org/unloading'; } },
   { id: 'curie-bizstep', rule: 'A CURIE outside measurements is normalized to a web URI before capture',
     expect: { code: 'CurieRequiresWeb', pointer: EVENT + 'bizStep' },
     mutate: doc => {
@@ -146,24 +150,58 @@ const CASES = [
     expect: { code: 'DeprecatedTerm', pointer: EVENT + 'disposition' },
     mutate: doc => { ev(doc).disposition = 'no_pedigree_match'; },
     severity: 'warning' },
-  { id: 'legacy-voc-measurement', rule: 'A measurement uses the ref.gs1.org vocabulary',
-    expect: { code: 'LegacyVocNamespace', pointer: REPORT + '/type' },
-    mutate: sense({ type: 'https://gs1.org/voc/Temperature', value: 4, uom: 'CEL' }) },
   { id: 'urn-measurement', rule: 'A custom measurement is a web URI or a declared CURIE',
     expect: { code: 'MeasurementURI', pointer: REPORT + '/type' },
     mutate: sense({ type: 'urn:example:Probe', value: 4 }) },
   { id: 'short-sscc', rule: 'EPC URN components have the lengths of their scheme',
     expect: { code: 'IdentifierSyntax', pointer: EVENT + 'epcList/0' },
     mutate: doc => { ev(doc).epcList = ['urn:epc:id:sscc:0614141.123456789']; } },
+  { id: 'asset-check-digit', rule: 'Every GS1 key with a check digit is checked, not only GTIN, SSCC and GLN',
+    expect: { code: 'IdentifierSyntax', pointer: EVENT + 'epcList/0' },
+    mutate: doc => { ev(doc).epcList = ['https://id.gs1.org/8003/09520123456794A1']; } },
+  { id: 'transaction-gln-check-digit', rule: 'The GLN inside a business transaction identifier is checked',
+    expect: { code: 'IdentifierSyntax', pointer: EVENT + 'bizTransactionList/0/bizTransaction' },
+    mutate: doc => { ev(doc).bizTransactionList = [{ type: 'po', bizTransaction: 'urn:epcglobal:cbv:bt:9520123456789:1' }]; } },
+  { id: 'gs1-key-on-own-domain', rule: 'A web address that only looks like a GS1 Digital Link is reported for review',
+    expect: { code: 'DigitalLinkNotRead', pointer: EVENT + 'epcList/0' },
+    mutate: doc => { ev(doc).epcList = ['https://example.org/01/09520123456794/21/1001']; },
+    severity: 'warning' },
   { id: 'party-named-by-sgln', rule: 'A party named by a location number is reported for review',
     expect: { code: 'LegacyPartySGLN', pointer: EVENT + 'destinationList/0/destination' },
     mutate: doc => {
       ev(doc).destinationList = [{ type: 'owning_party', destination: 'urn:epc:id:sgln:0614141.00001.0' }];
     },
     severity: 'warning' },
+  { id: 'place-in-other-scheme', rule: 'A place should not have an EPC of another scheme than SGLN',
+    expect: { code: 'PlaceInOtherScheme', pointer: EVENT + 'readPoint/id' },
+    mutate: doc => { ev(doc).readPoint = { id: 'urn:epc:id:giai:0614141.DOCK1' }; },
+    severity: 'warning' },
+  { id: 'party-in-other-scheme', rule: 'A party should not have an EPC of another scheme than PGLN',
+    expect: { code: 'PartyInOtherScheme', pointer: EVENT + 'sourceList/0/source' },
+    mutate: doc => { ev(doc).sourceList = [{ type: 'owning_party', source: 'urn:epc:id:gsrn:0614141.0000000001' }]; },
+    severity: 'warning' },
+  { id: 'transaction-in-other-scheme', rule: 'A business transaction should not have an EPC of another scheme than GDTI or GSRN',
+    expect: { code: 'TransactionInOtherScheme', pointer: EVENT + 'bizTransactionList/0/bizTransaction' },
+    mutate: doc => { ev(doc).bizTransactionList = [{ type: 'po', bizTransaction: 'urn:epc:id:sscc:9520123.0456789123' }]; },
+    severity: 'warning' },
+  { id: 'transaction-on-the-web', rule: 'A business transaction has no GS1 web address except one of a GDTI or GSRN',
+    expect: { code: 'IdentifierRole', pointer: EVENT + 'bizTransactionList/0/bizTransaction' },
+    mutate: doc => { ev(doc).bizTransactionList = [{ type: 'po', bizTransaction: 'https://id.gs1.org/00/095201234567891235' }]; } },
+  { id: 'raw-tag', rule: 'What a tag holds is no identifier of a thing unless no EPC can be read from it',
+    expect: { code: 'RawTag', pointer: EVENT + 'epcList/0' },
+    mutate: doc => { ev(doc).epcList = ['urn:epc:raw:96.x0123456789ABCDEF01234567']; },
+    severity: 'warning' },
   { id: 'opaque-event-id', rule: 'An event ID is a UUID URN or a CBV event hash',
     expect: { code: 'EventIDShape', pointer: EVENT + 'eventID' },
     mutate: doc => { ev(doc).eventID = 'https://example.org/event/E1'; } },
+  { id: 'no-event-id', rule: 'An event without an ID is allowed and reported, because nobody can correct it later',
+    expect: { code: 'NoEventID', pointer: EVENT + 'eventID' },
+    mutate: doc => { delete ev(doc).eventID; },
+    severity: 'warning' },
+  { id: 'other-digest-event-id', rule: 'An event hash with another registered digest is allowed and not recomputed',
+    expect: { code: 'EventHashNotRecomputed', pointer: EVENT + 'eventID' },
+    mutate: doc => { ev(doc).eventID = 'ni:///sha3-256;' + '0123456789abcdef'.repeat(4) + '?ver=CBV2.0'; },
+    severity: 'warning' },
   { id: 'inferred-current-completeness', rule: 'Completeness is current only when verified on unpacking',
     expect: { code: 'CompletenessUse', pointer: EVENT + 'disposition' },
     mutate: doc => { ev(doc).disposition = 'completeness_inferred'; } },
@@ -196,6 +234,10 @@ const CASES = [
     expect: { code: 'UnitNotChecked', pointer: REPORT + '/uom' },
     mutate: sense({ type: 'Temperature', value: 4, uom: 'XYZ' }),
     severity: 'warning' },
+  { id: 'deprecated-amount-unit', rule: 'A unit of an amount that Recommendation 20 gave up is reported for review',
+    expect: { code: 'DeprecatedUnit', pointer: EVENT + 'quantityList/0/uom' },
+    mutate: doc => { ev(doc).quantityList = [{ epcClass: LOT, quantity: 5, uom: 'KG' }]; },
+    severity: 'warning' },
   { id: 'organism-and-substance', rule: 'One report describes a microorganism or a substance',
     expect: { code: 'ExclusiveSensorSubjects', pointer: REPORT },
     mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL',
@@ -210,6 +252,53 @@ const CASES = [
   { id: 'alert-without-value', rule: 'An alert carries one boolean or URI value',
     expect: { code: 'AlertValue', pointer: REPORT + '/exception' },
     mutate: sense({ type: 'Temperature', exception: 'ALARM_CONDITION' }) },
+  { id: 'sensor-time-after-event', rule: 'A sensor time is not later than the event time',
+    expect: { code: 'SensorTimeAfterEvent', pointer: REPORT + '/time' },
+    mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T13:00:01+09:00' }) },
+  { id: 'sensor-field-in-two-places', rule: 'A field of a sensor element is given for all reports or in a report, not in both',
+    expect: { code: 'SensorFieldTwice', pointer: REPORT + '/time' },
+    mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T12:00:00+09:00' }, { time: '2026-12-16T11:00:00+09:00' }) },
+  { id: 'sensor-field-repeated', rule: 'The same value in both places is one too many as well',
+    expect: { code: 'SensorFieldTwice', pointer: REPORT + '/time' },
+    mutate: sense({ type: 'Temperature', value: 4, uom: 'CEL', time: '2026-12-16T12:00:00+09:00' }, { time: '2026-12-16T03:00:00Z' }) },
+  { id: 'unknown-cbv-attribute', rule: 'A master data attribute under the CBV address is one of the CBV',
+    expect: { code: 'UnknownCbvAttribute', pointer: EVENT + 'ilmd/cbvmda:lotNo' },
+    mutate: made({ 'cbvmda:lotNo': 'R7' }) },
+  { id: 'place-attribute-in-ilmd', rule: 'An attribute of a place or a party is not used in ilmd',
+    expect: { code: 'LocationAttributeInIlmd', pointer: EVENT + 'ilmd/cbvmda:city' },
+    mutate: made({ 'cbvmda:city': 'Seoul' }) },
+  { id: 'minted-gs1-urn', rule: 'An identifier cannot be minted below urn:epcglobal:',
+    expect: { code: 'IdentifierSyntax', pointer: EVENT + 'bizLocation/id' },
+    mutate: doc => { ev(doc).bizLocation = { id: 'urn:epcglobal:cbv:site:123' }; } },
+  { id: 'container-in-itself', rule: 'A container is not among its own contents, however it is spelled',
+    expect: { code: 'ContainerInItself', pointer: '/epcisBody/eventList/0' },
+    mutate: doc => {
+      const { epcList, ...event } = ev(doc);
+      doc.epcisBody.eventList[0] = { ...event, type: 'AggregationEvent', parentID: SSCC, childEPCs: [...epcList, 'urn:epc:id:sscc:9520123.0456789123'] };
+    } },
+  { id: 'identifier-not-encoded', rule: 'A character that a URI does not allow is reported, because a partner may refuse or change it',
+    expect: { code: 'IdentifierNotEncoded', pointer: EVENT + 'epcList/0' },
+    mutate: doc => { ev(doc).epcList = ['https://example.org/item/{1001}']; },
+    severity: 'warning' },
+  { id: 'name-without-prefix', rule: 'A name without a prefix inside an extension is reported, because JSON-LD drops it',
+    expect: { code: 'NameWithoutPrefix', pointer: '/epcisBody/eventList/0' },
+    mutate: doc => {
+      doc['@context'].push({ ext: EXT });
+      ev(doc)['ext:note'] = { checked: true };
+    },
+    severity: 'warning' },
+  { id: 'context-not-read', rule: 'A context address that is not read is reported for review',
+    expect: { code: 'ContextNotRead', pointer: '/@context' },
+    mutate: doc => { doc['@context'].push('https://example.org/context.jsonld'); },
+    severity: 'warning' },
+  { id: 'unread-field', rule: 'A field beside the event list is reported, because nobody reads it',
+    expect: { code: 'UnreadField', pointer: '/epcisBody/note' },
+    mutate: doc => { doc.epcisBody.note = 'x'; },
+    severity: 'warning' },
+  { id: 'no-events', rule: 'A document without events is reported, because nothing was checked',
+    expect: { code: 'NoEvents', pointer: '/epcisBody/eventList' },
+    mutate: doc => { doc.epcisBody.eventList = []; },
+    severity: 'warning' },
   { id: 'invalid-creation-date', rule: 'The document envelope is checked before its events',
     expect: { code: 'EPCISProfile', pointer: '/creationDate' },
     mutate: doc => { doc.creationDate = '2026-02-30T00:00:00Z'; } },
@@ -257,14 +346,24 @@ const CASE_TIERS = {
   'prefix-into-gs1-namespace': 'synthetic-fixture',
   'undeclared-prefix': 'standard-clause',
   'unsupported-prefix': 'synthetic-fixture',
+  'other-scheme-bizstep': 'synthetic-fixture',
   'curie-bizstep': 'synthetic-fixture',
   'private-bizstep': 'synthetic-fixture',
   'deprecated-disposition': 'standard-clause',
-  'legacy-voc-measurement': 'standard-clause',
   'urn-measurement': 'synthetic-fixture',
   'short-sscc': 'standard-clause',
+  'asset-check-digit': 'standard-clause',
+  'transaction-gln-check-digit': 'standard-clause',
+  'gs1-key-on-own-domain': 'synthetic-fixture',
   'party-named-by-sgln': 'synthetic-fixture',
+  'place-in-other-scheme': 'standard-clause',
+  'party-in-other-scheme': 'standard-clause',
+  'transaction-in-other-scheme': 'standard-clause',
+  'transaction-on-the-web': 'standard-clause',
+  'raw-tag': 'standard-clause',
   'opaque-event-id': 'standard-clause',
+  'no-event-id': 'synthetic-fixture',
+  'other-digest-event-id': 'external-reference',
   'inferred-current-completeness': 'standard-clause',
   'verified-without-inspection': 'standard-clause',
   'inferred-without-observation': 'standard-clause',
@@ -273,10 +372,23 @@ const CASE_TIERS = {
   'percentile-without-rank': 'standard-clause',
   'unit-without-quantity': 'standard-clause',
   'unreviewed-unit': 'external-reference',
+  'deprecated-amount-unit': 'external-reference',
   'organism-and-substance': 'standard-clause',
   'unregistered-substance': 'external-reference',
   'unregistered-organism': 'external-reference',
   'alert-without-value': 'standard-clause',
+  'sensor-time-after-event': 'standard-clause',
+  'sensor-field-in-two-places': 'standard-clause',
+  'sensor-field-repeated': 'standard-clause',
+  'unknown-cbv-attribute': 'standard-clause',
+  'place-attribute-in-ilmd': 'standard-clause',
+  'minted-gs1-urn': 'standard-clause',
+  'container-in-itself': 'synthetic-fixture',
+  'identifier-not-encoded': 'synthetic-fixture',
+  'name-without-prefix': 'synthetic-fixture',
+  'context-not-read': 'synthetic-fixture',
+  'unread-field': 'synthetic-fixture',
+  'no-events': 'synthetic-fixture',
   'invalid-creation-date': 'standard-clause',
   'did-not-occur-with-correction': 'standard-clause',
   'declaration-without-original': 'synthetic-fixture',
@@ -371,8 +483,8 @@ const UNCHECKED_RECEIPT_LIMITS = [
 // Every source file the verdict passes through: review.cjs and what it
 // requires. A hand-bumped version string cannot notice an edited rule.
 // test/receipt-binding.test.cjs derives this list from the require graph.
-const RULE_FILES = ['cbv/catalog.cjs', 'cbv/fields.cjs', 'cbv/review.cjs', 'cbv/units.cjs',
-  'history.cjs', 'profile.cjs', 'validate.cjs'];
+const RULE_FILES = ['cbv/catalog.cjs', 'cbv/fields.cjs', 'cbv/review.cjs', 'cbv/units.cjs', 'digitallink.cjs',
+  'eventid.cjs', 'hash.cjs', 'history.cjs', 'identity.cjs', 'joins.cjs', 'notes.cjs', 'profile.cjs', 'validate.cjs'];
 
 function fileDigest(rel) {
   // A checkout or copy that rewrites line endings does not change a rule.
@@ -384,11 +496,14 @@ function fileDigest(rel) {
 const RULE_CODE = Object.freeze(Object.fromEntries(RULE_FILES.map(rel => [rel, fileDigest(rel)])));
 const TERMS_DIGEST = fileDigest('cbv/terms.json');
 const UNIT_TABLE_DIGEST = fileDigest('cbv/unit-table.json');
+const UNIT_CONVERSIONS_DIGEST = fileDigest('cbv/unit-conversions.json');
 
 function rulesetComponents(overrides = {}) {
   return {
     terms: overrides.terms || TERMS_DIGEST,
     unitTable: overrides.unitTable || UNIT_TABLE_DIGEST,
+    // Since v0.18.0: the list of codes that Recommendation 20 gave up.
+    unitConversions: overrides.unitConversions || UNIT_CONVERSIONS_DIGEST,
     validator: overrides.validator || VALIDATOR_VERSION,
     conformanceCases: overrides.conformanceCases ||
       CASES.map(c => c.id + ':' + c.expect.code + ':' + c.expect.pointer),
@@ -528,16 +643,18 @@ function receiptMasker(receipt, options) {
 }
 
 // What the receipt says about its documents. An intact receipt of a check that
-// failed must not read like a check that passed.
+// failed, or that had nothing to check, must not read like a check that passed.
 function recordedVerdict({ profile, verdict }) {
-  const { valid = null, errors = null, warnings = null, codes } = verdict !== null && typeof verdict === 'object' ? verdict : {};
-  const shown = { profile: typeof profile === 'string' ? profile : null, valid, errors, warnings };
-  if (valid === true && errors === 0) return { shown, alerts: [] };
+  const { valid = null, events = null, errors = null, warnings = null, codes } = verdict !== null && typeof verdict === 'object' ? verdict : {};
+  const shown = { profile: typeof profile === 'string' ? profile : null, valid, events, errors, warnings };
+  const empty = events === 0
+    ? [entry('RECORDED_VERDICT_EMPTY', 'the receipt records a check of documents that hold no event, so nothing was checked; valid is about the receipt, not about the documents')] : [];
+  if (valid === true && errors === 0) return { shown, alerts: empty };
   const failed = valid === false || (Number.isSafeInteger(errors) && errors > 0);
   return { shown, alerts: [failed
     ? entry('RECORDED_VERDICT_FAILED', 'the receipt records a check that the documents did not pass; valid is about the receipt, not about the documents',
       { errors, ...(codes !== null && typeof codes === 'object' ? { codes: Object.keys(codes).slice(0, 5) } : {}) })
-    : entry('RECORDED_VERDICT_NOT_READABLE', 'the receipt does not say whether the documents passed')] };
+    : entry('RECORDED_VERDICT_NOT_READABLE', 'the receipt does not say whether the documents passed'), ...empty] };
 }
 
 const WHY = {
@@ -566,7 +683,8 @@ function verifyReceipt(input, overrides = {}, options = {}) {
   // v0.10.0 receipts hold no hash of the documents, the verdict or the code.
   // They fail unless the caller accepts that, or a current receipt could be
   // relabelled as an old one to skip every new check.
-  const { code, ...oldComponents } = current.components;
+  const { code, unitConversions, ...oldComponents } = current.components;
+  void unitConversions;
   const expected = !legacy ? current : { schema: 'epcis/ruleset-commitment/1.0', algorithm: 'sha256',
     digest: digestOf(oldComponents), components: oldComponents };
   if (legacy && options.allowLegacy !== true) mismatches.push('legacyFormat');
@@ -666,6 +784,6 @@ function verifyReceipt(input, overrides = {}, options = {}) {
 module.exports = {
   conformanceCases, runConformance, EVIDENCE_TIERS, tierCounts,
   rulesetCommitment, validationReceipt, verifyReceipt, openReceipt, digestOf, RECEIPT_LIMITS, RULE_FILES,
-  TERMS_DIGEST, UNIT_TABLE_DIGEST,
+  TERMS_DIGEST, UNIT_TABLE_DIGEST, UNIT_CONVERSIONS_DIGEST,
   blastRadius, identifierKind,
 };

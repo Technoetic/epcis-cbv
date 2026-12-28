@@ -63,7 +63,7 @@ function decimal(text, path) {
 
 function numeral(value, path) {
   settle(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER && !Object.is(value, -0), path,
-    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'JSON does not keep every digit of a number this large. Write it as text in quotes');
+    Object.is(value, -0) ? 'negative zero has no agreed spelling. Write 0' : 'a number this large has no agreed spelling. Write it as text in quotes in a field of your own. For a sensor value give this event a UUID as its eventID');
   // JavaScript switches to an exponent below 0.000001.
   const m = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(String(value));
   return m ? m[1] + '0.' + '0'.repeat(m[4] - 1) + m[2] + (m[3] || '') : String(value);
@@ -167,12 +167,18 @@ function vocabulary(group, value, path, ns) {
   const hit = lookup(text);
   if (hit) {
     settle(hit.entry.group === group, path, 'this is a term of another CBV vocabulary. Use one that belongs in this field');
-    return hit.entry.web;
+    // Rule 15 completes a short name. An address that is already in full stays
+    // as it is, also below gs1.org instead of ref.gs1.org.
+    return /^https:/.test(text) ? text : hit.entry.web;
   }
   settle(/^[a-z][a-z0-9+.-]*:./i.test(text), path, 'unknown CBV term. Check the spelling with cbv list, or write a term of your own as a full URI');
   settle(!ns.has(text.split(':', 1)[0]), path, 'write a private term as its full URI, the standard does not say how a prefix is hashed');
   return text;
 }
+
+// The lists of CBV 2.0 section 9, under every spelling of their namespace, and
+// lists of the GS1 Web Vocabulary. Nobody but GS1 can give these another name.
+const GS1_LIST = /^(?:urn:epcglobal:cbv:mda[:#/]?(?:farm|vesselCatchInformation|certification)List|https?:\/\/(?:ref\.|www\.)?gs1\.org\/voc\/.*List)$/;
 
 // Rules 18 to 20: {namespace}local, then =value or the sorted child elements.
 // An array repeats the element. JSON-LD keywords keep their name.
@@ -183,7 +189,10 @@ function extension(key, value, path, ns, nested = false) {
   let name = key;
   if (!nested || !['id', 'type', '@id', '@type', '@value', '@language'].includes(key)) {
     const prefix = key.split(':', 1)[0], local = key.slice(prefix.length + 1);
-    settle(local && ns.has(prefix), at, 'not a field of the standard, and its prefix is not declared. Declare the prefix in @context');
+    settle(!GS1_LIST.test(ns.has(prefix) ? ns.get(prefix) + local : key), at, 'GS1 gives this name to a list, and how such a list is hashed is not agreed. ' +
+      'Keep the name, and give this event an eventID of its own (a UUID such as urn:uuid:…) instead of a hash ID');
+    settle(local && ns.has(prefix), at, /^(?:urn|https?):/i.test(key) ? 'a name that is a full address, and the standard does not say where its namespace ends. Write it with a declared prefix, such as cbvmda:lotNumber'
+      : 'not a field of the standard, and ' + (local ? 'its prefix is not declared. Declare the prefix in @context' : 'it has no prefix. Write it with a prefix that @context declares, such as ext:note'));
     settle(!local.endsWith('List'), at, 'how an extension whose name ends in List is hashed is not agreed. Give it another name');
     name = '{' + ns.get(prefix) + '}' + local;
   }

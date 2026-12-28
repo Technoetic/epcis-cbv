@@ -26,7 +26,7 @@ function reseal(receipt) {
 // The shape v0.10.0 issued: four ruleset components, five verdict counts.
 function legacyReceipt(doc = r7) {
   const { receipt } = issue(doc);
-  const { code, ...components } = receipt.ruleset.components;
+  const { code, unitConversions, ...components } = receipt.ruleset.components;
   const { valid, documents, events, errors, warnings } = receipt.verdict;
   return { schema: 'epcis/validation-receipt/1.0', profile: receipt.profile,
     ruleset: { schema: 'epcis/ruleset-commitment/1.0', algorithm: 'sha256', digest: digestOf(components), components },
@@ -148,8 +148,14 @@ test('the pinned rule files are exactly what review.cjs loads', () => {
   const code = [...seen].filter(f => f.endsWith('.cjs')).sort();
   const data = [...seen].filter(f => !f.endsWith('.cjs')).sort();
   assert.deepEqual([...RULE_FILES], code);
-  assert.deepEqual(data, ['cbv/terms.json', 'cbv/unit-table.json']);
-  assert.deepEqual(Object.keys(rulesetCommitment().components.code), code);
+  const { components } = rulesetCommitment();
+  // Each table has a hash of its own.
+  const held = { 'cbv/terms.json': 'terms', 'cbv/unit-conversions.json': 'unitConversions', 'cbv/unit-table.json': 'unitTable' };
+  assert.deepEqual(data, Object.keys(held));
+  for (const [rel, name] of Object.entries(held)) {
+    assert.equal(components[name], 'sha256:' + createHash('sha256').update(fs.readFileSync(path.join(engine, rel), 'utf8').replace(/\r\n/g, '\n')).digest('hex'), rel);
+  }
+  assert.deepEqual(Object.keys(components.code), code);
 });
 
 test('editing any rule file changes the ruleset and names the file', () => withDir(dir => {

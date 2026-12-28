@@ -269,6 +269,10 @@ function checkOldSignature({ signedTreeHead: head }, { verifyKey, signKey, priva
     ' (' + report.errors.map(e => e.code).join(', ') + ')', 'INVALID_TREE_HEAD_SIGNATURE');
 }
 
+// Files are read down to 48 levels, and a log adds three around each statement.
+const DEEPEST = 45;
+const levels = x => (x && typeof x === 'object' ? 1 + Object.values(x).reduce((n, y) => Math.max(n, levels(y)), 0) : 0);
+
 function createTransparencyLog(artifacts = [], options = {}) {
   check(Array.isArray(artifacts), 'artifacts', 'expected an array of artifacts', 'InvalidInput');
   let baseEntries = [], version = LOG_V2;
@@ -291,6 +295,7 @@ function createTransparencyLog(artifacts = [], options = {}) {
     const statement = normalizeStatement(artifact);
     check(!String(statement.schema).startsWith(LEAF), 'artifact.schema',
       'this is written like a leaf of a log. In an older log it could pass for another file with a made-up time, so it is not added', 'InvalidInput');
+    check(levels(statement) <= DEEPEST, 'artifact', 'nested more than ' + DEEPEST + ' levels deep; a log with it could not be read again', 'InvalidInput');
     const said = { recordedAt: timestamp, artifactSchema: artifactSchemaOf(statement) };
     entries.push({
       index: entries.length,

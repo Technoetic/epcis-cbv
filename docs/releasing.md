@@ -34,7 +34,7 @@ GitHub CLI로 내려받은 파일이 이 저장소의 워크플로가 만든 것
 gh attestation verify <파일> --repo Technoetic/EPCIS-CBV
 ```
 
-워크플로 이름까지 확인하려면 `--signer-workflow Technoetic/EPCIS-CBV/.github/workflows/release.yml`을 붙입니다. 서명은 파일을 어디서 만들었는지를 증명합니다. 코드에 결함이 없다는 뜻은 아닙니다. v0.14.1까지의 릴리스에는 서명이 없습니다.
+워크플로 이름까지 확인하려면 `--signer-workflow Technoetic/epcis-cbv/.github/workflows/release.yml`을 붙입니다. 이 값은 대소문자를 구분하므로 저장소 이름을 소문자로 적으세요. 서명은 파일을 어디서 만들었는지를 증명합니다. 코드에 결함이 없다는 뜻은 아닙니다. v0.14.1까지의 릴리스에는 서명이 없습니다.
 
 ## 병합을 되돌리고 싶을 때
 

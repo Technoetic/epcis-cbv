@@ -31,7 +31,7 @@ node scripts/epcis.cjs cbv demo --out cbv.html
 사전에 있는 **8개 어휘군 180개**는 [GS1 EPCIS 2.0.1 컨텍스트](https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld)의 해당 필드에 연결한 값입니다. 한글 풀이는 이 프로젝트에서 붙인 설명입니다. 표준 코드와 번역은 별개입니다.
 
 - 106개는 [CBV 온톨로지](https://ref.gs1.org/standards/epcis/2.0.1/cbv-ontology.ttl)의 웹 URI와 유형별 URN 쌍으로 대조합니다. `shipping`은 `https://ref.gs1.org/cbv/BizStep-shipping`과 `urn:epcglobal:cbv:bizstep:shipping`에 대응합니다.
-- 측정량 72개와 경보 2개는 `https://ref.gs1.org/voc/` 이름공간을 사용합니다. 이 74개의 `urn`은 `null`입니다. `https://gs1.org/voc/`로 시작하는 별도 표기는 자동 치환하지 않습니다.
+- 측정량 72개와 경보 2개는 `https://ref.gs1.org/voc/` 이름공간을 사용합니다. 이 74개의 `urn`은 `null`입니다. `gs1:Temperature`와 `https://gs1.org/voc/Temperature`도 같은 용어로 읽습니다. 사건 해시는 적힌 주소로 계산하므로 `https://gs1.org/voc/`로 적은 주소는 `normalize`도 바꾸지 않습니다.
 - [CBV 1.2.2](https://ref.gs1.org/standards/cbv/1.2.2/)와 비교한 범위는 76개 중 75개 유지, `transforming` 제외, 105개 추가입니다. `addedSince122`는 비교 표식입니다. `no_pedigree_match`는 사용 중단 권고로 표시합니다. 판본 차이가 자동 이전 가능성을 뜻하지는 않습니다.
 
 ## 2. 발신과 수신 규칙 선택하기
@@ -54,24 +54,35 @@ node scripts/epcis.cjs cbv validate --file kits/full/examples/cbv/base.json --fi
 | 사설 측정량의 웹 URI 또는 선언한 CURIE | 계약 확인 경고 | 계약 확인 경고 |
 | 없는 표준 코드·철자 오류·다른 어휘군 | 오류 | 오류 |
 | PGLN을 물건으로 사용, 확인된 측정량·단위 충돌 | 오류 | 오류 |
-| `eventID` 누락 | 오류 | 오류 |
+| `eventID` 누락 | 경고 | 허용 |
 | UUID v1·v4 URN 또는 지원하는 해시 형식 이외의 사건 URI | 오류 | 경고 |
 | `did_not_occur` 선언에 대체 사건 ID 포함 | 오류 | 경고 |
 | 수령 직후 상태가 `in_transit` | 경고 | 경고 |
+| CBV에 없는 `cbvmda:` 이름 | 오류 | 오류 |
+| 장소에 쓰는 속성을 `ilmd`에 적음 | 오류 | 경고 |
+| 같은 센서 필드를 `sensorMetadata`와 `sensorReport`에 모두 적음 | 오류 | 경고 |
+| `urn:epcglobal:`로 시작하지만 GS1이 정하지 않은 이름 | 오류 | 경고 |
+| 용기가 자기 내용물 목록에 다른 표기로 들어 있음 | 오류 | 오류 |
+| 소유자나 점유자를 장소 번호(SGLN)로 적음 | 경고 | 경고 |
+| 장소나 당사자를 다른 종류의 EPC URN(GIAI, SSCC 등)으로 적음 | 경고 | 경고 |
+| 장소나 당사자를 다른 종류의 GS1 Digital Link로 적음 | 오류 | 오류 |
+| 번호에 한글처럼 주소에 쓸 수 없는 글자가 있음 | 경고 | 경고 |
+| 수량의 단위로 폐지되었거나 삭제 예정인 코드를 적음(`KG` 등) | 경고 | 경고 |
 
-발신 모드는 CBV 5.1절과 7.1.2절의 표현 차이를 고려해 매 사건에 `bizStep`을 요구합니다. EPCIS에서 선택값인 `eventID`는 이 제품의 재전송·정정 추적 때문에 두 모드 모두 필요합니다. 값이 없는 경우 추측해서 채우지 않습니다. [일반 프로파일 제한](epcis.md#scope)도 적용됩니다.
+발신 모드는 CBV 5.1절과 7.1.2절의 표현 차이를 고려해 매 사건에 `bizStep`을 요구합니다. `eventID`는 EPCIS에서 선택값입니다. 없으면 나중에 그 사건을 정정할 수 없으므로 발신 모드가 경고합니다. 보고서에서는 내용으로 만든 ID(`urn:epcis-cbv:…`)로 구분하고, 문서에는 써넣지 않습니다. [일반 프로파일 제한](epcis.md#scope)도 적용됩니다.
 
-결과에서 `valid`는 오류가 없다는 뜻입니다. 경고가 있으면 `findings`의 `code`와 0부터 시작하는 `path`를 확인하세요. 진단은 처음 200건까지 표시하고 전체 오류·경고와 생략 건수를 따로 셉니다. `usage`는 표준 용어의 축약값·웹 URI 사용 횟수입니다. 오류가 있으면 이력 집계 `history`를 계산하지 않습니다.
+결과에서 `valid`는 오류가 없다는 뜻입니다. 경고가 있으면 `findings`의 `code`와 0부터 시작하는 `path`를 확인하세요. 코드마다 무슨 뜻이고 무엇을 할지는 [코드 목록](results.md#cbv-codes)에 있습니다. 진단은 200건까지 표시하고 전체 오류·경고와 생략 건수를 따로 셉니다. 200건이 찬 뒤에 나온 오류는 마지막 경고의 자리에 넣습니다. `usage`는 표준 용어의 축약값·웹 URI 사용 횟수입니다. 오류가 있으면 이력 집계 `history`를 계산하지 않습니다.
 
 | 종료 코드 | 처리 |
 |---|---|
 | 0 | 실행 성공. 경고가 있으면 거래처 규칙 확인 |
 | 1 | 사용법, 읽기, JSON 구문 또는 정규화 실패. 입력을 확인한 뒤 다시 실행 |
 | 2 | CBV 검사 오류, 정확한 조회 실패 또는 당사자 연결 보류. 원본을 보존하고 원인 확인 |
+| 3 | 문서에 사건이 하나도 없어 검사한 것이 없음. `valid`가 `true`여도 합격이 아님 |
 
 다른 명령까지 포함한 종료 코드의 뜻은 [결과 읽는 법](results.md#exit-codes)에 있습니다.
 
-`--file`은 로컬 `.json` 또는 `.jsonld` 일반 파일이며 파일마다 최대 4 MiB입니다. 검사는 1~16개 문서, 정규화와 소유자 대조는 1개 사건 문서를 받습니다. 표준 컨텍스트와 `ext` 또는 `x_name` 확장 사전만 받습니다. 같은 이름을 다른 의미로 재정의한 컨텍스트, 중복 키와 잘못된 UTF-8은 거부합니다.
+`--file`은 로컬 `.json` 또는 `.jsonld` 일반 파일이며 파일마다 최대 4 MiB입니다. 검사는 1~16개 문서, 정규화와 소유자 대조는 1개 사건 문서를 받습니다. GS1이 공개한 EPCIS 2.0 컨텍스트 주소와, 문서에 선언한 접두사를 모두 받습니다([자세한 조건](epcis.md#profile)). 표준 이름의 뜻을 바꾸는 컨텍스트, `@vocab`, 중복 키는 이 도구가 지원하지 않는다고 알리며 거절합니다. 잘못된 UTF-8도 거절합니다.
 
 <a id="receipt"></a>
 ### 검증 기록(receipt) 확인하기
@@ -88,13 +99,13 @@ node scripts/epcis.cjs contracts verifyReceipt --receipt receipt.json --file kit
 |---|---|---|
 | `documents` | 문서마다 내용의 SHA-256. 키 순서와 공백은 무시하고 문서 순서는 구별 | `documents` (`--file` 필요) |
 | `verdict` | 판정 건수, 보고된 규칙 코드별 건수, 전체 보고서의 해시 | `verdict` (`--file` 필요), `report` |
-| `ruleset.components` | 어휘, 단위표, 적합성 케이스, `review.cjs`가 불러오는 코드 7개 파일 | `terms`, `unitTable`, `conformanceCases`, `code`. 바뀐 파일은 `changedCode`에 표시 |
+| `ruleset.components` | 어휘, 단위표, 단위 환산표, 적합성 케이스, `review.cjs`와 그것이 불러오는 코드 | `terms`, `unitTable`, `unitConversions`, `conformanceCases`, `code`. 바뀐 파일은 `changedCode`에 표시 |
 | `masked` | `--mask`로 가린 사건 | `masked` (`--file` 필요) |
 | `digest` | 검증 기록의 나머지 필드 전체 | `seal` |
 
 `--file`을 주면 문서 해시를 대조하고 **지금 설치된 규칙으로 검사를 다시 실행**합니다. 검증 기록은 검사 코드의 해시도 담으므로 **그 코드가 바뀐 버전에서 확인하면 `code`로 어긋나고 종료 코드 2입니다.** 이때 `checks.verdict`가 `reproduced`이면 지금 버전에서도 이 문서의 판정은 같다는 뜻입니다. 주석만 고쳐도 파일 해시는 달라집니다. 정해진 필드 밖의 내용이 섞인 검증 기록은 `unknownField`로 거절합니다. `limits`는 안내문이라 원본과 대조하지 않습니다. 일치하면 종료 코드 0, 하나라도 어긋나면 2입니다.
 
-검증 기록에 적힌 합격 여부는 `verifyReceipt`의 `verdict.valid`에 나옵니다. 기록은 온전한데 판정이 불합격이면 `RECORDED_VERDICT_FAILED`로 알리고, 종료 코드는 0입니다.
+검증 기록에 적힌 합격 여부는 `verifyReceipt`의 `verdict.valid`에 나옵니다. 기록은 온전한데 판정이 불합격이면 `RECORDED_VERDICT_FAILED`로 알리고, 종료 코드는 0입니다. 검사한 사건의 수는 `verdict.events`에 나옵니다. 0이면 아무것도 확인하지 않은 기록이므로 `RECORDED_VERDICT_EMPTY`로 알립니다. 이런 문서로 검증 기록을 만들면 `cbv validate --receipt`와 `contracts validationReceipt`가 모두 `NO_EVENTS`를 알리고 3으로 끝납니다.
 
 **해시로 알 수 없는 것도 있습니다.** 기본은 서명이 없어서 내용을 고친 사람이 `digest`까지 다시 계산할 수 있습니다. 이렇게 고친 검증 기록은 `--file` 없이는 `valid: true`이고 종료 코드 0입니다. 그래서 원본도, 확인한 서명도 없으면 `RECEIPT_NOT_CONFIRMED`로 검토를 요청합니다. 서명은 `contracts validationReceipt --sign-key`로 붙이고 `contracts verifyReceipt --verify-key`로 확인합니다([사용법](signing.md#sign)). `cbv validate --receipt`는 서명 옵션을 받지 않습니다.
 
@@ -137,7 +148,7 @@ node scripts/epcis.cjs contracts withdrawalImpact --receipt 내-검증기록-1.j
 
 | 필드 | 쓰는 법 |
 |---|---|
-| `subject` | 규칙 하나는 `rule:<코드>`, 표는 `data:terms`나 `data:unitTable`, 코드 파일은 `code:cbv/units.cjs`처럼 적습니다. 표와 파일을 철회하면 거기에 기댄 규칙까지 함께 따라갑니다. |
+| `subject` | 규칙 하나는 `rule:<코드>`, 표는 `data:terms`, `data:unitTable`, `data:unitConversions`, 코드 파일은 `code:cbv/units.cjs`처럼 적습니다. 표와 파일을 철회하면 거기에 기댄 규칙까지 함께 따라갑니다. |
 | `effect` | 정상을 문제로 보고했으면 `over-reported`, 문제를 놓쳤으면 `under-reported`, 둘 다면 `both`입니다. |
 | `rulesets` | 틀린 규칙셋의 해시입니다. 검증 기록 맨 끝의 `digest`가 아니라 `ruleset.digest`를 적습니다. 생략하면 모든 규칙셋을 뜻합니다. |
 | `correctedRulesets` | 규칙을 고친 뒤의 규칙셋 해시입니다. 여기에 적은 규칙셋의 검증 기록만 제외합니다. 어느 목록에도 없으면 지금 설치된 규칙셋이라도 후보로 남기므로, 고친 버전을 낼 때마다 추가하세요. |
@@ -201,14 +212,14 @@ node scripts/epcis.cjs contracts tableReport
 
 | 층위 | 뜻 | 케이스 |
 |---|---|---:|
-| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 24개 |
-| `synthetic-fixture` | 이 프로젝트의 프로파일·정책 선택을 합성 케이스로 고정합니다. | 적합성 스위트 14개, 센서 벤치마크 18개 |
-| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 409개 |
-| `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 4개, 표준 스냅샷 대조 2건 |
+| `standard-clause` | EPCIS 2.0.1·CBV 2.0.0 본문이 규칙을 직접 정합니다. | 적합성 스위트 36개 |
+| `synthetic-fixture` | 이 프로젝트의 프로파일·정책 선택을 합성 케이스로 고정합니다. | 적합성 스위트 23개, 센서 벤치마크 18개 |
+| `planted-error` | 규칙 파일 사본에 오류를 하나씩 심고 검사가 알아채는지 봅니다. | 590개 |
+| `external-reference` | 외부 표·등록부 스냅샷이 기대값을 정합니다. | 적합성 스위트 6개, 표준 스냅샷 대조 2건 |
 
 적합성 스위트 출력의 케이스마다 `evidenceTier`가 붙고, 층위별 합계가 `evidenceTiers`에 나옵니다. 심은 오류와 센서 벤치마크 수치는 레지스트리 기록이며, 시험이 실제 스크립트로 다시 세어 대조하므로 낡은 기록은 빌드에서 실패합니다. **층위는 근거의 출처이지 강도 등급이 아닙니다.** 합성 fixture가 지역 정책을 정확히 고정할 수도 있고, 표준 조항을 잘못 읽었을 수도 있습니다. 외부 참조 항목은 고정한 스냅샷을 가리킬 뿐 이 명령이 다시 받아 대조하지 않으므로, 원본이 그 뒤로 움직인 것은 드러나지 않습니다.
 
-`tableReport`는 판정이 기대는 두 표 자체를 검사합니다. 어휘표는 그룹별 개수와 합계 180개, 두 어휘에 같은 철자가 있는 경우, 한국어 라벨과 사건 필드가 빠진 항목을 보고합니다. 단위표는 측정 유형 72개, 단위 코드 112개, 검토한 조합 127개와 함께, 한 코드가 두 차원에 걸친 경우와 차원 벡터 모양이 틀린 경우를 찾습니다. 에너지와 토크처럼 차원이 같은 측정 유형 묶음도 표시하지만, 차원이 같다고 서로 바꿔 쓸 수 있는 것은 아닙니다. 두 표의 해시는 [검증 기록](#receipt)이 고정하는 `terms`, `unitTable` 값과 같아서, 보고서가 어느 표를 검사했는지 검증 기록과 대조할 수 있습니다. 다만 이 보고서는 표를 자기 자신과 대조할 뿐 GS1·QUDT 원본과 다시 맞추지 않습니다. 원본 대조는 `verify-standards.py`와 `verify-unit-table.py`가 맡습니다. 무결성 발견이 있으면 종료 코드 2를 반환합니다.
+`tableReport`는 판정이 기대는 두 표 자체를 검사합니다. 어휘표는 그룹별 개수와 합계 180개, 두 어휘에 같은 철자가 있는 경우, 한국어 라벨과 사건 필드가 빠진 항목을 보고합니다. 단위표는 측정 유형 72개, 단위 코드 125개, 검토한 조합 142개와 함께, 한 코드가 두 차원에 걸친 경우와 차원 벡터 모양이 틀린 경우를 찾습니다. 에너지와 토크처럼 차원이 같은 측정 유형 묶음도 표시하지만, 차원이 같다고 서로 바꿔 쓸 수 있는 것은 아닙니다. 두 표의 해시는 [검증 기록](#receipt)이 고정하는 `terms`, `unitTable` 값과 같아서, 보고서가 어느 표를 검사했는지 검증 기록과 대조할 수 있습니다. 다만 이 보고서는 표를 자기 자신과 대조할 뿐 GS1·QUDT 원본과 다시 맞추지 않습니다. 원본 대조는 `verify-standards.py`와 `verify-unit-table.py`가 맡습니다. 무결성 발견이 있으면 종료 코드 2를 반환합니다.
 
 ## 3. 원본을 보존하며 표기 바꾸기
 
@@ -221,7 +232,7 @@ node scripts/epcis.cjs cbv normalize --file kits/full/examples/cbv/route.json --
 
 구형 EPC URN, CBV 1.2.2 용어, `ErrorDeclaration` 정정 사건 ID에서 현행 Digital Link·CBV 2.0 용어·대체 사건으로 가는 제안 체인은 `node scripts/epcis.cjs contracts identifierRetirementChain --identifier <URN> | --term-group <group> --term <value> | --event-id <ID>`로 확인합니다. 결과는 `mapped`/`ambiguous`/`unmapped`/`fail-closed` 상태와 근거이며 자동 적용하지 않습니다.
 
-변환 범위는 위 표의 어휘 필드입니다. `action`, 단위, 수량, 일련번호, 사건 ID, 문서·거래·당사자 식별자, 확장 속성을 어휘로 바꾸지 않습니다. JSON의 공백과 숫자 표시는 달라질 수 있습니다. 결과에 CBV 검사를 다시 실행하고 보존본과 비교하세요. 이미 수집한 같은 사건 ID를 다른 표기로 다시 넣으면 저장소의 내용 충돌 검사에 걸릴 수 있습니다.
+변환 범위는 위 표의 어휘 필드입니다. `action`, 단위, 수량, 일련번호, 사건 ID, 문서·거래·당사자 식별자, 확장 속성을 어휘로 바꾸지 않습니다. JSON의 공백과 숫자 표시는 달라질 수 있습니다. 결과에 CBV 검사를 다시 실행하고 보존본과 비교하세요. 표기만 바뀐 같은 사건을 파일로 함께 주면 한 건으로 세고 `validate`와 `trace` 등이 `EVENT_IN_TWO_SPELLINGS`로 알립니다. 데이터베이스는 저장한 글자 그대로 비교하므로, 이미 수집한 사건 ID를 다른 표기로 다시 넣으면 내용 충돌로 거절합니다.
 
 `x_partner:unloading`처럼 밑줄이 있는 접두사는 URI 스킴으로 쓸 수 없습니다. 업무 어휘는 `CurieRequiresWeb`으로 보류합니다. 컨텍스트에 `"x_partner": "https://example.org/work/"`가 선언돼 있다면 `--to web`이 `https://example.org/work/unloading`으로 명시적으로 확장합니다. 사설 주소를 임의의 축약값으로 되돌리지는 않습니다. 표준 이름공간을 사설 접두사로 가리켜도 사설 어휘가 되지 않습니다.
 
@@ -240,9 +251,19 @@ node scripts/epcis.cjs cbv normalize --file kits/full/examples/cbv/route.json --
 
 [CBV 2.0 44~45쪽](https://ref.gs1.org/standards/cbv/2.0.0/#page=44)은 포장 상태를 추정할 때 `AggregationEvent`도 설명합니다. [EPCIS 2.0.1 63쪽](https://ref.gs1.org/standards/epcis/2.0.1/#page=63)의 지속 상태 적용 표는 이 사건의 적용 대상을 지정하지 않습니다. 공식 JSON 스키마 검사를 통과하는 경우에도 이 제품은 `AggregationStateTarget`으로 보류합니다. 부모에 대한 관측만 있는 경우 `ObjectEvent OBSERVE`를 사용합니다. 실제 해체 시에는 `AggregationEvent DELETE`와 `unpacking`에서 일반 `disposition`에 확인 상태를 기록할 수 있습니다. 실물 확인 근거는 사용자가 보관해야 합니다.
 
-물건·장소·당사자 역할 검사에서는 알려진 EPC 형식과 `id.gs1.org`의 대표 AI를 구별합니다. [GS1 TDS 2.3](https://ref.gs1.org/standards/tds/2.3.0/)의 SGTIN·LGTIN·SSCC·SGLN·PGLN에서 숫자 구성 길이와 필수 접미사를 점검합니다. Digital Link 경로의 중복 AI와 빈 값도 거부합니다. 전체 TDS 문법, 업체 코드 배정, 발급 권한이나 모든 사설 도메인은 검사하지 않습니다.
+물건·장소·당사자·거래·변환 자리에 다른 종류의 번호가 있으면 `IdentifierRole` 오류입니다. 다음은 표준이 권하지 않을 뿐 허용하거나, 허용하는 조건을 문서만 보고 알 수 없으므로 경고입니다.
 
-같은 상태를 한 사건의 `set`과 `unset`에 동시에 넣지 마세요. 오류 선언의 시간은 사건보다 이르면 안 됩니다. 같은 사건 ID의 다른 내용과 정정 순환은 오류입니다. 원본이 없으면 `AbsentOriginal`, 대체 사건이 없으면 `UnresolvedCorrection` 경고를 냅니다. 원본을 만들어 채우지 않습니다.
+- 소유자(`owning_party`)나 점유자(`possessing_party`)를 장소 번호로 적으면 `LegacyPartySGLN`입니다. `urn:epc:id:sgln:…`, `https://id.gs1.org/414/…`, 회사 도메인의 `/414/…` 주소를 모두 같게 봅니다. CBV 2.0 8.7.1절은 당사자 번호(PGLN)로 옮겨 가는 동안에만 이렇게 적도록 합니다. 장소만 보고 소유자를 짐작하지 않습니다.
+- 장소를 GIAI, SSCC 같은 다른 종류의 EPC URN으로 적으면 `PlaceInOtherScheme`입니다. `readPoint`와 `bizLocation`(8.4.1절), `type`이 `location`인 출발지와 도착지(8.7.1절)를 같게 봅니다.
+- 소유자나 점유자를 GIAI, GSRN 같은 다른 종류의 EPC URN으로 적으면 `PartyInOtherScheme`입니다(8.7.1절).
+- 거래 번호(`bizTransaction`)를 SSCC, GINC 같은 다른 종류의 EPC URN으로 적으면 `TransactionInOtherScheme`입니다(8.5.1절). 문서 번호(GDTI)와 서비스 관계 번호(GSRN), 회사가 정한 주소는 그대로 씁니다.
+- 태그 안의 값을 그대로 적은 `urn:epc:raw:`는 `RawTag`입니다. 8.1.1절은 태그에서 EPC를 읽을 수 없을 때만 허용합니다.
+
+같은 번호를 GS1 Digital Link로 적으면 `IdentifierRole` 오류입니다. 8.4.2절은 장소 번호(`/414/`)만, 8.7.2절은 장소 번호와 당사자 번호(`/417/`)만, 8.5.2절은 거래에 문서 번호(`/253/`)와 서비스 관계 번호(`/8018/`)만, 8.8.2절은 변환 번호(`transformationID`)에 문서 번호만 허용하기 때문입니다. 이 자리들에 `urn:epc:tag:`나 `urn:epc:class:`를 적거나, `urn:epcglobal:cbv:bt:`를 거래 밖에, `urn:epcglobal:cbv:xform:`을 변환 번호 밖에 적어도 오류입니다.
+
+[지원하는 16개 종류](epcis.md#dl)의 EPC URN과 GS1 Digital Link는 길이, 글자, 검증 숫자를 확인하고, 거래 번호 속 GLN의 검증 숫자도 봅니다. 틀리면 `IdentifierSyntax` 오류입니다. Digital Link 경로의 중복 AI와 빈 값도 거부합니다. 전체 TDS 문법, 업체 코드 배정, 발급 권한이나 모든 사설 도메인은 검사하지 않습니다.
+
+같은 상태를 한 사건의 `set`과 `unset`에 동시에 넣지 마세요. 오류 선언의 시각은 사건 시각보다 이를 수 있습니다. 사건 시각이 틀려서 바로잡는 경우가 있기 때문입니다. `validate`는 `DECLARATION_BEFORE_EVENT_TIME`으로 알립니다. 같은 사건 ID의 다른 내용과 정정 순환은 오류입니다. 원본이 없으면 `AbsentOriginal`, 대체 사건이 없으면 `UnresolvedCorrection` 경고를 냅니다. 원본을 만들어 채우지 않습니다.
 
 ### 센서와 사건 ID
 
@@ -261,7 +282,7 @@ node scripts/epcis.cjs hash --file kits/full/examples/cbv/xyz.json --index 0
 <a id="unit-table"></a>
 ### 측정 유형과 단위 조합
 
-[검토표](../kits/full/epcis/cbv/unit-table.json) 버전 `2026-12-20`은 GS1 CBV 2.0 측정 유형 72개와 단위 코드 112개에서 검토한 조합 127개를 담습니다. 값이나 단위를 변환하지 않습니다. `cbv validate`와 `--cbv`를 지정한 검증·수집에 같은 규칙이 적용됩니다. `compliant`와 `compatible` 모두 다음처럼 판정합니다.
+[검토표](../kits/full/epcis/cbv/unit-table.json) 버전 `2026-12-26`은 GS1 CBV 2.0 측정 유형 72개와 단위 코드 125개에서 검토한 조합 142개를 담습니다. 값이나 단위를 변환하지 않습니다. `cbv validate`와 `--cbv`를 지정한 검증·수집에 같은 규칙이 적용됩니다. `compliant`와 `compatible` 모두 다음처럼 판정합니다.
 
 | 측정 유형과 단위 | 결과 | 처리 |
 |---|---|---|
@@ -270,6 +291,17 @@ node scripts/epcis.cjs hash --file kits/full/examples/cbv/xyz.json --index 0
 | `Temperature`와 `ZZZ`, `Torque`와 `JOU` | `unverified` | 코드가 표 밖이거나 같은 차원에서 의미가 확인되지 않았습니다. `UnitNotChecked` 경고를 남깁니다. |
 
 보고서의 `unitChecks`는 대조한 조합이 있을 때 버전과 `checked`, `matched`, `conflicts`, `unverified` 합계를 제공합니다. `checked`에는 단위가 있는 CBV 측정 유형만 포함됩니다. 필수 필드나 어휘 검사를 먼저 통과해야 합니다. 거래처 확장 측정 유형과 입력하지 않은 단위는 별도 규칙을 확인하세요.
+
+<a id="amount-units"></a>
+**수량의 단위**(`quantityList`, `childQuantityList`, `inputQuantityList`, `outputQuantityList`의 `uom`)는 `contracts auditUnit`과 같은 표로 봅니다. 두 기준 모두 결과는 같으며, `valid`와 종료 코드는 바뀌지 않습니다.
+
+| 단위 코드 | 보고서에 나오는 것 | 할 일 |
+|---|---|---|
+| 표에 있는 코드(`KGM`, `C62`) | 아무것도 나오지 않습니다. | |
+| 폐지되었거나 삭제 예정인 코드(`KG`) | 필드와 코드를 적은 `DeprecatedUnit` 경고가 나옵니다. | `KG`는 `KGM`으로 적습니다. 다른 코드는 원래 적으려던 단위를 확인해 바꾸세요. |
+| 표에 없는 코드(`EA`, `PCS`, `XYZ`) | `unreviewedUnits`에 코드와 건수가 나옵니다. | UN/CEFACT 권고 20(Recommendation 20)에서 코드를 찾아보세요. |
+
+이 표에 있는 코드는 **125개**이고, 폐지되었거나 삭제 예정인 코드 380개의 목록이 따로 있습니다. 권고 20의 나머지 코드는 이 도구가 모르므로, 표에 없다고 해서 틀렸다고 하지 않습니다. `EA`처럼 흔히 쓰지만 표에 없는 코드도, `XYZ`처럼 잘못 적은 코드도 똑같이 `unreviewedUnits`에 나옵니다. 맞는 코드인지는 권고 20의 목록에서 직접 확인해야 합니다. 코드는 많이 나온 순서로 20개까지 적고, 나머지 코드의 수는 `omittedCodes`에 적습니다. 어느 사건의 어느 수량인지는 `contracts auditUnit --file`에 나옵니다.
 
 [CBV 2.0 56~61쪽](https://ref.gs1.org/standards/cbv/2.0.0/#page=56)을 기준으로 사람이 조합을 검토했습니다. 58쪽의 `Exposure`는 빛에 대한 노광량으로 `B64`(럭스초)·`B63`(럭스시)을 받습니다. 에너지와 토크는 물리적 차원이 같아도 서로 바꿔 쓰지 않습니다. `B38`처럼 거래처가 용도를 확인해야 할 코드는 검토표 밖에 둡니다.
 
@@ -299,7 +331,7 @@ node scripts/epcis.cjs cbv party --file kits/full/examples/cbv/route.json --mapp
 
 [Full 저장과 HTTP 실습](epcis.md)에 쓰는 `capture` 또는 `serve` 명령에 `--cbv compliant`나 `--cbv compatible`을 추가합니다. 수신 규칙은 서버를 시작하는 사람이 고릅니다. 요청 헤더로 바꿀 수 없습니다. `POST /events`와 `POST /capture` 모두 적용됩니다. 묶음은 202를 받은 후 작업 결과를 조회하세요.
 
-기본 `rollback`은 오류 시 문서 전체를 저장하지 않습니다. `proceed`에서는 정상 사건만 저장하고 오류 인덱스를 반환합니다. 오류 선언이 하나라도 있으면 `rollback`만 허용합니다. 저장 단계의 CBV 검사는 오류를 차단합니다. 경고와 사용 어휘는 사전에 `cbv validate`로 확인하세요.
+기본 `rollback`은 오류 시 문서 전체를 저장하지 않습니다. `proceed`에서는 정상 사건만 저장하고 오류마다 위치와 이유를 반환합니다. 오류 선언이 하나라도 있으면 `rollback`만 허용합니다. 저장 단계의 CBV 검사는 오류를 차단합니다. 경고와 사용 어휘는 사전에 `cbv validate`로 확인하세요.
 
 플래그를 생략하면 일반 EPCIS 입력 검사를 사용합니다. 기존 v0.4.0 테이블, SQL 함수와 저장 ID는 유지됩니다. SQL 함수를 직접 호출하면 애플리케이션의 선택 검사 단계는 지나지 않습니다. Lite에서는 공통 CLI의 파일 기능을 사용합니다.
 
@@ -311,16 +343,16 @@ python -m pip install -r test/requirements.txt
 python -B scripts/verify-standards.py --download --examples
 ```
 
-첫 명령은 합성 사례 40개의 판정과 오류 코드를 로컬에서 대조합니다. 마지막 명령은 [고정한 파일 목록과 SHA-256](../scripts/verify-standards.py)에 따라 참조 파일 6개와 [공개 예제 4개](https://ref.gs1.org/standards/epcis/2.0.1/artefacts)를 가져와 검사합니다. 이미 파일이 있으면 `--download` 대신 `--local <폴더>`를 지정할 수 있습니다. 사용자 문서는 전송하지 않습니다.
+첫 명령은 합성 사례 50개의 판정과 오류 코드를 로컬에서 대조합니다. 마지막 명령은 [고정한 파일 목록과 SHA-256](../scripts/verify-standards.py)에 따라 참조 파일 7개와 [GS1 저장소의 예제 47개](https://github.com/gs1/EPCIS/tree/6f71468231838e424bb5dfa836e006e8dc69615c/JSON)를 가져와 검사합니다. 이미 파일이 있으면 `--download` 대신 `--local <폴더>`를 지정할 수 있습니다. 사용자 문서는 전송하지 않습니다.
 
 | 대조 대상 | 문서 수 | 발신 허용 | 수신 허용 |
 |---|---:|---:|---:|
 | 원본 합성 예제 | 6 | 6 | 6 |
-| 값 바꾸기·생략·순서 변경 등 | 34 | 9 | 14 |
-| GS1 공개 예제 | 4 | 0 | 0 |
-| 합계 | 44 | 15 | 20 |
+| 값 바꾸기·생략·순서 변경 등 | 44 | 14 | 20 |
+| GS1 공개 예제 | 47 | 38 | 39 |
+| 합계 | 97 | 58 | 65 |
 
-검증 도구는 **44개 모두에서 예상한 결과가 확인되어야 성공**합니다. 의도적으로 잘못된 코드와 역할을 넣은 문서도 있으므로 허용 건수는 품질 점수가 아닙니다. GS1 예제 4개는 공식 JSON 스키마에는 맞지만 여기서 허용하는 컨텍스트 판본 또는 확장 접두사 범위를 벗어납니다. 원본을 바꾸지 않고 해당 경계가 유지되는지 시험합니다.
+검증 도구는 **97개 모두에서 예상한 결과가 확인되어야 성공**합니다. 의도적으로 잘못된 코드와 역할을 넣은 문서도 있으므로 허용 건수는 품질 점수가 아닙니다. GS1 예제 47개 가운데 45개를 읽습니다. 하나는 같은 키가 두 번 있고 하나는 GS1 접두사의 주소를 바꿔 선언해서, 이 도구가 지원하지 않는다고 답합니다. 읽은 예제가 CBV 검사에서 막히는 이유는 선언하지 않은 접두사, 틀린 번호, 함께 쓸 수 없는 센서 필드 등입니다.
 
 <a id="planted-errors"></a>
 ### 심은 오류로 시험을 시험하기
@@ -334,14 +366,14 @@ node scripts/verify-planted.cjs --kind rename --file cbv/review.cjs
 
 | 심는 오류 | 예 | 심은 수 | v0.10.0 시험이 놓친 수 | 현재 놓친 수 |
 |---|---|---:|---:|---:|
-| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 39 | 3 | 0 |
-| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 82 | 17 | 0 |
-| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 14 | 5 | 0 |
-| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 114 | 9 | 0 |
-| `logic` 그리고와 또는 뒤집기 | `&&` → `\|\|` | 109 | 18 | 0 |
-| `bound` 경계값 포함 여부 변경 | `<` → `<=` | 23 | 9 | 0 |
-| `negate` 조건의 부정 제거 | `if (!x)` → `if (x)` | 28 | 2 | 0 |
-| 합계 | | 409 | 63 | 0 |
+| `rename` 규칙 코드 이름 변경 | `CompletenessUse` → `Mutated` | 58 | 3 | 0 |
+| `silence` 검사 끄기 | `issue(...)`가 아무것도 보고하지 않음 | 107 | 17 | 0 |
+| `severity` 오류와 경고 뒤집기 | `!strict` → `strict` | 23 | 5 | 0 |
+| `compare` 같음과 다름 뒤집기 | `===` → `!==` | 164 | 9 | 0 |
+| `logic` 그리고와 또는 뒤집기 | `&&` → `\|\|` | 168 | 18 | 0 |
+| `bound` 경계값 포함 여부 변경 | `<` → `<=` | 28 | 9 | 0 |
+| `negate` 조건의 부정 제거 | `if (!x)` → `if (x)` | 42 | 2 | 0 |
+| 합계 | | 590 | 63 | 0 |
 
 적합성 스위트는 스캐폴드한 프로젝트에서도 실행되므로 규칙 코드의 이름, 보고 여부, 심각도가 바뀌면 스위트만으로 알아채야 합니다. 이 조건은 `npm test`에서 매번 확인합니다. 나머지는 [경계 시험](../test/rule-boundaries.test.cjs)과 기존 시험이 맡습니다.
 

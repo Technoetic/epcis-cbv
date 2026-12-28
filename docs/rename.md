@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.17.0](releases/v0.17.0.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.0](releases/v0.18.0.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.17.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.0
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.17.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.17.0/epcis-0.17.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.18.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.0/epcis-0.18.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.17.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.0
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,15 +74,26 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.17.0
+git checkout v0.18.0
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
 
-**v0.15.0 이하:** 센서 기기 ID가 없거나 구간 평균만 있는 기록은 점 시계열에서 제외합니다. 이전 경보를 원본으로 다시 분석하고 `sourceAudit` 및 [센서 검토 안내](sensor-benchmark.md#source-audit)를 확인하세요. 기존 점 관측의 분석 알고리즘 및 데이터베이스 스키마는 유지합니다.
+**v0.17.0 이하**에서 v0.18.0으로 올리면 다음이 달라집니다. 나머지는 [v0.18.0 안내](releases/v0.18.0.md)에 있습니다.
 
+- Full 데이터베이스는 [이전 스크립트](upgrade-0.2.md#schema-018)를 실행해야 새 질의 파일을 쓸 수 있습니다. 실행하기 전에는 `q02` 같은 질의가 오류로 멈춥니다.
+- `cbv validate`가 전에 통과시킨 문서를 거절할 수 있습니다. GRAI, GSRN, GDTI 등의 검사숫자를 이제 확인하고, 거래 번호 자리에 상자 번호의 웹 주소가 있으면 오류입니다.
+- `capture`와 `serve`는 `epcisBody`에 `eventList` 말고 다른 필드가 있는 문서를 거절합니다. 저장한 사건을 접두사만 선언해 다시 보내도 거절합니다.
+- 문서 머리에 표준에 없는 필드가 있으면 `trace`를 포함한 모든 명령이 종료 코드 1로 멈춥니다. 회사가 정한 필드라면 `@context`에 접두사를 선언하고 `ext:comment`처럼 적으세요.
+- v0.15.0부터 v0.17.0까지의 버전으로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 검증 기록은 `--file`로 원본을 주었을 때 `checks.verdict`가 `reproduced`이면 판정이 그대로입니다. 판정은 원본으로 새로 만드세요.
+- 현장 수집기가 다른 컴퓨터의 데이터베이스에 연결한다면, 바꾸기 전에 `EDGE_PG_DSN`에 `sslmode=verify-full`과 CA 인증서를 적으세요. 없으면 시작하지 않습니다.
+- 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.18.0.md#exit-codes)를 확인하세요. 잘못된 문서에 `validate`를 쓰면 표준 출력이 비지 않고 `valid: false`가 나옵니다.
 
-**v0.14.1 이하**에서 올리면 다음이 달라집니다. 나머지는 [v0.15.0 안내](releases/v0.15.0.md)에 있습니다.
+**v0.15.0 이하**에서 올리면 다음도 달라집니다. 나머지는 [v0.16.0 안내](releases/v0.16.0.md)에 있습니다.
+
+- `sensorTraceAnomaly`는 기기 번호(`deviceID`)가 없는 값, 평균만 있는 값, 잰 시각 없이 기간만 있는 값을 시계열로 채점하지 않습니다. 전에 받은 경보는 원본으로 다시 분석하고 [센서 출처](sensor-benchmark.md#source-audit)를 확인하세요.
+
+**v0.14.1 이하**에서 올리면 다음도 달라집니다. 나머지는 [v0.15.0 안내](releases/v0.15.0.md)에 있습니다.
 
 - 추적(`trace`)에서 출하가 전보다 많이 나올 수 있습니다. 놓치던 출하 기록을 이제 셉니다. 지난 회수 조사는 원본 문서로 다시 돌려 보세요.
 - 저장한 `blastRadius`, `weightedBlastRadius` 결과와 판정도 다시 계산하세요. `judgmentStaleness`는 옛 판정에 `lineage-calculation-changed`를 표시합니다. 결과를 읽는 프로그램은 `schema`가 `2.0`으로 바뀐 것과 `massBalance[].eventIDs`를 확인하세요.
@@ -191,4 +202,4 @@ git fetch origin --tags
 
 ### 데이터베이스
 
-Full v0.3.x 이후와 Lite는 이름 변경 때문에 할 일이 없습니다. Full v0.1.0과 v0.2.0은 [버전별 DB 이전 안내](epcis.md#upgrade)를 따릅니다. 프로젝트에 복사해 고친 키트는 새 폴더에 다시 복사해 차이를 비교한 뒤 필요한 파일만 옮기세요.
+이름 변경 때문에 할 일은 없습니다. v0.17.x까지의 Full 데이터베이스는 v0.18.0에서 스키마가 바뀌었으므로 [버전별 DB 이전 안내](epcis.md#upgrade)를 따릅니다. Lite의 스키마는 그대로입니다. 프로젝트에 복사해 고친 키트는 새 폴더에 다시 복사해 차이를 비교한 뒤 필요한 파일만 옮기세요.

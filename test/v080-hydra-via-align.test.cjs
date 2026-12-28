@@ -71,8 +71,8 @@ function transformation(id, time, inputs, outputs = [], { transformationID } = {
     eventTime: time,
     eventTimeZoneOffset: '+00:00',
     transformationID: transformationID || 'urn:example:t-' + id,
-    inputEPCList: inputs,
-    outputEPCList: outputs,
+    inputQuantityList: inputs.map(epcClass => ({ epcClass })),
+    outputQuantityList: outputs.map(epcClass => ({ epcClass })),
   };
 }
 
@@ -170,7 +170,8 @@ test('trace --lead-time opts in to leadTime while the default trace output has n
   assert.equal(withLead.leadTime.complete, true);
   assert.equal(withLead.leadTime.leadTimeMinutes, 25);
   const contract = json(run(['contracts', 'lineageLeadTime', '--file', file, '--root', ROOT], dir));
-  assert.deepEqual(contract, withLead.leadTime);
+  // By itself it says what a person must look at. In a trace the trace says so.
+  assert.deepEqual(contract, { ...withLead.leadTime, reviewRequired: false, alerts: [], notices: [] });
   assert.deepEqual(trace(history([doc]), ROOT), plain);
   assert.equal(trace(history([doc]), ROOT, undefined, { leadTime: true }).leadTime.leadTimeMinutes, 25);
 });
@@ -587,6 +588,13 @@ test('lotCooccurrence adjust is opt-in and preserves pairs and anomalies exactly
   assert.deepEqual(none.viaProposals, []);
   assert.equal(none.adjust.applied, false);
   assert.equal(none.adjust.candidates, 0);
+});
+
+test('proposals with the same score come in the order of the first identifier, then the second', () => {
+  const doc = lotCoDoc([['B', 'Q'], ['Q', 'Y'], ['A', 'P'], ['P', 'Z']].map((pair, i) =>
+    transformation('t-00' + i, '2026-12-16T09:' + i + '0:00+09:00', pair.map(LOT))));
+  const { viaProposals } = contracts.lotCooccurrence([doc], { resources: ['material'], adjust: true });
+  assert.deepEqual(viaProposals.map(p => [p.a.id, p.b.id, p.adjusted]), [[LOT('A'), LOT('Z'), viaProposals[0].adjusted], [LOT('B'), LOT('Y'), viaProposals[0].adjusted]]);
 });
 
 test('lotCooccurrence adjust guards rank/score drops and is deterministic', () => {

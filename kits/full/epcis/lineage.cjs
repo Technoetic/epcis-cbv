@@ -58,8 +58,10 @@ const amount = q => (typeof q === 'number' && Number.isFinite(q) && q > 0 ? q : 
  */
 function intake(p, reusable, unknown, shared) {
   const entries = [], parts = new Set(), serials = new Map(), loads = new Map(), containers = [];
-  const inner = new Map(); // event and container -> what was directly in it
-  for (const x of p.contents) push(inner, x.eventID + ' ' + x.membership.container, x);
+  // What was directly in a container, for each container that went in alone:
+  // one box can be on record in two of them, and two boxes in each other.
+  const inner = new Map();
+  for (const x of p.contents) push(inner, [x.eventID, x.container, x.membership.container].join(' '), x);
   function add(x, inside) {
     const known = x.serial ? serials.get(x.key) : loads.get(x.membership);
     if (known) {
@@ -78,18 +80,19 @@ function intake(p, reusable, unknown, shared) {
     else if (x.membership) loads.set(x.membership, row);
     entries.push(row);
   }
-  function unpack(x, inside, fitted) {
-    for (const c of inner.get(x.eventID + ' ' + x.key) || []) {
+  function unpack(x, used, inside, fitted) {
+    for (const c of inner.get([x.eventID, used, x.key].join(' ')) || []) {
       const attached = fitted || c.membership.kind === 'attached';
       if (attached) parts.add(c.key);
       else if (!reusable(c.key)) add(c, [...inside, x.key]);
       // Whatever is fitted to a product, or lies in one, is part of it.
-      if (c.serial) unpack(c, [...inside, x.key], attached || !reusable(c.key));
+      // Cases without serial numbers can be on record inside each other.
+      if (![...inside, x.key].includes(c.key)) unpack(c, used, [...inside, x.key], attached || !reusable(c.key));
     }
   }
   for (const x of p.inputs) { if (reusable(x.key)) containers.push(x); else add(x, []); }
-  for (const x of p.inputs) if (!reusable(x.key)) unpack(x, [], true);
-  for (const x of containers) unpack(x, [], false);
+  for (const x of p.inputs) if (!reusable(x.key)) unpack(x, x.key, [], true);
+  for (const x of containers) unpack(x, x.key, [], false);
   for (const e of entries) parts.delete(e.key);
   return { entries, parts, open: unknown.has(p), containers: containers.map(x => x.key) };
 }
@@ -139,7 +142,9 @@ function totalsByUom(list) {
 
 // 2: shares and balances per process instead of per event, contents of
 // containers as inputs, and supply gaps that spread over every path.
-const LINEAGE_CALCULATION = 'process-lineage/2';
+// 3: identifiers and events without an ID are read by the rules of 0.18.0, and
+// the alerts and notices include what the reader of the documents noticed.
+const LINEAGE_CALCULATION = 'process-lineage/3';
 
 /**
  * The root's share in every material thing: { low, unknown }. The true share

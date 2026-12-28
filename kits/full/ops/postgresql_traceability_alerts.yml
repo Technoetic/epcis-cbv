@@ -52,3 +52,31 @@ groups:
           severity: warning
         annotations:
           summary: "Dead tuple ratio > 20% — inspect Autovacuum ({{ $labels.relname }})"
+
+  # Written by partition_maintenance.sql, read by the textfile collector of
+  # node_exporter. q07_day2_diagnostics.sql shows the same numbers by hand.
+  - name: postgresql_traceability_partitions
+    rules:
+      - alert: TracePartitionsEndSoon
+        expr: pg_traceability_partition_days_left < 60
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Monthly partitions of {{ $labels.table }} end in {{ $value }} days. Run partition_maintenance.sql"
+
+      - alert: TraceDefaultPartitionHoldsRows
+        expr: pg_traceability_default_partition_rows > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} rows of {{ $labels.table }} arrived for a month without a partition. Run trace.drain_default_partitions()"
+
+      - alert: TracePartitionCheckMissing
+        expr: absent(pg_traceability_partition_check_timestamp_seconds) or (time() - max(pg_traceability_partition_check_timestamp_seconds)) > 172800
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The daily partition job has not succeeded for two days, or its metrics are not collected"

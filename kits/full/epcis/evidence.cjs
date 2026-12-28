@@ -12,19 +12,12 @@
 // pin a local policy exactly, and a standard clause can still be read
 // wrongly; the label only says where the expectation came from.
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { conformanceCases, EVIDENCE_TIERS, tierCounts, TERMS_DIGEST, UNIT_TABLE_DIGEST } =
+const { conformanceCases, EVIDENCE_TIERS, tierCounts, TERMS_DIGEST, UNIT_TABLE_DIGEST, UNIT_CONVERSIONS_DIGEST } =
   require('./assurance.cjs');
 const catalog = require('./cbv/catalog.cjs');
 const terms = require('./cbv/terms.json');
 const unitTable = require('./cbv/unit-table.json');
 const unitConversions = require('./cbv/unit-conversions.json');
-
-const UNIT_CONVERSIONS_DIGEST = 'sha256:' + createHash('sha256')
-  .update(fs.readFileSync(path.join(__dirname, 'cbv/unit-conversions.json'), 'utf8').replace(/\r\n/g, '\n'))
-  .digest('hex');
 
 const TIER_MEANING = {
   'standard-clause': 'The EPCIS 2.0.1 / CBV 2.0.0 text states the rule.',
@@ -57,7 +50,7 @@ function evidenceCoverage() {
     {
       id: 'planted-errors',
       tier: 'planted-error',
-      cases: 409,
+      cases: 590,
       kinds: ['rename', 'silence', 'severity', 'compare', 'logic', 'bound', 'negate'],
       files: 7,
       runsHere: false,

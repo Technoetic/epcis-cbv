@@ -2,12 +2,33 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { check, ProfileError } = require('./profile.cjs');
+const { PINNED, CONTEXT, check, ProfileError } = require('./profile.cjs');
 const { envelope, validateEvent } = require('./validate.cjs');
 
 const { modeName, enforce } = require('./cbv/review.cjs');
 
 const MAX_BYTES = 4 * 1024 * 1024;
+
+// A number is a double here. The standard defines the values of a sensor report
+// as doubles too, so there a number may be as large as a double, or have more
+// digits than it needs: many programs write 21.3 as 21.300000000000001.
+// Anywhere else it has to come out again digit for digit, and stay below 2^53.
+// The search for changes squares the values of a series: past 1e154 that is no
+// number any more, and it would find nothing. No measurement is that large.
+const DOUBLE = /(?:^|\.)sensorElementList\[\d+\]\.sensorReport\[\d+\]\.(?:value|minValue|maxValue|meanValue|sDev|percRank|percValue)$/;
+const LARGEST = 1e150;
+function kept(source, stack) {
+  const value = Number(source), written = decimalKey(source);
+  if (!Number.isFinite(value)) return false;
+  if (written === decimalKey(String(value)) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) return true;
+  if (!DOUBLE.test(placeOf(stack)) || Math.abs(value) > LARGEST) return false;
+  const digits = written.replace(/^-|e.*$/g, '').length;
+  return written === decimalKey(String(value)) || (digits <= 100 && written === decimalKey(value.toPrecision(digits)));
+}
+
+// The place of a value, as the other messages write it.
+const placeOf = stack => stack.map(({ key, index }) => (index !== undefined ? '[' + index + ']' : '.' + (/^[\w.:@-]{1,60}$/.test(key) ? key : '?'))).join('')
+  .replace(/^\.(?:epcisBody\.(?:queryResults\.resultsBody\.)?)?/, '') || 'JSON';
 
 // Native JSON.parse and PostgreSQL jsonb both keep the last duplicate key.
 // Reject ambiguity before parsing, including escaped spellings of a key.
@@ -16,35 +37,42 @@ function parseJSON(bytes, limit = MAX_BYTES) {
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { throw new ProfileError('JSON', 'invalid UTF-8'); }
-  const stack = [];
+  const stack = [], number = /-?\d[\d.eE+-]*/y;
+  let lost;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '[' || ch === '{') {
       check(stack.length < 48, 'JSON', 'too deeply nested');
-      stack.push(new Set());
+      stack.push(ch === '[' ? { index: 0 } : { keys: new Set() });
     } else if (ch === ']' || ch === '}') {
       stack.pop();
+    } else if (ch === ',') {
+      if (stack.at(-1)?.index !== undefined) stack.at(-1).index++;
+    } else if (lost === undefined && /[-\d]/.test(ch)) {
+      number.lastIndex = i;
+      const source = number.exec(text)?.[0];
+      if (source === undefined) continue;
+      if (!kept(source, stack)) lost = placeOf(stack);
+      i += source.length - 1;
     } else if (ch === '"') {
       const begin = i;
       while (++i < text.length && text[i] !== '"') if (text[i] === '\\') i++;
       let j = i + 1;
       while (j < text.length && /\s/.test(text[j])) j++;
-      if (text[j] === ':' && stack.length) {
+      if (text[j] === ':' && stack.at(-1)?.keys) {
         let k;
         try { k = JSON.parse(text.slice(begin, i + 1)); }
         catch { throw new ProfileError('JSON', 'invalid key'); }
-        check(!stack.at(-1).has(k), 'JSON', 'duplicate key');
-        stack.at(-1).add(k);
+        check(!stack.at(-1).keys.has(k), 'JSON', 'duplicate key' + (/^[\w.:@-]{1,60}$/.test(k) ? ' "' + k + '"' : '') +
+          '. JSON leaves open which of the two values counts, so this tool reads neither. Remove one of them', 'Unsupported');
+        stack.at(-1).keys.add(k);
+        stack.at(-1).key = k;
       }
     }
   }
+  let content;
   try {
-    return JSON.parse(text, (key, value, ctx) => {
-      if (typeof value === 'number') {
-        check(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER, 'JSON', 'unsafe number');
-        // Reject decimal rounding before parsing can change an assertion.
-        if (ctx?.source) check(decimalKey(ctx.source) === decimalKey(String(value)), 'JSON', 'numeric precision loss');
-      }
+    content = JSON.parse(text, (key, value) => {
       for (const s of typeof value === 'string' ? [key, value] : [key]) {
         check(!s.includes('\0') && s.isWellFormed(), 'JSON', 'invalid Unicode or NUL');
       }
@@ -54,6 +82,9 @@ function parseJSON(bytes, limit = MAX_BYTES) {
     if (e instanceof ProfileError) throw e;
     throw new ProfileError('JSON', 'malformed input');
   }
+  // Rounding must not change what the author wrote.
+  check(lost === undefined, lost, 'a number with more digits than this tool can keep, or one above 9007199254740991 (1e150 for a sensor value). JSON allows it, but many programs round it. Write at most 15 digits, or write it as text in quotes where the field may be text', 'Unsupported');
+  return content;
 }
 
 function decimalKey(value) {
@@ -67,6 +98,8 @@ function decimalKey(value) {
 }
 
 function readLimited(file, limit, advice) {
+  check(typeof file !== 'string' || path.extname(file).toLowerCase() !== '.xml', 'file',
+    'EPCIS also exists as XML, but this tool reads EPCIS 2.0 as JSON only. Ask for JSON, or convert the file first', 'Unsupported');
   check(typeof file === 'string' && ['.json', '.jsonld'].includes(path.extname(file).toLowerCase()), 'file', 'supply a local .json or .jsonld file');
   const stat = fs.lstatSync(file);
   check(stat.isFile(), 'file', 'expected a regular JSON file');
@@ -133,18 +166,26 @@ function reviewLine(report) {
   if (report.reviewRequired) console.error('epcis: review required — ' + reasons.length + ' reason(s): ' + reasons.join(', '));
 }
 
-// The database keeps one row for each class in a list.
-function oneLinePerClass(event, path) {
-  for (const k of ['quantityList', 'childQuantityList', 'inputQuantityList', 'outputQuantityList']) {
-    const all = (event[k] || []).map(q => q.epcClass);
-    check(new Set(all).size === all.length, path + '.' + k, 'the same lot or class is on two lines. EPCIS allows it and the file commands ' +
-      'add the lines up, but the database keeps one line. Add the amounts up into one line', 'Unsupported');
-  }
+// @context and the version can be written in many ways that mean the same. The
+// database gets one address, one object with every prefix, and version 2.0. The
+// events stay as their author wrote them.
+function forDatabase(doc, ext, eventList) {
+  const own = { ...ext, ...ext[CONTEXT].types };
+  return { '@context': Object.keys(own).length ? [PINNED, own] : [PINNED], type: 'EPCISDocument', schemaVersion: '2.0',
+    creationDate: doc.creationDate, epcisBody: { eventList } };
 }
 
 async function capture(store, doc, policy = 'rollback', cbv) {
   if (cbv !== undefined) modeName(cbv);
-  const { events, ext } = envelope(doc);
+  // The reader reports a field beside eventList. Nothing of it is stored, so
+  // no answer from the database could report it again.
+  const unread = [];
+  const { events, ext } = envelope(doc, false, (kind, reason, detail, { path }) => { if (reason === 'UNREAD_FIELD') unread.push(path); });
+  check(!unread.length, unread[0], (unread.length > 1 ? 'one of ' + unread.length + ' fields' : 'a field') + ' beside eventList. ' +
+    'The database keeps the events of eventList only, so no later answer could say that this was left out. ' +
+    'Move the events into eventList, or remove the field', 'Unsupported');
+  check(!ext[CONTEXT].remote.length, '@context', 'names another context address. This tool fetches none, so the database could not say later ' +
+    'what the names from it mean. Declare the prefixes in the document itself, such as { "ext": "https://example.com/vocab/" }, and leave that address out', 'Unsupported');
   check(['rollback', 'proceed'].includes(policy), 'policy', 'expected rollback or proceed');
   check(policy !== 'proceed' || !events.some(e => e && Object.hasOwn(e, 'errorDeclaration')),
     'policy', 'correction sets require rollback');
@@ -154,16 +195,17 @@ async function capture(store, doc, policy = 'rollback', cbv) {
       const path = 'eventList[' + index + ']';
       if (cbv) enforce(event, ext, path, cbv);
       else validateEvent(event, ext, path);
-      oneLinePerClass(event, path);
+      check('eventID' in event, path + '.eventID', 'missing. eventID is optional in EPCIS, but the database keeps every event under its ID. ' +
+        'Add a UUID such as urn:uuid:…, or the Event Hash ID that epcis hash prints', 'Unsupported');
       indices.push(index);
       accepted.push(event);
     } catch (e) {
       if (policy === 'rollback' || !(e instanceof ProfileError)) throw e;
-      errors.push({ index, path: e.path, code: e.code });
+      errors.push({ index, path: e.path, code: e.code, reason: e.reason });
     }
   });
   if (accepted.length === 0) return { inserted: 0, replayed: 0, declared: 0, rejected: errors.length, errors };
-  const stats = await store.capture({ ...doc, epcisBody: { eventList: accepted } }, policy);
+  const stats = await store.capture(forDatabase(doc, ext, accepted), policy);
   for (const error of stats.errors) errors.push({ ...error, index: indices[error.index] });
   return { ...stats, rejected: errors.length, errors: errors.sort((a, b) => a.index - b.index) };
 }
