@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { sensorTraceAnomaly } = require('../kits/full/epcis/contracts.cjs');
-const { analyzePeriodicDefrost, pdrsLinearDetect, crossSensorCoherenceAudit, computeVus } = require('../kits/full/epcis/sensor-periodic.cjs');
+const { analyzePeriodicDefrost, baluevFap, pdrsLinearDetect, crossSensorCoherenceAudit, computeVus } = require('../kits/full/epcis/sensor-periodic.cjs');
 
 const iso = t => new Date(Date.UTC(2026, 0, 1) + t * 60_000).toISOString();
 const device = n => 'https://id.gs1.org/8004/9521234SENSOR0' + n;
@@ -75,6 +75,29 @@ test('limits go by the readings as recorded, not by what is left of them', () =>
   assert.equal(result.limitCheck.verdict, 'exceeded');
   assert.equal(result.limitCheck.intervals, 6);
   assert.ok(result.anomalies.filter(a => a.reason === 'LIMIT_EXCEEDED').every(a => a.extreme > 9 && a.corrected === undefined));
+});
+
+test('a cycle is left in when the times of the readings may have made it, or when it explains little', () => {
+  // Two readings a day, ten minutes apart, and the first one is always warmer.
+  const e = noise(210), daily = Array.from({ length: 20 }, (_, i) => ({ t: (i >> 1) * 1440 + (i % 2) * 10, device: device(1), value: Number((4 + e() + (i % 2 ? 0 : 3)).toFixed(3)) }));
+  const result = sensorTraceAnomaly(documents(daily), CYCLE), { detected, reason, windowAliasPower } = result.series[0].periodicDefrost;
+  assert.deepEqual([detected, reason], [false, 'SAMPLING_WINDOW_ALIAS']);
+  assert.ok(windowAliasPower >= 0.5);
+  assert.ok(entry(result, 'PERIODIC_CYCLE_NOT_JUDGED'));
+  // A weak cycle, and readings that jump by twelve degrees beside it.
+  const f = noise(103), points = Array.from({ length: 96 }, (_, i) => ({ t: i * 10, value: Number((4 + f() + (i % 12 >= 7 && i % 12 <= 9 ? 0.6 : 0) + (i % 29 === 5 ? (i % 2 ? 12 : -12) : 0)).toFixed(3)) }));
+  const weak = analyzePeriodicDefrost(points);
+  assert.deepEqual([weak.detected, weak.reason], [false, 'BELOW_L1_REDUCTION']);
+  assert.equal(weak.detrendedPoints, points);
+  assert.equal(analyzePeriodicDefrost(points, { minL1Reduction: 0.1 }).detected, true);
+});
+
+test('the bound for a cycle by chance agrees with a calculation by hand', () => {
+  // Six readings leave 5 and 3 degrees of freedom. Gamma(5 / 2) / Gamma(2) is 3 / 4 of the root of pi.
+  const width = 0.1 * 100 * Math.sqrt(Math.PI / 3), tau = 0.75 * Math.sqrt(Math.PI) * width * Math.sqrt(0.9) * 0.1;
+  const byHand = 1 - (1 - 0.1 ** 1.5) * Math.exp(-tau);
+  assert.equal(byHand.toFixed(6), '0.733578');
+  assert.equal(baluevFap(0.9, 6, 0.1, 100).toFixed(9), byHand.toFixed(9));
 });
 
 test('an excursion beside a defrost is found and marked as found in corrected values', () => {
