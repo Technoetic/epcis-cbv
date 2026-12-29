@@ -138,7 +138,7 @@ node scripts/install.cjs --host claude --project ../my-mes-db --scaffold --profi
 | 종료 코드 2 | 검사 결과가 "아니오"입니다. 낱말이 표준에 맞지 않거나, 해시·서명이 맞지 않거나, 측정값이 정해 준 범위를 벗어난 경우입니다. |
 | 종료 코드 3 | 확인한 것이 없거나 다 확인하지 못해 판단하지 않았습니다. 사건이 없는 문서를 검사할 때도 3입니다([명령별 결과](docs/results.md#no-events)). |
 
-자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`, `sensorTraceAnomaly`, `partnerReconcile`, `snapshotRevisit`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. [이유별 설명과 오류 코드](docs/results.md)
+자동화에서는 `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `lineageLeadTime`, `judgmentProfile`, `sensorTraceAnomaly`, `partnerReconcile`, `snapshotRevisit`에 `--fail-on-review`를 붙이세요. 검토할 것이 있으면 2로 끝납니다. 확인할 것이 없거나 다 확인하지 못했으면 3이므로, 0이 아니면 모두 멈추게 하세요. [이유별 설명과 오류 코드](docs/results.md)
 
 > [!TIP]
 > Windows PowerShell 5.1에서 결과를 파일로 저장할 때 `>`를 쓰면 다음 명령이 그 파일을 읽지 못합니다. [저장하는 법](docs/results.md#save)

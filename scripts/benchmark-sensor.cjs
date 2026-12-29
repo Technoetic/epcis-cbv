@@ -591,7 +591,7 @@ function vusObservation(external) {
     maxBuffer,
     positiveShipments: fixtures.length,
     byMethod,
-    note: 'Clean-room VUS-ROC/VUS-PR (Paparrizos et al. PVLDB 2022, DOI:10.14778/3551793.3551830) over positive-label shipments only, none of which has a defrost. The samples are ranked by their distance from the level that each method assumes, for FOCuS raised where it alarms, and not by the score that a method alarms on. Synthetic observation, not a physical product or field performance claim.',
+    note: 'Clean-room VUS-ROC/VUS-PR (Paparrizos et al. PVLDB 2022, DOI:10.14778/3551793.3551830) over positive-label shipments only, none of which has a defrost. The samples are ranked by their distance from the level that each method assumes, for FOCuS raised where it alarms, and not by the score that a method alarms on. The calculation differs from the paper, so these values cannot be compared with VUS values from elsewhere. Synthetic observation, not a physical product or field performance claim.',
   };
 }
 
