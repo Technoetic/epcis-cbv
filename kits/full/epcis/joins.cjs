@@ -213,7 +213,8 @@ function otherCompany(a, b) {
  *             of two processes used it first; part is true when it lies in a
  *             product, not only in boxes;
  *             told is true for an input that states what a container of the same
- *             process brings: one load, which is among the contents already
+ *             process brings: one load, which is among the contents already, and
+ *             stated is true for that load there
  *             back: Map key -> time at which a thing went in that came out
  *             again; late: such keys that had left before and were not seen back
  * memberships [{ container, member, kind, serial, quantity, uom, from, to, addedBy, removedBy, amounts }]
@@ -612,6 +613,7 @@ function tellApart(processes, unclear) {
         const mixed = boxes.some(x => x.mixed), each = !mixed && [...both].every(id => same(stated.get(id), named.get(id), 'event'));
         if (mixed || (!each && !same(said, boxes, 'process'))) { ask(said, boxes); continue; }
         for (const x of said) if (!each || both.has(x.eventID)) { x.told = true; push(restated, key, x.eventID); }
+        for (const x of boxes) if (!each || both.has(x.eventID)) x.stated = true;
         rest = said.filter(x => !x.told);
         loads = brought.filter(x => !both.has(x.eventID));
       }

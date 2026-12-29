@@ -734,6 +734,10 @@ function trace(h, root, at, options = {}) {
 
   // ---- What the remaining scans say, and what they leave open. ----
   const shipments = [], receipts = [], moves = new Map(), shippedLoads = new Map(), receivedLoads = new Map();
+  // Loads of which a record says how much they are in all. Then nobody has to ask
+  // whether the pieces beside a crate are those in it.
+  const settled = new Set([...processes.values()].flatMap(p => p.contents.filter(x => x.stated).map(x => x.membership)));
+  const unsettled = load => load?.twice !== undefined && !settled.has(load);
   const amountsOf = { shipped: new Map(), received: new Map() }, flow = new Map(), trail = new Map(), closed = [];
   for (const s of scans) {
     const { view, eventID, time, leaving } = s;
@@ -773,6 +777,7 @@ function trace(h, root, at, options = {}) {
     }
     for (const { id, same } of view.twice) {
       (same ? notices : alerts).push({ eventID, id, reason: same ? 'LOT_NAMED_WITH_ITS_CONTAINER' : 'LOT_AMOUNT_UNCERTAIN' });
+      if (same) for (const m of view.counted) if (m.member === id) settled.add(m);
     }
     if (!touched(view)) continue;
     const { scan, support } = scanOf(s);
@@ -994,7 +999,7 @@ function trace(h, root, at, options = {}) {
     for (const { loads, time } of asked) for (const m of loads) if (!(since.get(m) <= time)) since.set(m, time);
     const most = twice ? null : countAs(id), moved = [...(flow.get(id) || []).map(q => [q.load, q.scan.time]), ...(perStep.get(id) || []).map(x => [x.lot.load, x.time])].some(([load, time]) => since.get(load) <= time);
     tooMany.delete(id);
-    const least = countAs(id, (load, time = null) => Boolean(load) && (load.twice !== undefined || (since.has(load) && (time === null || since.get(load) <= time))));
+    const least = countAs(id, (load, time = null) => Boolean(load) && (unsettled(load) || (since.has(load) && (time === null || since.get(load) <= time))));
     someLeft.set(id, !least || least.length > 0);
     if (most && least && !moved && JSON.stringify(most) === JSON.stringify(least)) return most;
     noPlace.delete(id);
@@ -1218,8 +1223,8 @@ function trace(h, root, at, options = {}) {
   function twiceOf(id) {
     if (!doubles.has(id)) {
       const twice = sameTwice(amountsOf.shipped.get(id) || [], (flow.get(id) || []).filter(q => !q.scan.leaving));
-      const load = twice ? null : [...(amountsOf.shipped.get(id) || []), ...(amountsOf.received.get(id) || []), ...(perStep.get(id) || []).map(x => x.lot)].find(q => q.load?.twice)?.load ??
-        (made.has(id) ? used.get(id)?.find(x => x.membership?.twice)?.membership : null);
+      const load = twice ? null : [...(amountsOf.shipped.get(id) || []), ...(amountsOf.received.get(id) || []), ...(perStep.get(id) || []).map(x => x.lot)].find(q => unsettled(q.load))?.load ??
+        (made.has(id) ? used.get(id)?.find(x => unsettled(x.membership))?.membership : null);
       doubles.set(id, twice?.scan ?? (load ? { eventID: load.twice, packed: true } : null));
     }
     return doubles.get(id);

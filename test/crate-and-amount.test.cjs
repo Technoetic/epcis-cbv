@@ -185,6 +185,12 @@ test('a pallet with a crate and just as much of the lot can hold it once or twic
     ['two crates and their sum', null, [make(100), pack(2, K, q(25)), pack(2.1, K2, q(15)), pack(2.5, PALLET, K, K2, q(40)), ship(3, PALLET)], TWICE],
     ['a process uses it', null, [...start, pack(2.5, PALLET, K, q(40)), use(3, PALLET)], TWICE],
     ['more of the lot joins what was there', null, [...start, pack(2.4, PALLET, q(5)), pack(2.5, PALLET, K, q(40)), ship(3, PALLET)], TWICE],
+    // A record that says how much was on the pallet settles it, for the other records as well.
+    ['it leaves with 80', 20, [...start, pack(2.5, PALLET, K, q(40)), ship(3, PALLET, q(80))]],
+    ['a process uses 80 from it', 20, [...start, pack(2.5, PALLET, K, q(40)), use(3, PALLET, q(80))]],
+    ['it leaves, and 80 arrive', 20, [...start, pack(2.5, PALLET, K, q(40)), ship(3, PALLET), ev('ObjectEvent', 4, { action: 'OBSERVE', bizStep: 'receiving', epcList: [PALLET], quantityList: [q(80)] }, CUSTOMER)]],
+    ['it leaves with 40', null, [...start, pack(2.5, PALLET, K, q(40)), ship(3, PALLET, q(40))], [...UNSURE, ...TWICE]],
+    ['a process uses 40 from it', null, [...start, pack(2.5, PALLET, K, q(40)), use(3, PALLET, q(40))], [...TWICE, ...UNSURE]],
     ['another amount lies beside the crate', 30, [...start, pack(2.5, PALLET, K, q(30)), ship(3, PALLET)]],
     ['only the crate', 60, [...start, pack(2.5, PALLET, K), ship(3, PALLET)]],
     ['it is still here', 100, [...start, pack(2.5, PALLET, K, q(40))]],
