@@ -88,14 +88,14 @@ test('the grant is found in every spelling', () => {
   table([
     ...['FUNCTIONS IN SCHEMA audit', 'ROUTINES IN SCHEMA audit', 'FUNCTIONS IN SCHEMA web, audit', 'FUNCTIONS IN SCHEMA audit,web', 'FUNCTIONS IN SCHEMA "audit"',
       'FUNCTIONS IN SCHEMA "web", "audit"', 'FUNCTIONS IN SCHEMA AUDIT', 'FUNCTIONS\n  IN SCHEMA audit'].map((what) => grant(what)),
-    ...['app_role, PUBLIC', 'PUBLIC, app_role', 'public', '"app_role", PUBLIC', 'GROUP PUBLIC'].map((to) => grant('FUNCTIONS IN SCHEMA audit', to)),
+    ...['app_role, PUBLIC', 'PUBLIC, app_role', 'public', '"app_role", PUBLIC', '"public"', 'app_role, "public"', 'GROUP PUBLIC'].map((to) => grant('FUNCTIONS IN SCHEMA audit', to)),
     ...['ALL', 'ALL PRIVILEGES', 'execute'].map((right) => grant('FUNCTIONS IN SCHEMA audit', 'PUBLIC', right)),
     // PostgreSQL refuses WITH GRANT OPTION for PUBLIC, and ALL PROCEDURES opens no function. In a .sql file
     // both are a finding all the same, so a program with one of them does not pass either.
     grant('FUNCTIONS IN SCHEMA audit', 'PUBLIC WITH GRANT OPTION'),
     grant('PROCEDURES IN SCHEMA audit'),
     // Neither PUBLIC nor these functions, or another right.
-    ...['GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role WITH GRANT OPTION', 'GRANT USAGE ON SCHEMA audit TO PUBLIC', 'GRANT EXECUTE ON FUNCTION audit.n() TO PUBLIC',
+    ...['GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role WITH GRANT OPTION', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO "PUBLIC"', 'GRANT USAGE ON SCHEMA audit TO PUBLIC', 'GRANT EXECUTE ON FUNCTION audit.n() TO PUBLIC',
       'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "Audit" TO PUBLIC', 'REVOKE GRANT OPTION FOR EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM PUBLIC'].map((s) => [CLOSED, 'pass', s]),
   ]);
   // A schema may have the name public.
@@ -234,10 +234,12 @@ test('in a .sql file the statement counts, and what a script puts together is fo
     ['not_checked', 'reset, psql variable', later('ALTER FUNCTION :name RESET ALL;')],
     ['not_checked', 'grant in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL}');`)],
     ['not_checked', 'grant to the group PUBLIC in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL.replace('PUBLIC', 'GROUP PUBLIC')}');`)],
+    ['not_checked', 'grant to "public" in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL.replace('PUBLIC', '"public"')}');`)],
     ['not_checked', 'reset in another session', later(`SELECT dblink_exec('dbname=mes', '${RESET}');`)],
     ['not_checked', 'reset in another language', later(`DO $$ plpy.execute("${RESET}") $$ LANGUAGE plpython3u;`)],
     ['not_checked', 'grant in another language, a role and PUBLIC', later('DO $$ plpy.execute("GRANT EXECUTE ON FUNCTION audit.f() TO app_role, PUBLIC") $$ LANGUAGE plpython3u;')],
     ['pass', 'a query of two tables in another language', later('DO $$ plpy.execute("SELECT a.id FROM web.a, public.b") $$ LANGUAGE plpython3u;')],
+    ['pass', 'a query of a table in quotes in another language', later("DO $$ plpy.execute('SELECT id FROM \"public\".\"b\"') $$ LANGUAGE plpython3u;")],
     ['not_checked', 'grant in a script whose name leaves its purpose open', ['tools/cleanup.sql', `${ALL};\n`]],
     ['pass', 'the way back', ['sql/01_functions.down.sql', `${ALL};\n${RESET};\n`]],
     ['pass', 'words in a message', later("COMMENT ON SCHEMA audit IS 'never ALTER FUNCTION x RESET ALL';")],
