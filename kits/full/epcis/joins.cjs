@@ -397,7 +397,7 @@ function read(events, options = {}) {
       const beside = loadsBeside(children);
       if (bare.has(container)) { bare.get(container).to = time; bare.delete(container); }
       // Did the goods come out of a repair in the container, or beside it, so that only this is in there?
-      for (const m of backWith.get(container) || []) if (givenBack.delete(m)) push(unclear, m.member, { eventIDs: [ev.eventID], loads: new Set([m]), time, later: true });
+      for (const m of backWith.get(container) || []) if (givenBack.delete(m)) push(unclear, m.member, { eventIDs: [ev.eventID], loads: new Set([m]), time, later: true, filled: true });
       backWith.delete(container);
       for (const child of children) {
         const slot = kind + ' ' + child.key, present = now.get(slot);
@@ -490,6 +490,10 @@ function read(events, options = {}) {
     drawn.set(m, now);
   }
 
+  // What is really in there: what was used of a load is still on its books.
+  const stillIn = ({ quantity }, gone) => ({ quantity: quantity !== null && gone > 0 && gone <= quantity ? Number(addUp([quantity, -gone])) : quantity });
+  const goneOf = m => (namesMany(m.container) ? 0 : drawn.get(m)?.gone ?? 0);
+
   const ordered = [], unclear = new Map();
   for (const x of list) {
     if (ordered.at(-1)?.[0].time === x.time) ordered.at(-1).push(x); else ordered.push([x]);
@@ -562,10 +566,10 @@ function read(events, options = {}) {
         bare.set(key, now);
       }
       for (const x of given.size ? p.contents : []) if (!x.serial && given.has(slotOf(x.key, x.uom))) push(went, slotOf(x.key, x.uom), x);
-      // As much comes out as was in there on paper, and nothing went in beside it: that is how much it was.
+      // As much comes out as was in there, and nothing went in beside it: that is how much it was.
       for (const [slot, rows] of went) {
         const total = p.inputs.some(x => !x.serial && slotOf(x.key, x.uom) === slot) ? null : totalOf(given.get(slot));
-        if (total !== null && total === totalOf([...new Map(rows.map(x => [x.membership, x])).values()])) for (const x of rows) x.returned = time;
+        if (total !== null && total === totalOf([...new Map(rows.map(x => [x.membership, stillIn(x, x.before.process)])).values()])) for (const x of rows) x.returned = time;
       }
       for (const key of given.size ? new Set(out.map(x => x.key)) : []) {
         for (const m of contents(key)) {
@@ -579,7 +583,7 @@ function read(events, options = {}) {
       for (const [slot, loads] of kept) {
         const [{ member }] = loads;
         if (![...p.inputs, ...p.contents].some(x => x.key === member)) continue;
-        if (totalOf(given.get(slot)) !== totalOf([...loads])) push(unclear, member, { eventIDs: [ev.eventID], loads, time, later: true });
+        if (totalOf(given.get(slot)) !== totalOf([...loads].map(m => stillIn(m, goneOf(m))))) push(unclear, member, { eventIDs: [ev.eventID], loads, time, later: true });
         else for (const m of loads) givenBack.add(m);
       }
     } else if (packs(ev)) {

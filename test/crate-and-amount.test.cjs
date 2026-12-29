@@ -236,6 +236,13 @@ test('a repair or an inspection takes nothing of what it gives back', () => {
     ['inspected, 30 more, all used', 30, [...start, checked, pack(4, K, q(30)), use(5, K, q(70))]],
     ['used, filled again, 2 lost in a repair', 58, [...start, back(3, K, q(40)), pack(4, K, q(30)), repair(5, [K, q(30)], [K, q(28)])]],
     ['used, filled again, repaired out of the crate', 60, [...start, back(3, K, q(40)), pack(4, K, q(30)), repair(5, [K, q(30)], [q(30)])]],
+    // The 40 that were used before are taken off once, however many repairs follow.
+    ...[[], [q(30)]].flatMap(said => [
+      ['used, filled again, repaired twice', 60, [...start, back(3, K, ...said.map(() => q(40))), pack(4, K, q(30)), repair(5, [K, ...said], [K, q(30)]), repair(6, [K, ...said], [K, q(30)])]],
+      ['the same, and then used', 30, [...start, back(3, K, ...said.map(() => q(40))), pack(4, K, q(30)), repair(5, [K, ...said], [K, q(30)]), repair(6, [K, ...said], [K, q(30)]), use(7, K, ...said)]],
+      ['repaired between two uses', 30, [...start, back(3, K, ...said.map(() => q(40))), pack(4, K, q(30)), repair(5, [K, ...said], [K, q(30)]), use(6, K, ...said)]],
+      ['2 lost in the second repair', 58, [...start, back(3, K, ...said.map(() => q(40))), pack(4, K, q(30)), repair(5, [K, ...said], [K, q(30)]), repair(6, [K, ...said], [q(28)])]],
+    ]),
     // More than can have been in there after the use.
     ['used, and then all 40 inspected in it', null, [...start, back(3, K), repair(4, [K], [K, q(40)])], UNSURE],
     ['used, 30 filled in, 70 come back', null, [...start, back(3, K), pack(4, K, q(30)), repair(5, [K], [K, q(70)])], UNSURE],
@@ -255,6 +262,8 @@ test('a repair or an inspection takes nothing of what it gives back', () => {
     // Less came back than the crate holds on paper.
     ['5 lost, and the crate is sold', null, [...start, repair(3, [K], [K, q(35)]), sell(4, K)], UNSURE],
     ['5 lost, and it stays', 95, [...start, repair(3, [K], [K, q(35)])]],
+    ['5 lost, and the next use states what was filled in later', null, [...start, repair(3, [K, q(40)], [K, q(35)]), back(4, K), pack(5, K, q(8)), use(6, K, q(8))], UNSURE],
+    ['filled again after a repair, used, and only then stated', null, [...start, checked, pack(4, K, q(30)), back(5, K), pack(6, K, q(8)), use(7, K, q(8))], UNSURE],
     // The goods come out beside another crate, and no record packs them in it.
     ['another crate is used', null, [...start, repair(3, [K, q(40)], [K2, q(40)]), use(4, K2)], UNSURE],
     ['another crate leaves', null, [...start, repair(3, [K, q(40)], [K2, q(40)]), ship(4, K2)], UNSURE],
