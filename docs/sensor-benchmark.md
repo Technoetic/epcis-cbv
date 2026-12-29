@@ -242,4 +242,4 @@ node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/ep
 
 `pdrs-linear`의 오경보 6건은 모두 제상입니다. 이 자료의 제상은 모두 정확히 표본 12개마다 한 번이고, 제상과 이탈이 한 출하에 함께 있는 경우가 없습니다. 실제 냉장고에서도 이렇다는 뜻이 아닙니다.
 
-`vusMetrics`는 임계값 하나가 아니라 여러 임계값과 경계의 여유를 함께 보는 지표([Paparrizos 외, PVLDB 2022](https://doi.org/10.14778/3551793.3551830))입니다. 이탈이 있는 4건에서 VUS-ROC와 VUS-PR은 `rolling-median-mad` 0.80과 0.57, `focus-online` 0.84와 0.73, `focus-periodic-defrost` 0.82와 0.71, `pdrs-linear` 0.77과 0.71입니다. 셈이 논문과 [두 가지 다르므로](references.md#evidence-v0170), 다른 곳에서 낸 VUS 값과 비교할 수 없습니다. 이 4건에는 제상이 없어 `--periodic-defrost`의 효과는 여기서 보이지 않습니다.
+`vusMetrics`는 임계값 하나가 아니라 여러 임계값과 경계의 여유를 함께 보는 지표([Paparrizos 외, PVLDB 2022](https://doi.org/10.14778/3551793.3551830))입니다. 이탈이 있는 4건에서 VUS-ROC와 VUS-PR은 `rolling-median-mad` 0.80과 0.57, `focus-online` 0.84와 0.73, `focus-periodic-defrost` 0.82와 0.71, `pdrs-linear` 0.77과 0.71입니다. 셈이 [논문과 다르므로](references.md#evidence-v0170), 다른 곳에서 낸 VUS 값과 비교할 수 없습니다. 이 4건에는 제상이 없어 `--periodic-defrost`의 효과는 여기서 보이지 않습니다.
