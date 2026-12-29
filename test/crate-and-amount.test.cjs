@@ -227,7 +227,7 @@ test('a crate that was used counts with what came into it after that', () => {
 });
 
 test('a repair or an inspection takes nothing of what it gives back', () => {
-  const made = make(200), full = pack(2, K, q(40)), checked = repair(3, [K, q(40)], [K, q(40)]);
+  const made = make(200), full = pack(2, K, q(40)), checked = repair(3, [K, q(40)], [K, q(40)]), one = { bizStep: 'repairing', transformationID: 'urn:uuid:00000000-0000-4000-9000-000000000001' };
   table([
     ['inspected', 100, [...start, checked]],
     ['inspected, then used', 60, [...start, checked, use(4, K)]],
@@ -244,6 +244,14 @@ test('a repair or an inspection takes nothing of what it gives back', () => {
     ['packed again in two steps', null, [made, full, checked, pack(4, K, q(25)), pack(4.5, K, q(15)), use(5, K)], UNSURE],
     ['packed again, and it stays', 200, [made, full, checked, pack(4, K, q(40))]],
     ['used in between', 120, [made, full, checked, back(4, K), pack(4.5, K, q(40)), use(5, K)]],
+    // So does any other amount: the 40 can have come out in the crate or beside it.
+    ['inspected, 30 more, the crate is used', null, [...start, checked, pack(4, K, q(30)), use(5, K)], UNSURE],
+    ['inspected, 30 more, the crate is sold', null, [...start, checked, pack(4, K, q(30)), sell(5, K)], UNSURE],
+    ['inspected, 30 more, and it stays', 100, [...start, checked, pack(4, K, q(30))]],
+    ['inspected, the other lot filled in', null, [...start, make(50, OTHER), checked, pack(4, K, q(10, OTHER)), use(5, K)], UNSURE],
+    ['inspected, 10 out, so they are in there', 40, [...start, checked, unpack(3.5, K, q(10)), pack(4, K, q(30)), use(5, K)]],
+    ['inspected, 30 more, all 70 inspected', 30, [...start, checked, pack(4, K, q(30)), repair(5, [K], [K, q(70)]), use(6, K)]],
+    ['the same, and 50 had gone in beside the crate', null, [made, full, checked, pack(4, K, q(30)), process(5, [K], [K], one), process(5.5, [q(50)], [q(70)], one), use(6, K)], UNSURE],
     // Less came back than the crate holds on paper.
     ['5 lost, and the crate is sold', null, [...start, repair(3, [K], [K, q(35)]), sell(4, K)], UNSURE],
     ['5 lost, and it stays', 95, [...start, repair(3, [K], [K, q(35)])]],

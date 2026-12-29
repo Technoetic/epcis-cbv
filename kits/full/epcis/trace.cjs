@@ -514,9 +514,10 @@ function trace(h, root, at, options = {}) {
   const touched = view => view.affected.length > 0 || view.lots.length > 0;
   let openSince, firstSeen = null, accounts = null, resting = null; // see hides()
   const outside = new Map(), seenAt = new Map(); // serials that had left, and where else they were seen
-  // Loads of which a record says how much they are in all. Then nobody has to ask
-  // whether the pieces beside a crate are those in it.
-  const settled = new Set([...processes.values()].flatMap(p => p.contents.filter(x => x.stated).map(x => x.membership)));
+  // Loads of which a record says how much they are in all, and the last time of one.
+  // Then nobody has to ask whether the pieces beside a crate are those in it.
+  const settled = new Map(), settle = (m, time) => { if (!(settled.get(m) >= time)) settled.set(m, time); };
+  for (const p of processes.values()) for (const x of p.contents) if (x.stated || x.returned) settle(x.membership, x.returned || x.time);
   const unsure = [], odd = [], undone = [], taken = new Set(reading.memberships.filter(m => m.to !== null && !usedLoads.has(m)).map(m => m.to));
   const idsOf = view => [...view.affected, ...view.lots.map(q => q.epcClass)];
 
@@ -661,7 +662,7 @@ function trace(h, root, at, options = {}) {
     // Packing one more thing says nothing new about what is already inside.
     const packs = action === 'ADD' && ['AggregationEvent', 'AssociationEvent'].includes(type);
     const view = look(whole || affected(items[0]) ? items : items.slice(ev.parentID ? 1 : 0), amounts, time, { arriving, packs });
-    for (const { id, same } of view.twice) if (same) for (const m of view.counted) if (m.member === id) settled.add(m);
+    for (const { id, same } of view.twice) if (same) for (const m of view.counted) if (m.member === id) settle(m, time);
     if (touched(view)) {
       if (!steps.has(kind)) steps.set(kind, { things: new Set(), lots: new Set() });
       for (const id of view.affected) steps.get(kind).things.add(id);
@@ -998,7 +999,7 @@ function trace(h, root, at, options = {}) {
       if (left.some(s => s.amounts.some(q => q.key === id))) continue;
       for (const { eventID, time } of [...left, ...(seenAt.get(container) || []).filter(x => x.way === 'other' && inTime(x))]) doubts.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true });
     }
-    return [...(reading.unclear.get(id) || []), ...doubts].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
+    return [...(reading.unclear.get(id) || []), ...doubts].filter(x => x.time >= affectedFrom.get(id) && (!x.later || (on(x) && ![...x.loads].every(m => settled.get(m) > x.time))));
   }
   // Such an event used what it states, and perhaps the load of its container too.
   // The rest is a number only if it is the same with and without that load, and if

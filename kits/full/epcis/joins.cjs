@@ -256,7 +256,7 @@ function read(events, options = {}) {
   const lots = new Map(), lotOf = new Map(), seen = new Set(), named = new Set(), gaps = [], ties = [];
   const live = new Map(); // container -> Map "kind member" -> membership
   const poured = new Map(); // container -> the same, for what a process used since it was last filled
-  const givenBack = new Map(); // membership -> what a repair gave back of it, and how much was packed since
+  const givenBack = new Set(), backWith = new Map(); // loads that a repair gave back, in or beside a container; container -> those
   const unpacked = new Map(), bare = new Map(); // containers that a repair put out beside a lot, until something is packed in them
   const returns = new Map(), took = new Map(); // process -> keys that come out of it, and keys that it names as inputs
   const products = new Set(); // what came out of a process and had not gone into it
@@ -396,6 +396,9 @@ function read(events, options = {}) {
     if (ev.action === 'ADD') {
       const beside = loadsBeside(children);
       if (bare.has(container)) { bare.get(container).to = time; bare.delete(container); }
+      // Did the goods come out of a repair in the container, or beside it, so that only this is in there?
+      for (const m of backWith.get(container) || []) if (givenBack.delete(m)) push(unclear, m.member, { eventIDs: [ev.eventID], loads: new Set([m]), time, later: true });
+      backWith.delete(container);
       for (const child of children) {
         const slot = kind + ' ' + child.key, present = now.get(slot);
         spent?.clear();
@@ -405,10 +408,6 @@ function read(events, options = {}) {
             amount(present, present.quantity === null || child.quantity === null || present.uom !== child.uom
               ? null : Number(addUp([present.quantity, child.quantity])));
             if (beside.has(slotOf(child.key, child.uom))) present.twice ??= ev.eventID;
-            // Just as much as a repair gave back: that load, packed on record, or more of the lot.
-            const back = givenBack.get(present);
-            if (back) back.packed = back.packed === null || child.quantity === null ? null : Number(addUp([back.packed, child.quantity]));
-            if (back && back.packed === back.quantity) push(unclear, child.key, { eventIDs: [ev.eventID], loads: new Set([present]), time, later: true });
           }
           continue;
         }
@@ -436,6 +435,7 @@ function read(events, options = {}) {
           if (old && !(child.quantity !== null && child.uom === old.uom && child.quantity < old.quantity)) spent.delete(slot);
           continue;
         }
+        givenBack.delete(m); // it was in there
         // Part of a lot leaves. Without both amounts nobody can say how much
         // stays, so the lot stays and its amount becomes unknown.
         if (!child.serial && (child.quantity === null || m.quantity === null || child.uom !== m.uom)) amount(m, null);
@@ -552,7 +552,7 @@ function read(events, options = {}) {
       }
       // A repair can give back less than went into it, and the crate that comes
       // out with it still holds all of it on paper.
-      const given = new Map(), kept = new Map(), out = things(ev, 'output'), reworked = new Set(out.filter(x => !x.serial && [...p.inputs, ...p.contents].some(y => y.key === x.key)).map(x => x.key));
+      const given = new Map(), went = new Map(), kept = new Map(), out = things(ev, 'output'), reworked = new Set(out.filter(x => !x.serial && [...p.inputs, ...p.contents].some(y => y.key === x.key)).map(x => x.key));
       for (const x of out) if (!x.serial) push(given, slotOf(x.key, x.uom), x);
       for (const { key } of reworked.size ? out : []) {
         const { holds, scheme } = describe(key);
@@ -561,14 +561,26 @@ function read(events, options = {}) {
         for (const lot of reworked) push(unpacked, lot, now);
         bare.set(key, now);
       }
+      for (const x of given.size ? p.contents : []) if (!x.serial && given.has(slotOf(x.key, x.uom))) push(went, slotOf(x.key, x.uom), x);
+      // As much comes out as was in there on paper, and nothing went in beside it: that is how much it was.
+      for (const [slot, rows] of went) {
+        const total = p.inputs.some(x => !x.serial && slotOf(x.key, x.uom) === slot) ? null : totalOf(given.get(slot));
+        if (total !== null && total === totalOf([...new Map(rows.map(x => [x.membership, x])).values()])) for (const x of rows) x.returned = time;
+      }
       for (const key of given.size ? new Set(out.map(x => x.key)) : []) {
-        for (const m of contents(key)) if (!m.serial && given.has(slotOf(m.member, m.uom))) { const slot = slotOf(m.member, m.uom); if (!kept.has(slot)) kept.set(slot, new Set()); kept.get(slot).add(m); }
+        for (const m of contents(key)) {
+          const slot = slotOf(m.member, m.uom);
+          if (m.serial || !given.has(slot)) continue;
+          if (!kept.has(slot)) kept.set(slot, new Set());
+          kept.get(slot).add(m);
+          for (const c of new Set([key, m.container])) push(backWith, c, m);
+        }
       }
       for (const [slot, loads] of kept) {
         const [{ member }] = loads;
         if (![...p.inputs, ...p.contents].some(x => x.key === member)) continue;
         if (totalOf(given.get(slot)) !== totalOf([...loads])) push(unclear, member, { eventIDs: [ev.eventID], loads, time, later: true });
-        else for (const m of loads) if (m.quantity !== null) givenBack.set(m, { quantity: m.quantity, packed: 0 });
+        else for (const m of loads) givenBack.add(m);
       }
     } else if (packs(ev)) {
       change(ev, time);
