@@ -243,6 +243,7 @@ CREATE POLICY "PlantIsolation" ON "Mes"."SerializedUnits" USING ("PlantId" = ${P
   each([
     ['T16', 'not_checked', 'a list, a table in quotes', list('ALTER TABLE mes."serialized_units"', 'NO FORCE ROW LEVEL SECURITY')],
     ['T18', 'not_checked', 'a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role"", PUBLIC");\n')]],
+    ['T19', 'not_checked', 'the function of a trigger', [F('sql/03_stop.sql', `CREATE FUNCTION audit."Stop"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'append-only'; END $$;\nCREATE TRIGGER trg_more BEFORE UPDATE OR DELETE ON ${LEDGER} FOR EACH ROW EXECUTE FUNCTION audit."Stop"();\n`), F('M.vb', 'c.CommandText = "CREATE OR REPLACE FUNCTION " & _\n  "audit.""Stop""() RETURNS trigger LANGUAGE sql AS \'select 1\'"\n')]],
     ['', 'quiet', 'a list, switched on', list('ALTER TABLE mes."serialized_units"', 'FORCE ROW LEVEL SECURITY')],
     ['', 'quiet', 'only a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role""");\n')]],
   ]);
