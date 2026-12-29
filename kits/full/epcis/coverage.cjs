@@ -9,7 +9,7 @@
 // taken for an event that is not there.
 const { CONTEXT, TYPES, check, object, instant, uri, expand, classify, term } = require('./profile.cjs');
 const { describe, keyOf, flaw, typed, almostTheSame } = require('./identity.cjs');
-const { assertions, nearlyEqual, agree, hasAmount, fullTerm } = require('./eventid.cjs');
+const { assertions, nearlyEqual, agree, hasAmount, inQuestion, fullTerm } = require('./eventid.cjs');
 
 const VERSION = 'epcis-coverage-manifest/v1';
 const id = (value, path) => {
@@ -128,8 +128,8 @@ function together(rows, asOf) {
       all, originals, declarations: all.filter(x => x.event.errorDeclaration && known(x)), relevant, visible,
       // Conflicting assertions are not selected.
       agrees: () => (same ??= relevant.every(x => x.plant === relevant[0].plant) && agree(relevant)),
-      // One event that a document has twice, or two real ones.
-      equal: relevant.some(x => x.doubt.equal || (x.derived && hasAmount(x.event) && relevant.some(y => y !== x && y.document === x.document))),
+      // One event that is here twice, or two real ones.
+      equal: relevant.some((x, i) => x.doubt.equal || (x.derived && hasAmount(x.event) && inQuestion(x, relevant.slice(0, i)))),
       doubtful: all.some(x => x.doubt.unread || x.doubt.broken || x.doubt.guessed),
     };
   });

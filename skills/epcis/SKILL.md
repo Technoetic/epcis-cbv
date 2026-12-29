@@ -33,7 +33,7 @@ Stop and ask the user:
 
 - `observed: false`: which number was meant. `candidates` lists similar ones. Never take one of them on your own.
 - An alert that names a missing record: for the packing, unpacking, shipment or correction file. Then run the command again with all files.
-- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once. `POSSIBLE_COPY_OF_EVENT`: whether the event in `eventID` is a copy of `otherEventID`, because both were counted and the amounts may be double. As a notice it asks for nothing.
+- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once. If they are in two files, `field` names what differs, such as pallet 01 and pallet 1. `POSSIBLE_COPY_OF_EVENT`: whether the event in `eventID` is a copy of `otherEventID`, because both were counted and the amounts may be double. As a notice it asks for nothing.
 - `CONTAINER_WITHOUT_SERIAL`: which of the cases with that number was packed or left. The answer takes the contents of all of them, so its amounts may be too high.
 - `IDENTIFIER_PREFIX_NOT_READ`: which full address the short name stands for. If it is the one in `other`, the trace stopped there too early.
 - `IDENTIFIER_LOOKS_THE_SAME`: whether the name at `path` and the one in `other` are one thing. They look equal and are stored as different signs (Unicode NFC and NFD).

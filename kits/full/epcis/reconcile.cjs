@@ -19,8 +19,7 @@
 const { PREDECLARED, ProfileError, check, instant, expand, sameContent } = require('./profile.cjs');
 const { history } = require('./history.cjs');
 const { assertions, asWritten, isDerived, oneSpelling } = require('./eventid.cjs');
-const { describe, keyOf, plain } = require('./identity.cjs');
-const { readLink } = require('./digitallink.cjs');
+const { describe, keyOf, plain, beside } = require('./identity.cjs');
 const { preHash } = require('./hash.cjs');
 const { ignore } = require('./notes.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
@@ -60,16 +59,6 @@ const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const none = v => v === undefined || (v !== null && typeof v === 'object' && !Object.keys(v).length);
 const shown = v => { const text = v === undefined ? 'missing' : JSON.stringify(v); return text.length > 160 ? text.slice(0, 160) + '…' : text; };
 
-// What a web address says beside the key of the thing: the lot or the variant
-// next to a serial number, and data behind the question mark such as an expiry
-// date. No key has it, and a recall goes by the lot.
-function beside(id) {
-  const { gs1, key, parts } = describe(id);
-  if (!gs1 || id === key || !/^https?:/i.test(id)) return {};
-  const { qualifiers, url } = readLink(id);
-  // 254 is in the key, or it is the 0 that stands for no extension.
-  return { ...Object.fromEntries(Object.entries(qualifiers).filter(([ai]) => ai !== '254' && !parts.some(([k]) => k === ai))), ...Object.fromEntries(url.searchParams) };
-}
 // The same for all identifiers inside a value of one's own.
 function besideWithin(value) {
   const found = new Map();

@@ -72,7 +72,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `LOT_IN_LIST_OF_UNITS` | 낱개를 적는 목록(`epcList` 등)에 로트나 품목 번호가 있습니다. 일련번호 없이 종류만 적은 용기, 서류, 부품 번호도 해당합니다. 수량을 알 수 없습니다. | 로트는 `quantityList`에 수량과 함께 적기. 하나뿐인 물건이면 일련번호까지 적기 |
 | `UNIT_IN_LIST_OF_AMOUNTS` | 수량 목록(`quantityList` 등)에 팔레트 번호나 일련번호가 1이 아닌 수량과 함께 있습니다. 그런 번호는 물건 하나를 가리키므로 하나로 셌습니다. 수량이 1이거나 없으면 `notices`에 나옵니다. | 번호와 수량 중 틀린 것. 한 물건은 낱개 목록에 적기 |
 | `CONTAINER_WITHOUT_SERIAL` | 용기(`parentID`)를 로트나 종류의 번호로 적었습니다. 같은 번호의 상자가 여럿일 수 있어 어느 상자에 담았는지 알 수 없습니다. 추적은 그 번호의 상자가 움직이면 담은 물건도 모두 함께 움직인 것으로 보므로 수량이 틀릴 수 있습니다. | 상자마다 일련번호나 SSCC 붙이기 |
-| `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. 시각은 1000분의 1초까지 비교하므로 그보다 짧은 차이는 같은 시각입니다. 내용이 같고 `eventID`가 서로 다른 사건이 여럿일 때 `eventID` 없는 사건이 또 있어도 나오며, 이때는 따로 셉니다. 수량을 더하지 않는 `blastRadius`와 `lineageLeadTime`에서는 `notices`에 나옵니다. | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣고, 같은 기록이면 하나를 빼기 |
+| `EQUAL_EVENTS_WITHOUT_ID` | 한 문서에 `eventID` 없이 내용이 똑같은 사건이 둘 이상 있고 수량이 적혀 있습니다. 한 건으로 셌습니다. 시각은 1000분의 1초까지 비교하므로 그보다 짧은 차이는 같은 시각입니다. 서로 다른 문서에 하나씩 있으면, 표준의 사건 해시가 구별하지 않는 값이 두 기록에서 다를 때만 나옵니다. 확장 필드의 `01`과 `1`, `certificationInfo`, 설명(`rdfs:comment`), 웹 주소에서 `?` 뒤에 적은 유통기한이 그런 값입니다. 이때 `field`는 처음으로 다른 필드입니다. 인증 정보, 설명, 유통기한이 한쪽에만 있으면 전달하면서 빠진 것으로 보고 묻지 않습니다. 내용이 같고 `eventID`가 서로 다른 사건이 여럿일 때 `eventID` 없는 사건이 또 있어도 나오며, 이때는 따로 셉니다. 수량을 더하지 않는 `blastRadius`와 `lineageLeadTime`에서는 `notices`에 나옵니다. | 실제로 두 번 있었던 일이면 사건마다 `eventID`를 넣고, 같은 기록이면 하나를 빼거나 두 기록에 같은 `eventID` 넣기 |
 | `POSSIBLE_COPY_OF_EVENT` | `eventID` 없는 사건이 다른 사건과 시각, 업무 단계, 물건, 수량이 모두 같고 다른 필드 하나 이상이 다릅니다. 같은 기록의 사본일 수 있지만 두 건으로 셌으므로 수량이 두 배일 수 있습니다. `otherEventID`는 비슷한 사건이고 `field`는 처음으로 다른 필드입니다. 센서 기록, 검사, 재고 확인처럼 물건을 보기만 한 사건은 어느 보고서도 수량을 더하지 않으므로 `notices`에 나옵니다. `blastRadius`와 `lineageLeadTime`에서는 언제나 `notices`입니다. | 사본이면 하나를 빼거나 두 기록에 같은 `eventID` 넣기. 다른 일이면 사건마다 `eventID` 넣기 |
 | `CONTAINER_IN_ITSELF` | 용기가 자기 내용물 목록에 다른 표기로 들어 있습니다. | 용기나 내용물의 번호 |
 | `UNKNOWN_CBV_ATTRIBUTE` | `cbvmda:`를 붙인 이름이 CBV에 없습니다. 거래처의 프로그램은 이 값을 찾지 못합니다. | 이름의 철자와 대소문자. 회사의 필드라면 회사의 접두사 |
@@ -96,7 +96,7 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 |---|---|
 | `DERIVED_EVENT_ID` | `eventID`가 없어 사건의 내용으로 만든 번호를 붙였습니다. |
 | `EVENT_ID_FROM_SAME_CONTENT` | `eventID` 없는 사건의 내용이 번호가 있는 사건과 같아 한 건으로 셌습니다. 시각은 1000분의 1초까지 비교합니다. |
-| `DUPLICATE_EVENT` | 같은 사건이 여러 번 들어 있어 한 건으로 셌습니다. `eventID`가 없는 사건은 시각을 1000분의 1초까지 비교하므로, 1000분의 1초보다 짧은 간격의 두 기록도 한 건입니다. |
+| `DUPLICATE_EVENT` | 같은 사건이 여러 번 들어 있어 한 건으로 셌습니다. `eventID`가 없는 사건은 시각을 1000분의 1초까지 비교하므로, 1000분의 1초보다 짧은 간격의 두 기록도 한 건입니다. 수량이 있는 두 기록의 인증 정보나 설명이 서로 다르면 이 알림 대신 `EQUAL_EVENTS_WITHOUT_ID`로 묻습니다. |
 | `EVENT_IN_TWO_SPELLINGS` | 같은 `eventID`의 사건이 시차, 용어, 번호의 표기만 다르게 두 번 있어 한 건으로 셌습니다. `field`는 표기가 다른 첫 필드입니다. `eventID`의 표기만 다를 때도 나옵니다. |
 | `DECLARATION_BEFORE_EVENT_TIME` | 오류 선언의 시각이 사건 시각보다 이릅니다. 사건 시각을 잘못 적어 정정한 것이면 정상입니다. 선언은 그대로 적용합니다. |
 | `REPEATED_MEMBER` | 한 목록에 같은 물건이 두 번 있어 한 번만 셌습니다. URN과 Digital Link처럼 표기가 달라도 같은 물건입니다. |
