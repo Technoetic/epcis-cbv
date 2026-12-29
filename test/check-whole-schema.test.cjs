@@ -182,6 +182,17 @@ test('a statement ends where the next one begins, with or without a semicolon', 
   ]);
 });
 
+test('default privileges count for a function that has no REVOKE of its own', () => {
+  const closed = `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;\n${OPEN}`;
+  const given = (what, where = '') => `ALTER DEFAULT PRIVILEGES${where} GRANT ${what}`;
+  table([
+    ...[given('EXECUTE ON FUNCTIONS TO PUBLIC'), given('ALL ON ROUTINES TO PUBLIC'), given('EXECUTE ON FUNCTIONS TO app_role, PUBLIC'), given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA web, audit'),
+      given('EXECUTE ON FUNCTIONS TO PUBLIC', ' FOR ROLE app_role'), ALL].map((s) => [closed, 'not_checked', s]),
+    ...[given('EXECUTE ON FUNCTIONS TO app_role'), given('SELECT ON TABLES TO PUBLIC'), given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA web')].map((s) => [closed, 'pass', s]),
+    [CLOSED, 'pass', given('EXECUTE ON FUNCTIONS TO PUBLIC')],
+  ]);
+});
+
 test('in a .sql file the statement counts, and what a script puts together is followed or told', () => {
   const later = (sql) => ['sql/99_later.sql', `${sql}\n`];
   const block = (body, declare = '') => later(`DO $$ ${declare}BEGIN ${body} END $$;`);
