@@ -85,8 +85,10 @@ test('an event without an ID beside its copies that have one', () => {
 const UNSEEN = {
   'ext:pallet': ['01', '1'].map(n => ({ 'ext:pallet': n })),
   'ext:boxes': ['01', '1'].map(n => ({ 'ext:boxes': [{ 'ext:n': 'A' }, { 'ext:n': n }] })),
+  'ext:crate': ['left', 'right'].map(x => ({ 'ext:crate': { 'ext:n': 'A', 'rdfs:comment': { '@value': x, '@language': 'en' } } })),
+  'ext:from': [LOT + '?17=271231', ' ' + LOT + '?17=280131'].map(x => ({ 'ext:from': x })),
   readPoint: ['07', '7'].map(n => ({ readPoint: { id: NS + 'dock', 'ext:door': n } })),
-  certificationInfo: ['c1', 'c2'].map(x => ({ certificationInfo: NS + x })),
+  certificationInfo: ['c2', 'c3'].map(x => ({ certificationInfo: [NS + 'c1', NS + x] })),
   'rdfs:comment': ['first load', 'second load'].map(x => ({ 'rdfs:comment': x })),
   quantityList: ['271231', '280131'].map(date => ({ quantityList: [some(LOT + '?17=' + date, 100)] })),
 };
@@ -122,6 +124,7 @@ test('a copy that lost something on its way, or has it in another spelling, is n
     ['the order of a list', { 'ext:pallet': ['01', '2'] }, { 'ext:pallet': ['2', '01'] }],
     ['a number and its text', { 'ext:pallet': 1 }, { 'ext:pallet': '1' }],
     ['a list of one', { 'ext:pallet': '01' }, { 'ext:pallet': [' 01'] }],
+    ['a space beside an address', { 'ext:from': LOT + '?17=271231' }, { 'ext:from': ' ' + LOT + '?17=271231' }],
     ['another prefix', { 'ext:pallet': '01' }, { 'exa:pallet': '01' }, { exa: NS }],
     ['the other address of GS1', born, born, { ...EXT, cbvmda: 'urn:epcglobal:cbv:mda:' }],
     ['certificates in another order', { certificationInfo: [NS + 'c1', NS + 'c2'] }, { certificationInfo: [NS + 'c2', NS + 'c1'] }],

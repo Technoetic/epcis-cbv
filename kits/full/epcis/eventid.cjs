@@ -322,7 +322,7 @@ function details(x) {
   if (x.details) return x.details;
   const { event: { eventID, errorDeclaration, recordTime, ...data }, ext } = x, found = new Map();
   for (const [name, list] of Map.groupBy(Object.entries(data), ([k]) => fullName(k, ext))) {
-    const [[field]] = list, part = Object.fromEntries(list), texts = [list.map(([k, v]) => canonicalJson(usual({ [k]: v }, ext))).sort().join()];
+    const [[field]] = list, part = Object.fromEntries(list), texts = [list.map(([k, v]) => canonicalJson(usual({ [k]: v }, ext))).join()];
     try { texts.push(preHash(rewrite(part, { term: y => fullTerm(y, ext) }), ext, null)); } catch (e) { if (!(e instanceof ProfileError)) throw e; }
     if (texts[1] !== '') found.set(name, { field, texts });
     for (const [at, all] of leftOut(part)) found.set(name + ' ' + at, { field, texts: [[...all].sort().join('\n')] });
