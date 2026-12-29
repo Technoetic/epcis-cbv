@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { history } = require('../kits/full/epcis/history.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
+const { addUp } = require('../kits/full/epcis/joins.cjs');
 
 const digit = text => text + (10 - [...text].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 1 : 3), 0) % 10) % 10;
 const box = n => 'https://id.gs1.org/00/' + digit('0952123400000' + String(n).padStart(4, '0')), unit = n => 'https://id.gs1.org/01/09521234543220/21/U' + n;
@@ -196,6 +197,83 @@ test('a pallet with a crate and just as much of the lot can hold it once or twic
     ['it is still here', 100, [...start, pack(2.5, PALLET, K, q(40))]],
   ]);
   assert.equal(run([...start, pack(2.5, PALLET, K, q(40)), ship(3, PALLET)]).out.notLeft.lots, 1);
+});
+
+// The crate comes out of the process again, and a repair gives its goods back.
+const back = (hour, ...what) => process(hour, what, [unit(hour), what[0]]);
+const repair = (hour, what, out) => process(hour, what, out, { bizStep: 'repairing' });
+const sell = (hour, ...what) => scan(hour, 'retail_selling', ...what);
+
+test('a crate that was used counts with what came into it after that', () => {
+  table([
+    ['filled again and used', 30, [...start, back(3, K), pack(4, K, q(30)), use(5, K)]],
+    ['with the amounts', 30, [...start, back(3, K, q(40)), pack(4, K, q(30)), use(5, K, q(30))]],
+    ['used again and nothing filled in', 60, [...start, back(3, K), use(5, K)]],
+    ['some of the new goods come out', 40, [...start, back(3, K), pack(4, K, q(30)), unpack(4.5, K, q(10)), use(5, K)]],
+    ['a drum of which 10 come out between two uses', 70, [...start, back(3, K), unpack(4, K, q(10)), use(5, K)]],
+    ['the same after it had been filled again', 40, [...start, back(3, K), pack(4, K, q(30)), back(5, K), unpack(5.5, K, q(10)), use(6, K)]],
+    // More comes out than went in: it had not been empty, or the record takes the used ones off the books.
+    ['30 in and 40 out', null, [...start, back(3, K), pack(4, K, q(30)), unpack(4.5, K, q(40)), use(5, K)], UNSURE],
+    ['30 in and 40 out, in the middle of three uses', null, [make(200), pack(2, K, q(40)), back(3, K), pack(4, K, q(30)), unpack(4.5, K, q(40)), back(5, K), use(6, K)], UNSURE],
+    ['10 out of a crate of which all was stated', null, [...start, back(3, K, q(40)), unpack(4, K, q(10)), use(5, K)], UNSURE],
+    // Sold after a use, when nobody can say whether it was full.
+    ['filled again and sold', null, [...start, back(3, K, q(40)), pack(4, K, q(30)), sell(5, K)], UNSURE],
+    ['sold and never used', 60, [...start, sell(5, K)]],
+  ]);
+  const lots = [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER))], both = events => { const got = run(events); return [got.left, got.other, got.asks]; };
+  assert.deepEqual(both([...lots, back(3, K), pack(4, K, q(30), q(5, OTHER)), back(5, K, q(30))]), [30, null, UNSURE], 'the 5 of the other lot can be in there still');
+  assert.deepEqual(both([...lots, back(3, K), pack(4, K, q(30)), back(5, K, q(30))]), [30, 40, []], 'nothing of the other lot came in');
+  assert.deepEqual(both([...lots, back(3, K), pack(4, K, q(30), q(5, OTHER)), back(5, K, q(30)), use(6, K)]), [30, 35, []], 'a later process uses the rest');
+});
+
+test('a repair or an inspection takes nothing of what it gives back', () => {
+  const made = make(200), full = pack(2, K, q(40)), checked = repair(3, [K, q(40)], [K, q(40)]);
+  table([
+    ['inspected', 100, [...start, checked]],
+    ['inspected, then used', 60, [...start, checked, use(4, K)]],
+    ['inspected, then used with the amount', 60, [...start, checked, use(4, K, q(40))]],
+    ['inspected twice, with 30 more in between', 100, [...start, checked, pack(4, K, q(30)), repair(5, [K], [K, q(70)])]],
+    ['inspected, 30 more, all used', 30, [...start, checked, pack(4, K, q(30)), use(5, K, q(70))]],
+    ['used, filled again, 2 lost in a repair', 58, [...start, back(3, K, q(40)), pack(4, K, q(30)), repair(5, [K, q(30)], [K, q(28)])]],
+    ['used, filled again, repaired out of the crate', 60, [...start, back(3, K, q(40)), pack(4, K, q(30)), repair(5, [K, q(30)], [q(30)])]],
+    // More than can have been in there after the use.
+    ['used, and then all 40 inspected in it', null, [...start, back(3, K), repair(4, [K], [K, q(40)])], UNSURE],
+    ['used, 30 filled in, 70 come back', null, [...start, back(3, K), pack(4, K, q(30)), repair(5, [K], [K, q(70)])], UNSURE],
+    // Just as much is packed in the same crate: the same pieces, or more of them.
+    ['packed again on record, then used', null, [made, full, checked, pack(4, K, q(40)), use(5, K)], UNSURE],
+    ['packed again in two steps', null, [made, full, checked, pack(4, K, q(25)), pack(4.5, K, q(15)), use(5, K)], UNSURE],
+    ['packed again, and it stays', 200, [made, full, checked, pack(4, K, q(40))]],
+    ['used in between', 120, [made, full, checked, back(4, K), pack(4.5, K, q(40)), use(5, K)]],
+    // Less came back than the crate holds on paper.
+    ['5 lost, and the crate is sold', null, [...start, repair(3, [K], [K, q(35)]), sell(4, K)], UNSURE],
+    ['5 lost, and it stays', 95, [...start, repair(3, [K], [K, q(35)])]],
+    // The goods come out beside another crate, and no record packs them in it.
+    ['another crate is used', null, [...start, repair(3, [K, q(40)], [K2, q(40)]), use(4, K2)], UNSURE],
+    ['another crate leaves', null, [...start, repair(3, [K, q(40)], [K2, q(40)]), ship(4, K2)], UNSURE],
+    ['another crate is used with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), use(4, K2, q(40))]],
+    ['another crate leaves with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), ship(4, K2, q(40))]],
+    ['another crate, packed on record', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), pack(3.5, K2, q(40)), use(4, K2)]],
+  ]);
+});
+
+test('a loading record or a stock count can say how much is on a pallet', () => {
+  for (const step of ['loading', 'cycle_counting']) table([
+    [step + ' of all', 20, [...start, pack(2.5, PALLET, K, q(40)), scan(3, step, PALLET, q(80)), ship(4, PALLET)]],
+    [step + ' of as much as is in the crate', null, [...start, pack(2.5, PALLET, K, q(40)), scan(3, step, PALLET, q(40)), ship(4, PALLET)], TWICE],
+  ]);
+});
+
+test('records that used to stop the program have an answer', () => {
+  const kg = n => q(n, LOT, 'KGM'), OVER = ['LOT_LEFT_MORE_THAN_MADE'];
+  table([
+    ['10.02 kg used of 10', null, [make(10, LOT, 'KGM'), use(2, kg(10.02))], OVER],
+    ['the same, and 1 kg leaves', null, [make(10, LOT, 'KGM'), use(2, kg(10.02)), ship(3, kg(1))], OVER],
+    ['0.05 kg used before 10 were made', 9.95, [use(0.5, kg(0.05)), make(10, LOT, 'KGM')]],
+  ]);
+  // The crate comes out of a process, and that record names no place.
+  const { readPoint, bizLocation, ...nowhere } = process(5, [K], [K], { bizStep: 'inspecting' });
+  assert.deepEqual(run([pack(2, K, q(20)), process(3, [K], [q(10, OTHER)]), ship(4, q(10, OTHER)), nowhere], K).asks, run([pack(2, K, q(20)), process(3, [K], [q(10, OTHER)]), ship(4, q(10, OTHER)), process(5, [K], [K], { bizStep: 'inspecting' })], K).asks);
+  for (const [parts, sum] of [[[10, -10.02], '-0.02'], [[-0.16], '-0.16'], [['1e-7', '-3e-7'], '-0.0000002'], [[0.1, 0.2], '0.3'], [[5, '-5.00'], '0']]) assert.equal(addUp(parts), sum);
 });
 
 test('three ways to write down one history give one answer', () => {
