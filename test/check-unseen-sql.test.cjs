@@ -166,6 +166,36 @@ test('SQL in program code and shell files that touches a protection is not_check
   ]);
 });
 
+test('the words of a statement in two strings, and names in quotes inside a string, are read', () => {
+  const text = (s) => `"${s.replace(/"/g, '\\"')}"`;
+  const program = (...pieces) => [F('m/1.py', `c.execute(${pieces.map(text).join('\n          ')})\n`)];
+  const plus = (...pieces) => [F('M.java', `st.execute(${pieces.map(text).join(' +\n    ')});\n`)];
+  const COPY = `SELECT * FROM ${UNITS}`;
+  each([
+    // No line holds "ROW LEVEL", "REPLACE FUNCTION" or "AS SELECT".
+    ...[program, plus].flatMap((make) => [
+      ['T16', 'not_checked', 'ROW ends a string', make(`ALTER TABLE ${UNITS} DISABLE ROW`, ' LEVEL SECURITY')],
+      ['T16', 'not_checked', 'ROW ends a string behind a blank', make(`ALTER TABLE ${UNITS} DISABLE ROW `, 'LEVEL SECURITY')],
+      ['T19', 'not_checked', 'REPLACE ends a string', make('CREATE OR REPLACE', " FUNCTION audit.stop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'")],
+      ['T16', 'not_checked', 'AS ends a string, table', make('CREATE TABLE mes.copy AS ', COPY)],
+      ['T16', 'not_checked', 'AS ends a string, view', make('CREATE MATERIALIZED VIEW mes.copy AS', ` ${COPY}`)],
+      ['', 'quiet', 'ROW ends a string, switched on', make(`ALTER TABLE ${UNITS} ENABLE ROW`, ' LEVEL SECURITY')],
+    ]),
+    ['T16', 'not_checked', 'a table in quotes', program('ALTER TABLE mes."serialized_units" DISABLE ROW LEVEL SECURITY')],
+    ['T16', 'not_checked', 'a schema in quotes', program('ALTER TABLE "mes".serialized_units DISABLE ROW LEVEL SECURITY')],
+    ['T16', 'not_checked', 'a policy in quotes', program(`DROP POLICY "plant_isolation" ON ${UNITS}`)],
+    ['T19', 'not_checked', 'a trigger in quotes', program(`DROP TRIGGER "trg_stop" ON ${LEDGER}`)],
+    ['T19', 'not_checked', 'a trigger in quotes, disabled', program(`ALTER TABLE ${LEDGER} DISABLE TRIGGER "trg_stop"`)],
+    ['T19', 'not_checked', 'the function of a trigger in quotes', program('DROP FUNCTION "audit".stop() CASCADE')],
+    ['T18', 'not_checked', 'a function in quotes', program('GRANT EXECUTE ON FUNCTION audit."add"() TO PUBLIC')],
+    ['T16', 'not_checked', 'quotes doubled in C#', [F('M.cs', 'm.Sql(@"ALTER TABLE mes.""serialized_units"" DISABLE ROW LEVEL SECURITY");\n')]],
+    ['T18', 'not_checked', 'quotes without an escape', [F('m/1.js', "await k.raw('GRANT EXECUTE ON FUNCTION \"audit\".add() TO PUBLIC');\n")]],
+    ['', 'quiet', 'a table in quotes, switched on', program('ALTER TABLE mes."serialized_units" ENABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'rights for a role in quotes', program('GRANT EXECUTE ON FUNCTION audit."add"() TO "mes_app"')],
+    ['', 'quiet', 'a trigger of another table in quotes', program('DROP TRIGGER "trg_touch" ON web."pages"')],
+  ]);
+});
+
 test('program code without a change on the way forward stays quiet', () => {
   each([
     ['', 'quiet', 'comments', [F('m.py', `# ${OFF}\nx = 1\n`), F('a.sh', `#!/bin/sh\n# ${OFF}\necho ok\n`)]],
