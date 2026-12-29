@@ -22,6 +22,7 @@ const q = (quantity, epcClass = LOT, uom) => ({ epcClass, ...(quantity === null 
 const list = (field, what) => { const [ids, amounts] = [what.filter(x => typeof x === 'string'), what.filter(x => typeof x !== 'string')]; return { ...(ids.length ? { [field + 'List']: ids } : {}), ...(amounts.length ? { [(field === 'epc' ? 'quantity' : field.replace(/EPC$/, 'Quantity')) + 'List']: amounts } : {}) }; };
 const kids = what => { const [ids, amounts] = [what.filter(x => typeof x === 'string'), what.filter(x => typeof x !== 'string')]; return { ...(ids.length ? { childEPCs: ids } : {}), ...(amounts.length ? { childQuantityList: amounts } : {}) }; };
 const make = (quantity, lot = LOT, uom) => ev('TransformationEvent', 1, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputQuantityList: [q(quantity, lot, uom)] });
+const unpack = (hour, parentID, ...what) => ev('AggregationEvent', hour, { action: 'DELETE', bizStep: 'unpacking', parentID, ...kids(what) });
 const pack = (hour, parentID, ...what) => ev('AggregationEvent', hour, { action: 'ADD', bizStep: 'packing', parentID, ...kids(what) });
 const process = (hour, what, out = [unit(hour)], more = {}) => ev('TransformationEvent', hour, { bizStep: 'assembling', ...list('inputEPC', what), ...list('outputEPC', out), ...more });
 const use = (hour, ...what) => process(hour, what);
@@ -58,24 +59,47 @@ test('a process that names a crate and what was in it used that once', () => {
   ]);
   const both = run([...start, use(3, K, q(40))]);
   assert.deepEqual([both.notes.includes('LOT_NAMED_WITH_ITS_CONTAINER'), both.out.reviewRequired, both.out.notLeft.lots], [true, false, 1]);
-  const mixed = [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER))];
-  for (const what of [[K], [K, q(40)], [K, q(40), q(10, OTHER)]]) { const got = run([...mixed, use(3, ...what)]); assert.deepEqual([got.left, got.other, got.asks], [60, 40, []]); }
 });
 
-test('what several processes took from one drum is what they state', () => {
+test('a record that states one of the lots in a crate can mean that it left the other one in there', () => {
+  const made = [make(100), make(50, OTHER)], mixed = [...made, pack(2, K, q(40), q(10, OTHER))], two = [...made, pack(2, K, q(40)), pack(2.1, K2, q(10, OTHER))], pallet = [...two, pack(2.2, PALLET, K, K2)];
+  for (const [name, left, other, events, asks = []] of [
+    ['the crate', 60, 40, [...mixed, use(3, K)]],
+    ['both lots', 60, 40, [...mixed, use(3, K, q(40), q(10, OTHER))]],
+    ['one of them', 60, null, [...mixed, use(3, K, q(40))], UNSURE],
+    ['a part of one of them', null, null, [...mixed, use(3, K, q(15))], UNSURE],
+    ['more of one than was in there, so there were others beside the crate', null, 40, [...mixed, use(3, K, q(90))], UNSURE],
+    ['the crate again, now without an amount', 60, 40, [...mixed, use(3, K, q(40)), use(4, K)]],
+    ['the crate first without an amount, and it comes out', null, 40, [...mixed, process(3, [K], [unit(3), K]), use(4, K, q(40))], UNSURE],
+    ['the crate again, and the other lot', 60, null, [...mixed, process(3, [K, q(40)], [unit(3), K]), use(4, K, q(10, OTHER))], UNSURE],
+    ['two crates with one lot each', 60, 40, [...two, use(3, K, K2, q(40))]],
+    ['a pallet with these crates', 60, null, [...pallet, use(3, PALLET, q(40))], UNSURE],
+    ['the pallet and its crates', 60, 40, [...pallet, use(3, PALLET, K, K2, q(40))]],
+    ['a crate with one lot, and another lot that is not in it', 60, 45, [...made, pack(2, K, q(40)), use(3, K, q(5, OTHER))]],
+  ]) { const got = run(events); assert.deepEqual([got.left, got.other, got.asks], [left, other, asks], name); }
+});
+
+test('a drum that feeds several processes is counted once, and its parts are asked about', () => {
   const drum = [make(100), pack(2, DRUM, q(40))], out = n => [unit(n), DRUM];
   table([
     ['none states an amount', 60, [...drum, use(3, DRUM), use(4, DRUM), use(5, DRUM)]],
-    ['each states its part', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM, q(10)), use(5, DRUM, q(20))]],
-    ['the drum is half empty', 80, [...drum, use(3, DRUM, q(10)), use(4, DRUM, q(10))]],
-    ['the last one takes the rest', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM)]],
-    ['only the second one states its part', 60, [...drum, use(3, DRUM), use(4, DRUM, q(10)), use(5, DRUM)]],
-    ['a crate is used up with a part of the drum', 40, [...drum, pack(2.1, K, q(40)), use(3, K, DRUM, q(50)), use(4, DRUM, q(10))]],
-    ['less than was in that crate', null, [...drum, pack(2.1, K, q(40)), use(3, K, DRUM, q(30)), use(4, DRUM, q(10))], UNSURE],
-    ['more than was in the drum', null, [...drum, use(3, DRUM), use(4, DRUM, q(50))], UNSURE],
-    ['it comes out each time, all is stated', 60, [...drum, process(3, [DRUM, q(10)], out(3)), process(4, [DRUM, q(10)], out(4)), process(5, [DRUM, q(20)], out(5))]],
     ['it comes out each time, nothing is stated', 60, [...drum, process(3, [DRUM], out(3)), process(4, [DRUM], out(4))]],
+    // The rest that a process says nothing about can still be in there, or it was used too.
+    ['each states its part', null, [...drum, use(3, DRUM, q(10)), use(4, DRUM, q(10)), use(5, DRUM, q(20))], UNSURE],
+    ['it comes out each time, all is stated', null, [...drum, process(3, [DRUM, q(10)], out(3)), process(4, [DRUM, q(10)], out(4)), process(5, [DRUM, q(20)], out(5))], UNSURE],
+    ['the last one takes the rest', null, [...drum, use(3, DRUM, q(10)), use(4, DRUM)], UNSURE],
+    ['only the second one states its part', null, [...drum, use(3, DRUM), use(4, DRUM, q(10)), use(5, DRUM)], UNSURE],
+    ['together with a crate', null, [...drum, pack(2.1, K, q(40)), use(3, K, DRUM, q(50))], UNSURE],
+    // These say it: the part is taken out first, or only the amount is named.
+    ['each part is taken out first', 70, [...drum, unpack(3, DRUM, q(10)), use(3.1, q(10)), unpack(4, DRUM, q(20)), use(4.1, q(20))]],
+    ['and the last one empties the drum', 60, [...drum, unpack(3, DRUM, q(10)), use(3.1, q(10)), use(4, DRUM)]],
+    ['only amounts', 80, [...drum, use(3, q(10)), use(4, q(10))]],
+    // What counts is how much was in it when it was used last.
     ['used up, filled again and used up', 30, [...drum, use(3, DRUM, q(40)), pack(4, DRUM, q(30)), use(5, DRUM, q(30))]],
+    ['it comes out, and some is taken out on record', 70, [...drum, process(3, [DRUM], out(3)), unpack(4, DRUM, q(10)), use(5, DRUM)]],
+    ['it comes out, and more is put in', 40, [...drum, process(3, [DRUM], out(3)), pack(4, DRUM, q(20)), use(5, DRUM)]],
+    ['it comes out, and nobody knows how much was taken out', null, [...drum, process(3, [DRUM], out(3)), unpack(4, DRUM, q(null)), use(5, DRUM)]],
+    ['some was taken out on record, and the amount is the old one', null, [...drum, process(3, [DRUM], out(3)), unpack(4, DRUM, q(10)), use(5, DRUM, q(40))], UNSURE],
   ]);
 });
 
@@ -84,17 +108,27 @@ test('another amount than the one in the crate can be in it or beside it', () =>
     ['less', null, [...start, use(3, K, q(30))], UNSURE],
     ['more', null, [...start, use(3, K, q(60))], UNSURE],
     ['two crates and the amount of one', null, [...start, pack(2.1, K2, q(15)), use(3, K, K2, q(40))], UNSURE],
-    // There was not enough for both, so the amount tells what was used.
-    ['less, and no more was made', 10, [make(40), pack(2, K, q(40)), use(3, K, q(30))]],
-    ['more, and no more was made', 10, [make(70), pack(2, K, q(40)), use(3, K, q(60))]],
+    // Also when there was not enough for both: then something else can be missing in the records.
+    ['less, and no more was made', null, [make(40), pack(2, K, q(40)), use(3, K, q(30))], UNSURE],
+    ['more, and no more was made', null, [make(70), pack(2, K, q(40)), use(3, K, q(60))], UNSURE],
+    ['the crate and its amount, and in the next record of the process some more', 45, [...start, ...[[K, q(40)], [q(15)]].map((what, i) => process(3 + i, what, [unit(3 + i)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ac' }))]],
+    ['two crates in two records of one process, and the last one has the sum', 45, [...start, pack(2.1, K2, q(15)), ...[[K], [K2, q(55)]].map((what, i) => process(3 + i, what, [unit(3 + i)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ad' }))]],
     ['one crate and its amount in two records of one process', null, [...start, process(3, [K, q(40)], [unit(3)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000aa' }), process(4, [K, q(40)], [unit(4)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000aa' })], UNSURE],
     ['the crate in one record of a process, its amount in the next', null, [...start, process(3, [K], [unit(3)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ab' }), process(4, [q(40)], [unit(4)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ab' })], UNSURE],
-    ['shipped with less', null, [...start, ship(3, K, q(30))], UNSURE],
-    ['sold with less', null, [...start, scan(3, 'retail_selling', K, q(30))], UNSURE],
+    // What leaves is added up, as before, and somebody is asked.
+    ['shipped with less', 30, [...start, ship(3, K, q(30))], UNSURE],
+    ['sold with less', 30, [...start, scan(3, 'retail_selling', K, q(30))], UNSURE],
     ['sold with what is in it', 60, [...start, scan(3, 'retail_selling', K, q(40))]],
+    ['sold by the customer that it was sent to', 60, [...start, ship(3, K), ev('ObjectEvent', 4, { action: 'OBSERVE', bizStep: 'retail_selling', epcList: [K], quantityList: [q(30)] }, CUSTOMER)]],
   ]);
   // It is not known how much is left, but some of it is.
   for (const events of [[use(3, K, q(30)), ship(4, q(10))], [ship(3, K, q(30))]]) assert.equal(run([...start, ...events]).out.notLeft.lots, 1);
+  // Two units of one lot are two amounts.
+  const both = [ev('TransformationEvent', 1, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputQuantityList: [q(100), q(20, LOT, 'KGM')] }), pack(2, K, q(40))];
+  for (const [what, rest] of [[[K, q(40)], '100 '], [[K, q(5, LOT, 'KGM')], ''], [[K, q(40), q(5, LOT, 'KGM')], '']]) {
+    const got = run([...both, use(3, ...what)]), left = got.out.lots.find(x => x.id === LOT).notLeft;
+    assert.deepEqual([left.map(x => x.quantity + (x.uom ?? '')).sort(), got.asks], [rest ? ['20KGM', '60'] : ['15KGM', '60'], []], JSON.stringify(what));
+  }
   // An amount that nobody knows stays unknown.
   for (const events of [[make(100), pack(2, K, q(null)), use(3, K, q(40))], [...start, use(3, K, q(null))]]) assert.equal(run(events).left, null);
 });
