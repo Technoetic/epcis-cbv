@@ -45,6 +45,7 @@ const KINDS = {
   'C#': (l) => ['Migrations/A.cs', `protected override void Up(MigrationBuilder m)\n{\n${each(l, (s) => `    m.Sql(@"${s.replace(/"/g, '""')}");\n`)}}\n`],
   PHP: (l) => ['database/a.php', `<?php\n${each(l, (s) => `DB::statement('${s}');\n`)}`],
   'psql -c "': (l) => ['deploy/a.sh', `#!/bin/sh\n${each(l, (s) => `psql -d mes -c "${escaped(s)}"\n`)}`],
+  'psql -c ", a line for each word': (l) => ['deploy/d.sh', `#!/bin/sh\n${each(l, (s) => `psql -d mes -c "${escaped(s).split(/\s+/).join(' \\\n    ')}"\n`)}`],
   "psql -c '": (l) => ['deploy/b.sh', `#!/bin/sh\n${each(l, (s) => `psql -d mes -c '${s}'\n`)}`],
   'here-document': (l) => ['deploy/c.sh', `#!/bin/sh\npsql -d mes <<'EOF'\n${joined(l)}EOF\n`],
   Compose: (l) => ['docker-compose.yml', `services:\n  setup:\n    image: postgres:17\n    command: ["psql", ${l.map((s) => `"-c", "${escaped(s)}"`).join(', ')}]\n`],
