@@ -20,7 +20,7 @@ const definer = (name, args = '') => `CREATE FUNCTION ${name}(${args}) RETURNS i
 const plain = (name) => `CREATE FUNCTION ${name}() RETURNS int LANGUAGE sql AS 'select 1';\n`;
 const NONE = `CREATE SCHEMA audit;\nCREATE SCHEMA web;\nCREATE SCHEMA "Audit";\n${plain('web.touch')}${plain('audit.n')}`;
 // audit.f() and audit.g() run with the rights of their owner, and only for those who were given the right.
-const CLOSED = `${NONE}${definer('audit.f')}REVOKE ALL ON FUNCTION audit.f() FROM PUBLIC;\n${definer('audit.g', 'a text, b numeric(10,2)')}REVOKE ALL ON FUNCTION audit.g(text, numeric) FROM PUBLIC;\n`;
+const CLOSED = `${NONE}${definer('audit.f')}REVOKE ALL ON FUNCTION audit.f() FROM PUBLIC;\n${definer('audit.g', 'a numeric(10,2), b text')}REVOKE ALL ON FUNCTION audit.g(numeric, text) FROM PUBLIC;\n`;
 const OPEN = NONE + definer('audit.f');
 const PROCEDURE = `CREATE PROCEDURE audit.p() LANGUAGE sql SECURITY DEFINER ${SAFE} AS 'select 1';\n`;
 
@@ -122,6 +122,7 @@ test('ALL FUNCTIONS leaves procedures alone, and no function is closed by ALL PR
     [NONE + PROCEDURE, 'not_checked', all('PROCEDURES', 'FROM PUBLIC')],
     [OPEN, 'fail', 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA web FROM PUBLIC'],
     [OPEN, 'fail', 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM app_role'],
+    [OPEN, 'fail', 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION audit.f() FROM PUBLIC'],
   ]);
 });
 
@@ -143,10 +144,13 @@ test('the reset is found in every spelling', () => {
     [upper, 'not_checked', 'ALTER FUNCTION "Audit".f() RESET ALL'],
     [upper, 'pass', 'ALTER FUNCTION audit.f() RESET ALL'],
     ...['FUNCTION audit.f RESET ALL', 'FUNCTION audit.f RESET search_path', 'ROUTINE audit.f() RESET ALL', 'FUNCTION "audit".f() RESET ALL', 'FUNCTION audit.f()\n  RESET\n  ALL',
-      'FUNCTION audit.g(text, numeric(10,2)) RESET ALL', 'FUNCTION audit.g(text, numeric(10,2)) RESET search_path', 'FUNCTION audit.f() COST 10 RESET ALL',
+      'FUNCTION audit.g(numeric(10,2), text) RESET ALL', 'FUNCTION audit.g(numeric(10,2), text) RESET search_path', 'FUNCTION audit.f() COST 10 RESET ALL',
       'FUNCTION audit.f() SET search_path TO DEFAULT', 'FUNCTION audit.f() SET search_path=DEFAULT'].map((what) => [CLOSED, 'not_checked', `ALTER ${what}`]),
-    ...['FUNCTION audit.n RESET ALL', 'FUNCTION "Audit".f() RESET ALL', 'FUNCTION audit.f() SET work_mem TO DEFAULT'].map((what) => [CLOSED, 'pass', `ALTER ${what}`]),
+    ...['FUNCTION audit.n RESET ALL', 'FUNCTION "Audit".f() RESET ALL', 'FUNCTION f(int) RESET ALL', 'FUNCTION audit.f() SET work_mem TO DEFAULT'].map((what) => [CLOSED, 'pass', `ALTER ${what}`]),
   ]);
+  // The .sql files set none. The program may set one, but not with DEFAULT.
+  const loose = `${NONE}${definer('audit.f').replace(` ${SAFE}`, '')}REVOKE ALL ON FUNCTION audit.f() FROM PUBLIC;\n`;
+  table([[loose, 'not_checked', `ALTER FUNCTION audit.f() ${SAFE}`], [loose, 'fail', 'ALTER FUNCTION audit.f() SET search_path TO DEFAULT']]);
 });
 
 test('a name that the program puts in can be every function', () => {
@@ -170,6 +174,7 @@ test('a statement ends where the next one begins, with or without a semicolon', 
     [CLOSED, 'not_checked', 'REVOKE ALL ON SCHEMA audit FROM app_role', ALL],
     [CLOSED, 'not_checked', 'GRANT USAGE ON SCHEMA audit TO app_role', 'GRANT EXECUTE ON FUNCTION audit.f() TO PUBLIC'],
     [CLOSED, 'not_checked', 'ALTER FUNCTION audit.n() OWNER TO app_role', RESET],
+    [CLOSED, 'not_checked', 'ALTER FUNCTION audit.n() COST 10', RESET],
     [CLOSED, 'pass', role, 'GRANT USAGE ON SCHEMA audit TO PUBLIC'],
     [CLOSED, 'pass', role, 'GRANT USAGE ON SCHEMA audit TO other_role, PUBLIC'],
     [CLOSED, 'pass', role, 'REVOKE EXECUTE ON FUNCTION audit.n() FROM PUBLIC'],
@@ -177,7 +182,8 @@ test('a statement ends where the next one begins, with or without a semicolon', 
     [CLOSED, 'pass', role, 'SELECT a.id FROM web.a, public.b'],
     // RESET ALL alone, and for a role or a database, changes no function.
     [CLOSED, 'pass', 'ALTER FUNCTION audit.f() OWNER TO app_role', 'RESET ALL'],
-    [CLOSED, 'pass', 'ALTER FUNCTION web.touch() SET SCHEMA audit', 'RESET ALL'],
+    [CLOSED, 'pass', 'ALTER FUNCTION audit.f() RENAME TO f2', 'RESET ALL'],
+    [CLOSED, 'pass', 'ALTER FUNCTION audit.f() SET SCHEMA web', 'RESET ALL'],
     [CLOSED, 'pass', `ALTER FUNCTION audit.f() ${SAFE}`, 'RESET ALL'],
     [CLOSED, 'pass', 'RESET ALL', 'ALTER ROLE app_role RESET ALL', 'ALTER DATABASE mes RESET ALL'],
   ]);
@@ -190,8 +196,11 @@ test('default privileges count for a function that has no REVOKE of its own', ()
     ...[given('EXECUTE ON FUNCTIONS TO PUBLIC'), given('ALL ON ROUTINES TO PUBLIC'), given('EXECUTE ON FUNCTIONS TO app_role, PUBLIC'), given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA web, audit'),
       given('EXECUTE ON FUNCTIONS TO PUBLIC', ' FOR ROLE app_role'), ALL].map((s) => [closed, 'not_checked', s]),
     ...[given('EXECUTE ON FUNCTIONS TO app_role'), given('SELECT ON TABLES TO PUBLIC'), given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA web')].map((s) => [closed, 'pass', s]),
+    [closed, 'not_checked', given('EXECUTE ON FUNCTIONS TO app_role', ' IN SCHEMA web'), given('EXECUTE ON FUNCTIONS TO PUBLIC')],
     [CLOSED, 'pass', given('EXECUTE ON FUNCTIONS TO PUBLIC')],
+    [OPEN, 'fail', given('EXECUTE ON FUNCTIONS TO PUBLIC')],
   ]);
+  assert.equal(judge(closed, ['a.py', `cur.execute(f"${given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA {schema}')}")\n`]), 'not_checked');
 });
 
 test('in a .sql file the statement counts, and what a script puts together is followed or told', () => {
