@@ -302,16 +302,20 @@ function firstDifference(a, b) {
 }
 
 // What the Event Hash does not read in a value: comments, certificates, and what
-// a web address has beside the key of the thing, such as an expiry date.
-function leftOut(value, key = '', found = new Map()) {
-  const add = (at, text) => { if (text) found.set(at, (found.get(at) || new Set()).add(text)); };
-  if (value !== null && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) leftOut(v, Array.isArray(value) || key === 'rdfs:comment' ? key : k, found);
-  } else if (key === 'rdfs:comment') add(key, String(value).trim());
+// a web address has beside the key of the thing, such as an expiry date. That goes
+// with the amount of its line: 60 of December and 40 of January are not 40 and 60.
+function leftOut(value, key = '', found = new Map(), line = '') {
+  const add = (at, text) => { if (text) (found.get(at) || found.set(at, []).get(at)).push(text); }, comment = key === 'rdfs:comment';
+  if (Array.isArray(value)) for (const x of value) leftOut(x, key, found, line);
+  else if (value !== null && typeof value === 'object') {
+    // Of a comment only the text counts, not its language.
+    const beyond = value.epcClass ? ` ${value.quantity ?? ''} ${value.uom ?? ''}` : line;
+    for (const [k, v] of Object.entries(comment && '@value' in value ? { text: value['@value'] } : value)) leftOut(v, comment ? key : k, found, beyond);
+  } else if (comment) add(key, String(value ?? '').normalize().replace(/\r\n?/g, '\n').trim());
   else if (typeof value === 'string') {
     const id = value.trim();
     if (key === 'certificationInfo') add(key, keyOf(id));
-    for (const [k, v] of Object.entries(beside(id))) add(keyOf(id) + ' ' + k, v);
+    for (const [k, v] of Object.entries(beside(id))) add(keyOf(id) + ' ' + k, v + line);
   }
   return found;
 }

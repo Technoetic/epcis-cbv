@@ -106,6 +106,19 @@ test('two amounts that differ only in what a derived ID does not tell apart are 
   }
 });
 
+test('a date and a remark go with the amount or the pallet that they stand beside', () => {
+  const load = (...list) => ({ ...ship, quantityList: list.map(([date, n]) => some(LOT + '?17=' + date, n)) }), [DEC, JAN] = ['271231', '280131'];
+  const wet = (...list) => ({ ...ship, 'ext:pallets': list.map(x => ({ 'ext:boxes': 10, 'rdfs:comment': x })) });
+  for (const [name, a, b, field] of [
+    ['60 and 40 are not 40 and 60', load([DEC, 60], [JAN, 40]), load([DEC, 40], [JAN, 60]), 'quantityList'],
+    ['two full pallets of one date and one of the other', load([DEC, 100], [DEC, 100], [JAN, 100]), load([DEC, 100], [JAN, 100], [JAN, 100]), 'quantityList'],
+    ['two wet pallets and a dry one', wet('wet', 'wet', 'dry'), wet('wet', 'dry', 'dry'), 'ext:pallets'],
+  ]) for (const list of [[a, b], [b, a]]) {
+    assert.deepEqual([read(...apart(...list))[0], history(apart(...list)).alerts[0].examples[0].field], [EQUAL[0], field], name);
+  }
+  for (const list of [[load([DEC, 60], [JAN, 40]), load([JAN, 40], [DEC, 60])], [wet('wet', 'dry'), wet('dry', 'wet')]]) assert.deepEqual(read(...apart(...list))[0], []);
+});
+
 test('a copy that lost something on its way, or has it in another spelling, is no question', () => {
   // The hash leaves these out, and a partner may pass the event on without them.
   for (const field of ['certificationInfo', 'rdfs:comment', 'quantityList']) for (const more of UNSEEN[field]) {
@@ -129,6 +142,10 @@ test('a copy that lost something on its way, or has it in another spelling, is n
     ['the other address of GS1', born, born, { ...EXT, cbvmda: 'urn:epcglobal:cbv:mda:' }],
     ['certificates in another order', { certificationInfo: [NS + 'c1', NS + 'c2'] }, { certificationInfo: [NS + 'c2', NS + 'c1'] }],
     ['comments in another order', { 'rdfs:comment': ['a', 'b'] }, { 'rdfs:comment': ['b', 'a '] }],
+    ['a comment that became null', { 'rdfs:comment': 'a' }, { 'rdfs:comment': null }],
+    ['the line ends of another system', { 'rdfs:comment': 'a\r\nb' }, { 'rdfs:comment': 'a\nb' }],
+    ['a comment with its language', { 'rdfs:comment': { '@value': 'a', '@language': 'en' } }, { 'rdfs:comment': 'a' }],
+    ['letters that a Mac takes apart', { 'rdfs:comment': '습기' }, { 'rdfs:comment': '습기'.normalize('NFD') }],
     ['the time of recording', { recordTime: '2026-12-01T11:00:00Z' }, { recordTime: '2026-12-01T12:00:00Z' }],
   ]) {
     const [one, other] = [doc([{ ...ship, ...a }], EXT), doc([{ ...ship, ...b }], map)];
