@@ -201,6 +201,13 @@ test('default privileges count for a function that has no REVOKE of its own', ()
     [OPEN, 'fail', given('EXECUTE ON FUNCTIONS TO PUBLIC')],
   ]);
   assert.equal(judge(closed, ['a.py', `cur.execute(f"${given('EXECUTE ON FUNCTIONS TO PUBLIC', ' IN SCHEMA {schema}')}")\n`]), 'not_checked');
+  // A .sql file in its order opens only what is made after it. A script that is left out has no place in the order.
+  const give = given('EXECUTE ON FUNCTIONS TO PUBLIC');
+  for (const [want, ...file] of [
+    ['pass', 'sql/99_later.sql', `${give};\n`],
+    ['pass', 'sql/99_later.sql', `SELECT dblink_exec('dbname=mes', '${give}');\n`],
+    ['not_checked', 'tools/cleanup.sql', `${give};\n`],
+  ]) assert.equal(judge(closed, file), want, file.join(': '));
 });
 
 test('in a .sql file the statement counts, and what a script puts together is followed or told', () => {
@@ -226,8 +233,11 @@ test('in a .sql file the statement counts, and what a script puts together is fo
     ['not_checked', 'reset by gexec', later("SELECT format('ALTER FUNCTION %s RESET ALL', oid::regprocedure) FROM pg_proc WHERE prosecdef \\gexec")],
     ['not_checked', 'reset, psql variable', later('ALTER FUNCTION :name RESET ALL;')],
     ['not_checked', 'grant in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL}');`)],
+    ['not_checked', 'grant to the group PUBLIC in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL.replace('PUBLIC', 'GROUP PUBLIC')}');`)],
     ['not_checked', 'reset in another session', later(`SELECT dblink_exec('dbname=mes', '${RESET}');`)],
     ['not_checked', 'reset in another language', later(`DO $$ plpy.execute("${RESET}") $$ LANGUAGE plpython3u;`)],
+    ['not_checked', 'grant in another language, a role and PUBLIC', later('DO $$ plpy.execute("GRANT EXECUTE ON FUNCTION audit.f() TO app_role, PUBLIC") $$ LANGUAGE plpython3u;')],
+    ['pass', 'a query of two tables in another language', later('DO $$ plpy.execute("SELECT a.id FROM web.a, public.b") $$ LANGUAGE plpython3u;')],
     ['not_checked', 'grant in a script whose name leaves its purpose open', ['tools/cleanup.sql', `${ALL};\n`]],
     ['pass', 'the way back', ['sql/01_functions.down.sql', `${ALL};\n${RESET};\n`]],
     ['pass', 'words in a message', later("COMMENT ON SCHEMA audit IS 'never ALTER FUNCTION x RESET ALL';")],
