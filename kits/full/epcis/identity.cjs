@@ -160,6 +160,17 @@ function describe(value) {
 
 const keyOf = value => describe(value).key;
 
+// What a web address says beside the key of the thing: the lot or the variant
+// next to a serial number, and data behind the question mark such as an expiry
+// date. No key has it, and a recall goes by the lot.
+function beside(id) {
+  const { gs1, key, parts } = describe(id);
+  if (!gs1 || id === key || !/^https?:/i.test(id)) return {};
+  const { qualifiers, url } = readLink(id);
+  // 254 is in the key, or it is the 0 that stands for no extension.
+  return { ...Object.fromEntries(Object.entries(qualifiers).filter(([ai]) => ai !== '254' && !parts.some(([k]) => k === ai))), ...Object.fromEntries(url.searchParams) };
+}
+
 // An item number, a lot, or the number of a kind of crate, document, coupon or
 // part without its serial stands for many, so it belongs in a list with
 // quantities. A pallet number or a serial is one thing and belongs in a list
@@ -251,4 +262,4 @@ function almostTheSame(a, b) {
   return !!x && !!y && alike(x, y) && keyOf(a) !== keyOf(b);
 }
 
-module.exports = { describe, keyOf, plain, namesMany, namesOne, flaw, typed, alike, almostTheSame, PRIMARY };
+module.exports = { describe, keyOf, beside, plain, namesMany, namesOne, flaw, typed, alike, almostTheSame, PRIMARY };
