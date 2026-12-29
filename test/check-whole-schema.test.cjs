@@ -1,13 +1,16 @@
 'use strict';
 
 // GRANT ... ON ALL FUNCTIONS IN SCHEMA ... TO PUBLIC does not name the functions that it
-// opens. In a .sql file it counts. In a program or a shell script nobody knows whether it
-// runs, so T18 is not_checked there. What each statement does was tried out on PostgreSQL 17.
+// opens, and ALTER FUNCTION ... RESET ALL does not name the search_path that it takes away.
+// In a .sql file both count. In a program or a shell script nobody knows whether they run,
+// so T18 is not_checked there. What each statement does was tried out on PostgreSQL 17.
 // Every group also holds neighbours that must stay quiet.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { evaluateControls } = require('../lib/controls.cjs');
-const { classifyFile } = require('../lib/workspace.cjs');
+const { classifyFile, scanWorkspace } = require('../lib/workspace.cjs');
+const { checkExitCode } = require('../scripts/epcis.cjs');
 
 const F = ([name, text]) => ({ path: name, kind: classifyFile(name), text });
 const check = (files) => evaluateControls({ root: '.', files, skipped: [], skippedByReason: {}, unicodeFindings: [] }, { profile: 'auto' });
@@ -23,6 +26,7 @@ const PROCEDURE = `CREATE PROCEDURE audit.p() LANGUAGE sql SECURITY DEFINER ${SA
 
 const ALL = 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO PUBLIC';
 const TAKEN = 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM PUBLIC';
+const RESET = 'ALTER FUNCTION audit.f() RESET ALL';
 
 // The same statements in each kind of file that is read for SQL.
 const each = (list, make) => list.map(make).join('');
@@ -118,4 +122,124 @@ test('ALL FUNCTIONS leaves procedures alone, and no function is closed by ALL PR
     [OPEN, 'fail', 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA web FROM PUBLIC'],
     [OPEN, 'fail', 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM app_role'],
   ]);
+});
+
+test('a program that resets the search_path of a function is not_checked, in every kind of file', () => {
+  table([
+    [CLOSED, 'not_checked', RESET],
+    [CLOSED, 'not_checked', 'ALTER FUNCTION audit.f() RESET search_path'],
+    [CLOSED, 'not_checked', RESET, `ALTER FUNCTION audit.f() ${SAFE}`],
+    [CLOSED, 'pass', 'ALTER FUNCTION audit.f() RESET work_mem'],
+    [CLOSED, 'pass', 'ALTER FUNCTION web.touch() RESET ALL'],
+    [CLOSED, 'pass', `ALTER FUNCTION audit.f() ${SAFE}`],
+    [NONE, 'not_applicable', RESET],
+  ]);
+});
+
+test('the reset is found in every spelling', () => {
+  const upper = `${NONE}${definer('"Audit".f')}REVOKE ALL ON FUNCTION "Audit".f() FROM PUBLIC;\n`;
+  table([
+    [upper, 'not_checked', 'ALTER FUNCTION "Audit".f() RESET ALL'],
+    [upper, 'pass', 'ALTER FUNCTION audit.f() RESET ALL'],
+    ...['FUNCTION audit.f RESET ALL', 'FUNCTION audit.f RESET search_path', 'ROUTINE audit.f() RESET ALL', 'FUNCTION "audit".f() RESET ALL', 'FUNCTION audit.f()\n  RESET\n  ALL',
+      'FUNCTION audit.g(text, numeric(10,2)) RESET ALL', 'FUNCTION audit.g(text, numeric(10,2)) RESET search_path', 'FUNCTION audit.f() COST 10 RESET ALL',
+      'FUNCTION audit.f() SET search_path TO DEFAULT', 'FUNCTION audit.f() SET search_path=DEFAULT'].map((what) => [CLOSED, 'not_checked', `ALTER ${what}`]),
+    ...['FUNCTION audit.n RESET ALL', 'FUNCTION "Audit".f() RESET ALL', 'FUNCTION audit.f() SET work_mem TO DEFAULT'].map((what) => [CLOSED, 'pass', `ALTER ${what}`]),
+  ]);
+});
+
+test('a name that the program puts in can be every function', () => {
+  const files = {
+    'the schema': ['a.py', 'cur.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO PUBLIC")\n'],
+    'the schema, shell': ['a.sh', 'psql -c "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA $SCHEMA TO PUBLIC"\n'],
+    'the function': ['a.js', 'await db.query(`ALTER FUNCTION ${name} RESET ALL`);\n'],
+    'the arguments': ['b.js', 'await db.query(`ALTER FUNCTION audit.g(${args}) RESET ALL`);\n'],
+  };
+  for (const [label, file] of Object.entries(files)) assert.equal(judge(CLOSED, file), 'not_checked', label);
+  assert.equal(judge(CLOSED, ['a.js', 'await db.query(`ALTER FUNCTION web.touch(${args}) RESET ALL`);\n']), 'pass');
+  // Without its schema the name means either of two functions, whichever stands in front in the search_path.
+  const two = `${CLOSED}${definer('web.f')}REVOKE ALL ON FUNCTION web.f() FROM PUBLIC;\n`;
+  for (const s of ['ALTER FUNCTION f() RESET ALL', 'GRANT EXECUTE ON FUNCTION f() TO PUBLIC']) assert.equal(judge(two, KINDS.Python([s])), 'not_checked', s);
+});
+
+test('a statement ends where the next one begins, with or without a semicolon', () => {
+  const role = 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role';
+  table([
+    [CLOSED, 'not_checked', 'GRANT USAGE ON SCHEMA audit TO app_role', ALL],
+    [CLOSED, 'not_checked', 'REVOKE ALL ON SCHEMA audit FROM app_role', ALL],
+    [CLOSED, 'not_checked', 'GRANT USAGE ON SCHEMA audit TO app_role', 'GRANT EXECUTE ON FUNCTION audit.f() TO PUBLIC'],
+    [CLOSED, 'not_checked', 'ALTER FUNCTION audit.n() OWNER TO app_role', RESET],
+    [CLOSED, 'pass', role, 'GRANT USAGE ON SCHEMA audit TO PUBLIC'],
+    [CLOSED, 'pass', role, 'GRANT USAGE ON SCHEMA audit TO other_role, PUBLIC'],
+    [CLOSED, 'pass', role, 'REVOKE EXECUTE ON FUNCTION audit.n() FROM PUBLIC'],
+    [CLOSED, 'pass', role, 'SELECT id FROM public.items'],
+    [CLOSED, 'pass', role, 'SELECT a.id FROM web.a, public.b'],
+    // RESET ALL alone, and for a role or a database, changes no function.
+    [CLOSED, 'pass', 'ALTER FUNCTION audit.f() OWNER TO app_role', 'RESET ALL'],
+    [CLOSED, 'pass', 'ALTER FUNCTION web.touch() SET SCHEMA audit', 'RESET ALL'],
+    [CLOSED, 'pass', `ALTER FUNCTION audit.f() ${SAFE}`, 'RESET ALL'],
+    [CLOSED, 'pass', 'RESET ALL', 'ALTER ROLE app_role RESET ALL', 'ALTER DATABASE mes RESET ALL'],
+  ]);
+});
+
+test('in a .sql file the statement counts, and what a script puts together is followed or told', () => {
+  const later = (sql) => ['sql/99_later.sql', `${sql}\n`];
+  const block = (body, declare = '') => later(`DO $$ ${declare}BEGIN ${body} END $$;`);
+  const wrong = [];
+  for (const [want, label, file] of [
+    ['fail', 'grant', later(`${ALL};`)],
+    ['pass', 'grant and revoke', later(`${ALL};\n${TAKEN};`)],
+    ['pass', 'grant before the functions are made', ['sql/00_early.sql', `CREATE SCHEMA audit;\n${ALL};\n`]],
+    ['fail', 'reset', later(`${RESET};`)],
+    ['fail', 'reset without brackets', later('ALTER FUNCTION audit.f RESET ALL;')],
+    ['pass', 'reset of the session, of a role and of a database', later('RESET ALL;\nALTER ROLE app_role RESET ALL;\nALTER DATABASE mes RESET ALL;')],
+    ['fail', 'grant in EXECUTE', block(`EXECUTE '${ALL}';`)],
+    ['fail', 'reset in EXECUTE', block(`EXECUTE '${RESET}';`)],
+    ['fail', 'reset in a procedure that is called', later(`CREATE PROCEDURE web.p() LANGUAGE plpgsql AS $$ BEGIN ${RESET}; END $$;\nCALL web.p();`)],
+    ['pass', 'reset in a procedure that is not called', later(`CREATE PROCEDURE web.p() LANGUAGE plpgsql AS $$ BEGIN ${RESET}; END $$;`)],
+    ['not_checked', 'grant under a condition', block(`IF current_database() = 'x' THEN ${ALL}; END IF;`)],
+    ['not_checked', 'reset under a condition', block(`IF current_database() = 'x' THEN ${RESET}; END IF;`)],
+    ['not_checked', 'grant for every schema', block("FOR s IN SELECT nspname FROM pg_namespace LOOP EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO PUBLIC', s); END LOOP;", 'DECLARE s text; ')],
+    ['not_checked', 'grant for every schema, a role and PUBLIC', block("FOR s IN SELECT nspname FROM pg_namespace LOOP EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO app_role, PUBLIC', s); END LOOP;", 'DECLARE s text; ')],
+    ['not_checked', 'reset for every function', block("FOR s IN SELECT oid::regprocedure FROM pg_proc LOOP EXECUTE format('ALTER FUNCTION %s RESET ALL', s); END LOOP;", 'DECLARE s text; ')],
+    ['not_checked', 'reset by gexec', later("SELECT format('ALTER FUNCTION %s RESET ALL', oid::regprocedure) FROM pg_proc WHERE prosecdef \\gexec")],
+    ['not_checked', 'reset, psql variable', later('ALTER FUNCTION :name RESET ALL;')],
+    ['not_checked', 'grant in another session', later(`SELECT dblink_exec('dbname=mes', '${ALL}');`)],
+    ['not_checked', 'reset in another session', later(`SELECT dblink_exec('dbname=mes', '${RESET}');`)],
+    ['not_checked', 'reset in another language', later(`DO $$ plpy.execute("${RESET}") $$ LANGUAGE plpython3u;`)],
+    ['not_checked', 'grant in a script whose name leaves its purpose open', ['tools/cleanup.sql', `${ALL};\n`]],
+    ['pass', 'the way back', ['sql/01_functions.down.sql', `${ALL};\n${RESET};\n`]],
+    ['pass', 'words in a message', later("COMMENT ON SCHEMA audit IS 'never ALTER FUNCTION x RESET ALL';")],
+  ]) {
+    const got = judge(CLOSED, file);
+    if (got !== want) wrong.push(`${label}: ${got}, expected ${want}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('files that are not judged, the way back and other uses of the words stay quiet', () => {
+  for (const [name, text] of [
+    ['.github/workflows/setup.yml', `on: push\njobs:\n  a:\n    steps:\n      - run: psql -c '${ALL}'\n`],
+    ['tests/rights.py', `cur.execute("${ALL}")\n`],
+    ['docs/rights.md', `${ALL};\n${RESET};\n`],
+    ['alembic/versions/0009.py', `def upgrade():\n    op.execute("SELECT 1")\n\n\ndef downgrade():\n    op.execute("${ALL}")\n    op.execute("${RESET}")\n`],
+    ['a.py', `# ${ALL}\n# ${RESET}\nform.reset()\n`],
+    ['a.js', "form.reset();\nconst help = 'Reset all filters of this function';\n"],
+  ]) assert.equal(judge(CLOSED, [name, text]), 'pass', name);
+});
+
+test('the exit code over the kits: 0 alone, 3 with such a program, 2 with such a .sql file', () => {
+  const kit = (name) => scanWorkspace(path.join(__dirname, '..', 'kits', name)).files;
+  const code = (files, ...more) => checkExitCode(check([...files, ...more.map(F)]), true);
+  const [full, lite] = [kit('full'), kit('lite')];
+  const reset = 'ALTER FUNCTION trace.add_month_partitions(int, date) RESET ALL';
+  const role = 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO mes_app';
+  assert.equal(code(full), 0);
+  for (const s of [ALL, reset]) {
+    for (const kind of ['Python', 'here-document']) assert.equal(code(full, KINDS[kind]([s])), 3, `${kind}: ${s}`);
+    assert.equal(code(full, ['sql/99_later.sql', `${s};\n`]), 2, s);
+  }
+  assert.equal(code(full, KINDS.Python([role]), KINDS['here-document'](['RESET ALL'])), 0);
+  // The Lite kit has no SECURITY DEFINER function.
+  assert.equal(code(lite, KINDS.Python([ALL, RESET]), KINDS['here-document']([ALL, RESET])), 0);
 });
