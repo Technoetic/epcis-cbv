@@ -79,7 +79,7 @@ node scripts/epcis.cjs contracts expectedEventCoverage --manifest coverage.json 
 | `identifier_not_read` | 공장, 유형, 단계와 시각이 맞는 사건에 확실하게 읽지 못한 번호가 있습니다. 설명되지 않은 접두사, 틀린 검증 숫자, 다른 문서만 선언한 접두사, 찾는 로트와 대소문자나 구분 기호만 다른 번호입니다. 건수는 `identifiersNotRead`입니다. | `@context`에 접두사를 선언하거나 번호 고치기 |
 | `lot_of_scope_not_read` | 기대 건수 파일의 `lot`이 GS1 번호처럼 보이지만 맞지 않습니다. | 번호의 자릿수와 검증 숫자 |
 | `unknown_business_step` | 사건에 업무 단계가 없거나, 회사가 만든 단계를 찾는데 접두사가 설명되지 않은 단계가 적혀 있습니다. | 기록한 곳에 확인 |
-| `equal_events_without_id` | `eventID`가 없고 내용이 같은 사건이 여럿입니다. 또는 `eventID`가 없는 사건이 다른 사건과 시각, 업무 단계, 동작, 물건이 같고 시간대 같은 다른 필드만 다릅니다. 한 번 있었던 일을 두 번 적었는지, 두 번 있었던 일인지 알 수 없습니다. 시각은 1000분의 1초까지 비교합니다. | 사건마다 `eventID` 넣기 |
+| `equal_events_without_id` | `eventID`가 없고 내용이 같은 사건이 한 파일에 여럿입니다. 두 파일에 하나씩 있으면, 확장 필드의 `01`과 `1`이나 인증 정보처럼 표준의 사건 해시가 구별하지 않는 값이 서로 다르게 적혀 있을 때만 그렇습니다. 한쪽에만 적혀 있으면 한 건으로 셉니다. 또는 `eventID`가 없는 사건이 다른 사건과 시각, 업무 단계, 동작, 물건이 같고 시간대 같은 다른 필드만 다릅니다. 한 번 있었던 일을 두 번 적었는지, 두 번 있었던 일인지 알 수 없습니다. 시각은 1000분의 1초까지 비교합니다. | 사건마다 `eventID` 넣기 |
 | `field_not_read` | 그 공장의 문서에 `eventList` 옆의 읽지 않는 필드가 있습니다. 건수는 `sources[].unreadFields`입니다. | 사건이 그 안에 들어 있는지 확인 |
 | `unknown_record_time` | `asOfRecordTime`을 적었는데 저장 시각이 없는 사건이 있습니다. | 저장소의 수신 시각 |
 | `declaration_without_original` | 잘못 적었다는 선언만 있고 원래 기록이 없습니다. | 빠진 파일 |

@@ -12,7 +12,7 @@ Below, `epcis` stands for `node "${CLAUDE_PLUGIN_ROOT}/scripts/epcis.cjs"`: put 
 ## Read every result in this order
 
 1. **Exit code.** 0: the command finished, and there may still be something to review. 1: wrong input or command line, or a format this tool does not read. 2: a negative verdict (mismatch, failed check, a sensor value outside the stated limits). 3: nothing or too little could be checked, for example a file without events in `validate`, `cbv validate` or `hash`. Commands that only report, such as `trace` and `query`, end with 0 for such a file and say so in `alerts` or on standard error.
-2. **`reviewRequired`.** `true` means the answer may be wrong or incomplete. `alerts` holds the reasons, `notices` holds normal facts. Add `--fail-on-review` to `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile` or `sensorTraceAnomaly` to get exit 2 in automation; other commands refuse it.
+2. **`reviewRequired`.** `true` means the answer may be wrong or incomplete. `alerts` holds the reasons, `notices` holds normal facts. Add `--fail-on-review` to `trace`, `statusBasis`, `lineageLeadTime`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`, `sensorTraceAnomaly`, `partnerReconcile` or `snapshotRevisit` to get exit 2 in automation; other commands refuse it (`dl schemes`, which only prints a list, ignores it).
 3. **`observed`.** `false` means the requested identifier is not in the documents: check spelling and missing files.
 
 What each reason means is in [the results guide](../../docs/results.md). Look a reason up there instead of guessing from its name.
@@ -33,7 +33,7 @@ Stop and ask the user:
 
 - `observed: false`: which number was meant. `candidates` lists similar ones. Never take one of them on your own.
 - An alert that names a missing record: for the packing, unpacking, shipment or correction file. Then run the command again with all files.
-- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once. `POSSIBLE_COPY_OF_EVENT`: whether the event in `eventID` is a copy of `otherEventID`, because both were counted and the amounts may be double. As a notice it asks for nothing.
+- `LOT_IN_LIST_OF_UNITS`: how many were in the lot. `EQUAL_EVENTS_WITHOUT_ID`: whether the two equal events are one event sent twice or two real ones, because they were counted once. If they are in two files, `field` names what differs, such as pallet 01 and pallet 1. `POSSIBLE_COPY_OF_EVENT`: whether the event in `eventID` is a copy of `otherEventID`, because both were counted and the amounts may be double. As a notice it asks for nothing.
 - `CONTAINER_WITHOUT_SERIAL`: which of the cases with that number was packed or left. The answer takes the contents of all of them, so its amounts may be too high.
 - `IDENTIFIER_PREFIX_NOT_READ`: which full address the short name stands for. If it is the one in `other`, the trace stopped there too early.
 - `IDENTIFIER_LOOKS_THE_SAME`: whether the name at `path` and the one in `other` are one thing. They look equal and are stored as different signs (Unicode NFC and NFD).

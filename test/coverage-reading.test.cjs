@@ -15,7 +15,7 @@ const UNREAD = 'https://example.com/other-context.jsonld';
 const UUID = 'urn:uuid:aaaaaaaa-0000-4000-8000-000000000001';
 
 const ext = path => ({ ext: 'https://example.com/' + path });
-const goods = epcClass => ({ quantityList: [{ epcClass, quantity: 5 }] });
+const goods = epcClass => ({ quantityList: [{ epcClass, quantity: 5 }] }), CERT = n => ({ certificationInfo: 'https://example.com/certificate/' + n });
 // An event of the lot that was shipped at ten. null instead of a number leaves out eventID.
 const event = (n, more = {}) => JSON.parse(JSON.stringify({ type: 'ObjectEvent', eventID: n === null ? undefined : 'https://example.com/e/' + n, action: 'OBSERVE',
   bizStep: 'shipping', eventTime: T, eventTimeZoneOffset: '+00:00', ...goods(LOT), ...more }));
@@ -68,6 +68,13 @@ test('events without eventID are counted by their content', () => {
     // It may repeat one of the two, so nobody can say that it is too much.
     ['the same as two events with an ID', 'incomplete 3 equal_events_without_id', [plain(event(1), event(2)), plain(event(null))], { expectedCount: 2 }],
     ['the second copy came after the cutoff', 'pass 1', [plain(event(null, { recordTime: T }), event(null, { recordTime: NOON }))], {}, { asOfRecordTime: '2026-12-26T11:00:00Z' }],
+    // Two real events may differ only in something that the hash does not tell apart.
+    ['another certificate in another file', 'incomplete 1 equal_events_without_id', [plain(event(null, CERT(1))), plain(event(null, CERT(2)))], { expectedCount: 2 }],
+    ['another certificate, and an ID in one of the files', 'incomplete 1 equal_events_without_id', [plain(event(1, CERT(1))), plain(event(null, CERT(2)))]],
+    ['pallet 01 and pallet 1 in two files', 'incomplete 1 equal_events_without_id', [doc([ext('voc/')], event(null, { 'ext:pallet': '01' })), doc([ext('voc/')], event(null, { 'ext:pallet': '1' }))], { expectedCount: 2 }],
+    ['the certificate got lost in the other file', 'pass 1', [plain(event(null, CERT(1))), plain(event(null))]],
+    ['another certificate for one unit, which does one thing at a time', 'pass 1', [1, 2].map(n => plain(event(null, { ...CERT(n), quantityList: undefined, epcList: [ITEM + '/21/S1'] }))), { lot: ITEM + '/21/S1' }],
+    ['another certificate that came after the cutoff', 'pass 1', [plain(event(null, { ...CERT(1), recordTime: T })), plain(event(null, { ...CERT(2), recordTime: NOON }))], {}, { asOfRecordTime: '2026-12-26T11:00:00Z' }],
   ]);
   const { scopes: [s] } = audit([plain(event(1)), plain(event(null))]);
   assert.deepEqual([s.replayed, s.observedSources], [1, ['f0', 'f1']]);

@@ -79,6 +79,98 @@ test('an event without an ID beside its copies that have one', () => {
   assert.deepEqual(read(doc([{ ...units, eventID: id(1) }, { ...units, eventID: id(2) }]), doc([units])), [[], []]);
 });
 
+// What a derived ID does not tell apart, by the field that the question names: a
+// text that is read as a number, a certificate, a comment, and what a web address
+// has beside the key of the goods.
+const UNSEEN = {
+  'ext:pallet': ['01', '1'].map(n => ({ 'ext:pallet': n })),
+  'ext:boxes': ['01', '1'].map(n => ({ 'ext:boxes': [{ 'ext:n': 'A' }, { 'ext:n': n }] })),
+  'ext:crate': ['left', 'right'].map(x => ({ 'ext:crate': { 'ext:n': 'A', 'rdfs:comment': { '@value': x, '@language': 'en' } } })),
+  'ext:from': [LOT + '?17=271231', ' ' + LOT + '?17=280131'].map(x => ({ 'ext:from': x })),
+  readPoint: ['07', '7'].map(n => ({ readPoint: { id: NS + 'dock', 'ext:door': n } })),
+  certificationInfo: ['c2', 'c3'].map(x => ({ certificationInfo: [NS + 'c1', NS + x] })),
+  'rdfs:comment': ['first load', 'second load'].map(x => ({ 'rdfs:comment': x })),
+  quantityList: ['271231', '280131'].map(date => ({ quantityList: [some(LOT + '?17=' + date, 100)] })),
+};
+const apart = (...events) => events.map(e => doc([e], EXT)), pallet = (n, more) => ({ ...ship, 'ext:pallet': n, ...more });
+
+test('two amounts that differ only in what a derived ID does not tell apart are a question in two documents, too', () => {
+  for (const [field, two] of Object.entries(UNSEEN)) for (const [a, b] of [two, two.toReversed()].map(x => x.map(more => ({ ...ship, ...more })))) {
+    const h = history(apart(a, b)), named = e => ({ eventID: id(1), ...e }), FROM = 'EVENT_ID_FROM_SAME_CONTENT';
+    assert.deepEqual([h.raw.length, h.replayed, read(...apart(a, b)), read(doc([a, b], EXT))], [1, 1, EQUAL, EQUAL], field);
+    assert.deepEqual(h.alerts[0].examples, [{ document: 1, eventID: h.raw[0].eventID, path: 'eventList[0]', field }]);
+    for (const documents of [apart(named(a), b), apart(a, named(b))]) assert.deepEqual(read(...documents), [EQUAL[0], [FROM]], field);
+    // One ID is one event, and one unit does one thing at a time.
+    assert.deepEqual(read(...apart(named(a), named(b))), SPELLED, field);
+    if (field !== 'quantityList') assert.deepEqual(read(...apart(...[a, b].map(e => ({ ...e, quantityList: [], epcList: [UNIT] })))), ONCE, field);
+  }
+});
+
+test('a date and a remark go with the amount or the pallet that they stand beside', () => {
+  const load = (...list) => ({ ...ship, quantityList: list.map(([date, n]) => some(LOT + '?17=' + date, n)) }), [DEC, JAN] = ['271231', '280131'];
+  const wet = (...list) => ({ ...ship, 'ext:pallets': list.map(x => ({ 'ext:boxes': 10, 'rdfs:comment': x })) });
+  for (const [name, a, b, field] of [
+    ['60 and 40 are not 40 and 60', load([DEC, 60], [JAN, 40]), load([DEC, 40], [JAN, 60]), 'quantityList'],
+    ['two full pallets of one date and one of the other', load([DEC, 100], [DEC, 100], [JAN, 100]), load([DEC, 100], [JAN, 100], [JAN, 100]), 'quantityList'],
+    ['two wet pallets and a dry one', wet('wet', 'wet', 'dry'), wet('wet', 'dry', 'dry'), 'ext:pallets'],
+  ]) for (const list of [[a, b], [b, a]]) {
+    assert.deepEqual([read(...apart(...list))[0], history(apart(...list)).alerts[0].examples[0].field], [EQUAL[0], field], name);
+  }
+  for (const list of [[load([DEC, 60], [JAN, 40]), load([JAN, 40], [DEC, 60])], [wet('wet', 'dry'), wet('dry', 'wet')]]) assert.deepEqual(read(...apart(...list))[0], []);
+});
+
+test('a copy that lost something on its way, or has it in another spelling, is no question', () => {
+  // The hash leaves these out, and a partner may pass the event on without them.
+  for (const field of ['certificationInfo', 'rdfs:comment', 'quantityList']) for (const more of UNSEEN[field]) {
+    for (const list of [[{ ...ship, ...more }, ship], [ship, { ...ship, ...more }]]) assert.deepEqual(read(...apart(...list)), ONCE, field);
+  }
+  // It covers a field of one's own. With and without it there are two events, and their amounts are asked about.
+  assert.deepEqual(read(...apart(pallet('01'), ship)), [['POSSIBLE_COPY_OF_EVENT'], []]);
+  const at = url => ({ quantityList: [some(url, 100)] }), born = { ...ship, action: 'ADD', ilmd: { 'cbvmda:countryOfOrigin': 'KR', 'ext:line': '01' } };
+  for (const [name, a, b, map = EXT] of [
+    ['nothing', {}, {}],
+    ['goods as URN', {}, at('urn:epc:class:lgtin:9521000.000000.L1')],
+    ['a lot with a bracket, which has no agreed hash', at(LOT + '%281%29'), at('urn:epc:class:lgtin:9521000.000000.L1(1)')],
+    ['the domain of a company', at(LOT + '?17=271231&11=261201'), at('https://shop.example.com/01/09521000000001/10/L1?11=261201&17=271231')],
+    ['one instant', {}, { eventTime: '2026-12-01T19:00:00.000+09:00' }],
+    ['a term in full', {}, { bizStep: 'https://ref.gs1.org/cbv/BizStep-shipping' }],
+    ['the order of a list', { 'ext:pallet': ['01', '2'] }, { 'ext:pallet': ['2', '01'] }],
+    ['a number and its text', { 'ext:pallet': 1 }, { 'ext:pallet': '1' }],
+    ['a list of one', { 'ext:pallet': '01' }, { 'ext:pallet': [' 01'] }],
+    ['a space beside an address', { 'ext:from': LOT + '?17=271231' }, { 'ext:from': ' ' + LOT + '?17=271231' }],
+    ['another prefix', { 'ext:pallet': '01' }, { 'exa:pallet': '01' }, { exa: NS }],
+    ['the other address of GS1', born, born, { ...EXT, cbvmda: 'urn:epcglobal:cbv:mda:' }],
+    ['certificates in another order', { certificationInfo: [NS + 'c1', NS + 'c2'] }, { certificationInfo: [NS + 'c2', NS + 'c1'] }],
+    ['comments in another order', { 'rdfs:comment': ['a', 'b'] }, { 'rdfs:comment': ['b', 'a '] }],
+    ['a comment that became null', { 'rdfs:comment': 'a' }, { 'rdfs:comment': null }],
+    ['the line ends of another system', { 'rdfs:comment': 'a\r\nb' }, { 'rdfs:comment': 'a\nb' }],
+    ['a comment with its language', { 'rdfs:comment': { '@value': 'a', '@language': 'en' } }, { 'rdfs:comment': 'a' }],
+    ['letters that a Mac takes apart', { 'rdfs:comment': '습기' }, { 'rdfs:comment': '습기'.normalize('NFD') }],
+    ['the time of recording', { recordTime: '2026-12-01T11:00:00Z' }, { recordTime: '2026-12-01T12:00:00Z' }],
+  ]) {
+    const [one, other] = [doc([{ ...ship, ...a }], EXT), doc([{ ...ship, ...b }], map)];
+    for (const documents of [[one, other], [other, one]]) assert.deepEqual(read(...documents), ONCE, name);
+  }
+});
+
+test('a copy that repeats one from another document brings up no new question', () => {
+  const pallets = (...list) => read(...apart(...list.map(n => pallet(n))));
+  for (const list of [['01', '1', '01'], ['01', '01', '1'], ['1', '01', '01']]) assert.deepEqual(pallets(...list), [EQUAL[0], ONCE[1]], list.join());
+  assert.deepEqual([pallets('01', '1', '1.0'), pallets('1', '1', '1')], [[[EQUAL[0][0] + ' 2'], []], [[], ['DUPLICATE_EVENT 2']]]);
+  // Two in one document are a question of their own.
+  assert.deepEqual(read(...apart(pallet('01')), doc([pallet('1'), pallet('1')], EXT)), [[EQUAL[0][0], EQUAL[0][0]], []]);
+  // A copy that lost its comment agrees with both of the others.
+  const [first, second] = UNSEEN['rdfs:comment'].map(more => ({ ...ship, ...more }));
+  for (const list of [[first, ship, second], [ship, first, second], [first, second, ship]]) assert.deepEqual(read(...apart(...list)), [EQUAL[0], ONCE[1]]);
+  // An ID in two spellings is one event, and its copy without an ID is one of the two.
+  const named = n => pallet(n, { eventID: id(1) }), JOINED = ['EVENT_ID_FROM_SAME_CONTENT', ...SPELLED[1]];
+  assert.deepEqual(read(...apart(named('01'), named('1'), pallet('1'))), [[], [...JOINED, ...ONCE[1]]]);
+  assert.deepEqual(read(...apart(named('01'), named('1'), pallet('1.0'))), [EQUAL[0], JOINED]);
+  // What a declaration withdraws is found by its content as before.
+  const wrong = n => pallet(n, { errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'did_not_occur' } });
+  for (const n of ['01', '1']) assert.deepEqual([history(apart(pallet('01'), wrong(n))).effective, read(...apart(pallet('01'), wrong(n)))], [[], [[], []]], n);
+});
+
 // How each report passes a reason on: as an alert, as a notice, or not at all.
 const reports = (reason, documents, root = LOT) => Object.fromEntries(Object.entries({ trace: trace(history(documents), root), leadTime: lineageLeadTime(history(documents), root),
   fold: trace(foldState(documents, { eventTime: '2026-12-02T00:00:00Z' }), root), basis: statusBasis(documents, { root }), blast: blastRadius(documents, { root }),
@@ -95,6 +187,9 @@ test('every report that adds amounts up says that one may be missing, when it is
   assert.deepEqual(equal([made, run]), all(null));
   const other = event(9, { bizStep: 'shipping', quantityList: [some(LOT + 'X', 5)] });
   assert.deepEqual(equal([made, run, other, other]), all(null));
+  // The same in two documents, when the two say something else.
+  const twice = n => reports('EQUAL_EVENTS_WITHOUT_ID', [doc([made, { ...run, 'ext:batch': '01' }], EXT), doc([{ ...run, 'ext:batch': n }], EXT)]);
+  assert.deepEqual([twice('1'), twice('01')], [all('alerts', 'notices'), all(null)]);
   // One of the two was declared wrong. The other one is gone from the answer as well.
   const gone = { ...ship, errorDeclaration: { declarationTime: '2026-12-02T00:00:00Z', reason: 'did_not_occur' } };
   const asked = (events, at) => trace(history([doc(events)]), LOT, at).alerts.some(x => x.reason === 'EQUAL_EVENTS_WITHOUT_ID');
@@ -209,6 +304,11 @@ test('a question about two copies comes up when the second one was recorded', ()
     { recordTime: cutoff }).alerts.map(x => [x.reason, x.count]);
   for (const times of [[early, late], [late, early], [late, late], [early]]) assert.deepEqual(asked(times), [], times.join());
   for (const times of [[early, early], [early, cutoff], [early, late, early], [late, early, early], [early, undefined], [undefined, early]]) assert.deepEqual(asked(times), [[EQUAL[0][0], 1]], times.join());
+  // The same in documents of their own. The third copy repeats the first one, or says a third thing.
+  const askedApart = (times, third = '01') => foldState(apart(...times.map((recordTime, i) => pallet(['01', '1', third][i], recordTime && { recordTime }))), { recordTime: cutoff }).alerts.map(x => [x.reason, x.count]);
+  for (const times of [[early, late], [late, early], [late, late], [early], [early, late, early]]) assert.deepEqual(askedApart(times), [], times.join());
+  for (const times of [[early, early], [early, cutoff], [late, early, early], [early, early, late], [early, undefined], [undefined, early]]) assert.deepEqual(askedApart(times), [[EQUAL[0][0], 1]], times.join());
+  for (const times of [[early, early, late], [early, late, early], [late, early, early]]) assert.deepEqual(askedApart(times, '1.0'), [[EQUAL[0][0], 1]], times.join());
 });
 
 test('a declaration is the same when its time, its reason and its replacements are', () => {

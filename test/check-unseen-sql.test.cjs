@@ -161,8 +161,113 @@ test('SQL in program code and shell files that touches a protection is not_check
     ['T18', 'not_checked', 'Go', [F('m.go', 'db.Exec("GRANT EXECUTE ON FUNCTION audit.add() TO PUBLIC")\n')]],
     ['T17', 'not_checked', 'the ledger', [F('m.py', `c.execute("ALTER TABLE ${LEDGER} DISABLE ROW LEVEL SECURITY")\n`)]],
     ['T16', 'not_checked', 'shell heredoc', [F('initdb.d/99-open.sh', `#!/bin/sh\npsql <<'EOF'\n${OFF};\nEOF\n`)]],
+    ['T16', 'not_checked', 'kubectl exec', [F('a.sh', `kubectl exec pg-0 -- psql -d mes -c "${OFF}"\n`)]],
     ['T16', 'not_checked', 'compose command', [F('docker-compose.yml', `services:\n  x:\n    command: psql -c "${OFF}"\n`)]],
     ['T16', 'not_checked', 'up() behind down()', [F('m/1.js', `exports.down = async (k) => { await k.raw('SELECT 1'); };\nexports.up = async (k) => {\n  await k.raw('${OFF}');\n};\n`)]],
+  ]);
+});
+
+test('the words of a statement in two strings, and names in quotes inside a string, are read', () => {
+  const text = (s) => `"${s.replace(/"/g, '\\"')}"`;
+  const program = (...pieces) => [F('m/1.py', `c.execute(${pieces.map(text).join('\n          ')})\n`)];
+  const plus = (...pieces) => [F('M.java', `st.execute(${pieces.map(text).join(' +\n    ')});\n`)];
+  const COPY = `SELECT * FROM ${UNITS}`;
+  each([
+    // No line holds "ROW LEVEL", "REPLACE FUNCTION" or "AS SELECT".
+    ...[program, plus].flatMap((make) => [
+      ['T16', 'not_checked', 'ROW ends a string', make(`ALTER TABLE ${UNITS} DISABLE ROW`, ' LEVEL SECURITY')],
+      ['T16', 'not_checked', 'ROW ends a string behind a blank', make(`ALTER TABLE ${UNITS} DISABLE ROW `, 'LEVEL SECURITY')],
+      ['T16', 'not_checked', 'ROW and a line break', make(`ALTER TABLE ${UNITS} DISABLE ROW\\nLEVEL SECURITY`)],
+      ['T19', 'not_checked', 'REPLACE ends a string', make('CREATE OR REPLACE', ' FUNCTION audit.stop() RETURNS %s LANGUAGE plpgsql AS %s')],
+      ['T19', 'not_checked', 'REPLACE and a line break', make('CREATE OR REPLACE\\nFUNCTION audit.stop() RETURNS %s LANGUAGE plpgsql AS %s')],
+      ['T16', 'not_checked', 'AS ends a string, table', make('CREATE TABLE mes.copy AS ', COPY)],
+      ['T16', 'not_checked', 'AS ends a string, view', make('CREATE MATERIALIZED VIEW mes.copy AS', ` ${COPY}`)],
+      ['T16', 'not_checked', 'AS and a line break', make(`CREATE TABLE mes.copy AS\\n${COPY}`)],
+      ['T16', 'not_checked', 'a line break and AS', make(`CREATE TABLE mes.copy\\nAS ${COPY}`)],
+      ['', 'quiet', 'a line break and AS, another table', make('CREATE TABLE web.copy\\nAS SELECT * FROM web.pages')],
+      ['', 'quiet', 'ROW ends a string, switched on', make(`ALTER TABLE ${UNITS} ENABLE ROW`, ' LEVEL SECURITY')],
+    ]),
+    // The statement goes on behind a backslash at the end of the line.
+    ['T16', 'not_checked', 'a policy, two lines in the shell', [F('a.sh', `psql -c "DROP POLICY plant_isolation \\\n  ON ${UNITS}"\n`)]],
+    ['T16', 'not_checked', 'a copy, two lines in the shell', [F('a.sh', `psql -c "CREATE TABLE mes.copy AS \\\n  ${COPY}"\n`)]],
+    ['T19', 'not_checked', 'a trigger, two lines in a Dockerfile', [F('Dockerfile', `RUN psql -c "DROP TRIGGER trg_stop \\\n  ON ${LEDGER}"\n`)]],
+    ['T16', 'not_checked', 'a table in quotes', program('ALTER TABLE mes."serialized_units" DISABLE ROW LEVEL SECURITY')],
+    ['T16', 'not_checked', 'a schema in quotes', program('ALTER TABLE "mes".serialized_units DISABLE ROW LEVEL SECURITY')],
+    ['T16', 'not_checked', 'a policy in quotes', program(`DROP POLICY "plant_isolation" ON ${UNITS}`)],
+    ['T19', 'not_checked', 'a trigger in quotes', program(`DROP TRIGGER "trg_stop" ON ${LEDGER}`)],
+    ['T19', 'not_checked', 'a trigger in quotes, disabled', program(`ALTER TABLE ${LEDGER} DISABLE TRIGGER "trg_stop"`)],
+    ['T19', 'not_checked', 'the function of a trigger in quotes', program('DROP FUNCTION "audit".stop() CASCADE')],
+    ['T18', 'not_checked', 'a function in quotes', program('GRANT EXECUTE ON FUNCTION audit."add"() TO PUBLIC')],
+    ['T16', 'not_checked', 'quotes doubled in C#', [F('M.cs', 'm.Sql(@"ALTER TABLE mes.""serialized_units"" DISABLE ROW LEVEL SECURITY");\n')]],
+    ['T18', 'not_checked', 'quotes without an escape', [F('m/1.js', "await k.raw('GRANT EXECUTE ON FUNCTION \"audit\".add() TO PUBLIC');\n")]],
+    ['', 'quiet', 'a table in quotes, switched on', program('ALTER TABLE mes."serialized_units" ENABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'rights for a role in quotes', program('GRANT EXECUTE ON FUNCTION audit."add"() TO "mes_app"')],
+    ['', 'quiet', 'a trigger of another table in quotes', program('DROP TRIGGER "trg_touch" ON web."pages"')],
+  ]);
+});
+
+test('a name with capital letters keeps its quotes, also at the end of the statement', () => {
+  // EF Core gives tables such names, and C# and VB double the quotes in a string.
+  const units = F('sql/02_units.sql', `CREATE TABLE "Mes"."SerializedUnits" ("Id" bigint PRIMARY KEY, "PlantId" smallint NOT NULL);
+ALTER TABLE "Mes"."SerializedUnits" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Mes"."SerializedUnits" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "PlantIsolation" ON "Mes"."SerializedUnits" USING ("PlantId" = ${PLANT}) WITH CHECK ("PlantId" = ${PLANT});\n`);
+  const doubled = (s) => s.replace(/"/g, '""');
+  const kinds = {
+    'C#': (s) => F('M.cs', `m.Sql(@"${doubled(s)}");\n`),
+    'C#, a semicolon': (s) => F('M.cs', `m.Sql(@"${doubled(s)};");\n`),
+    'C#, a value put in': (s) => F('M.cs', `m.Sql($@"${doubled(s)}");\n`),
+    VB: (s) => F('M.vb', `cmd.CommandText = "${doubled(s)}"\n`),
+    'VB, two lines': (s) => F('M.vb', `cmd.CommandText = "${doubled(s).replace(/ (?=\S+ \S+$)/, ' " & _\n    "')}"\n`),
+    JavaScript: (s) => F('m/1.js', `await k.raw('${s}');\n`),
+    'a template': (s) => F('m/1.ts', `await k.raw(\`${s}\`);\n`),
+    'three quotes': (s) => F('m/1.py', `op.execute("""${s};""")\n`),
+  };
+  const wrong = [];
+  for (const [kind, make] of Object.entries(kinds)) {
+    for (const [want, s] of [
+      ['not_checked', 'DROP POLICY "PlantIsolation" ON "Mes"."SerializedUnits"'],
+      ['not_checked', 'DROP POLICY IF EXISTS "PlantIsolation" ON "SerializedUnits"'],
+      ['not_checked', 'CREATE POLICY "OpenAll" ON "Mes"."SerializedUnits" USING (true)'],
+      ['not_checked', 'ALTER TABLE "Mes"."SerializedUnits" DISABLE ROW LEVEL SECURITY'],
+      ['pass', 'DROP TRIGGER "TrgTouch" ON "Web"."Pages"'],
+      ...(/C#|VB/.test(kind) ? [['pass', 'ALTER TABLE "Mes"."SerializedUnits" ENABLE ROW LEVEL SECURITY']] : []),
+    ]) {
+      const result = check([SOUND, units, make(s)]);
+      if (control(result, 'T16').status !== want || control(result, 'T19').status !== 'pass') wrong.push(`${kind}: expected ${want}: ${s}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // Two entries of a list that become one text.
+  const list = (...pieces) => [F('m/1.py', `cur.execute("\\n".join([\n${pieces.map((s) => `    "${s.replace(/"/g, '\\"')}",\n`).join('')}]))\n`)];
+  each([
+    ['T16', 'not_checked', 'a list, a table in quotes', list('ALTER TABLE mes."serialized_units"', 'NO FORCE ROW LEVEL SECURITY')],
+    ['T18', 'not_checked', 'a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role"", PUBLIC");\n')]],
+    ['T19', 'not_checked', 'the function of a trigger', [F('sql/03_stop.sql', `CREATE FUNCTION audit."Stop"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'append-only'; END $$;\nCREATE TRIGGER trg_more BEFORE UPDATE OR DELETE ON ${LEDGER} FOR EACH ROW EXECUTE FUNCTION audit."Stop"();\n`), F('M.vb', 'c.CommandText = "CREATE OR REPLACE FUNCTION " & _\n  "audit.""Stop""() RETURNS trigger LANGUAGE sql AS \'select 1\'"\n')]],
+    ['', 'quiet', 'a list, switched on', list('ALTER TABLE mes."serialized_units"', 'FORCE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'only a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role""");\n')]],
+  ]);
+});
+
+test('a table whose name is put together can be every table', () => {
+  const java = (sql) => [F('M.java', `st.execute("${sql}");\n`)];
+  const NAME = '" + schema + "." + table + "';
+  const format = (sql) => [F('m/1.py', `cur.execute("""DO $$ BEGIN EXECUTE format('${sql}', p, s, t); END $$""")\n`)];
+  each([
+    ['T16', 'not_checked', 'row level security', java(`ALTER TABLE ${NAME} DISABLE ROW LEVEL SECURITY`)],
+    ['T16', 'not_checked', 'FORCE', java(`ALTER TABLE ${NAME} NO FORCE ROW LEVEL SECURITY`)],
+    ['T16', 'not_checked', 'a policy', java(`DROP POLICY plant_isolation ON ${NAME}`)],
+    ['T16', 'not_checked', 'a policy, in quotes', [F('m/1.ts', 'await q.query(`DROP POLICY plant_isolation ON "${schema}"."${table}"`);\n')]],
+    ['T19', 'not_checked', 'a trigger', [F('m/1.ts', 'await q.query(`DROP TRIGGER trg_stop ON "${schema}"."${table}"`);\n')]],
+    ['T19', 'not_checked', 'all triggers', java(`ALTER TABLE ${NAME} DISABLE TRIGGER ALL`)],
+    ['T19', 'not_checked', 'a trigger, Go', [F('m.go', 'db.Exec(fmt.Sprintf("DROP TRIGGER trg_stop ON %[1]s.%[2]s", schema, table))\n')]],
+    ['T16', 'not_checked', 'a policy, format()', format('DROP POLICY %I ON %I.%I')],
+    ['T16', 'not_checked', 'row level security, format()', format('ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'switched on, format()', format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'switched on', java(`ALTER TABLE ${NAME} ENABLE ROW LEVEL SECURITY`)],
+    ['', 'quiet', 'another trigger', java(`DROP TRIGGER trg_touch ON ${NAME}`)],
+    ['', 'quiet', 'another trigger, disabled', java(`ALTER TABLE ${NAME} DISABLE TRIGGER trg_touch`)],
+    ['', 'quiet', 'a column', java(`ALTER TABLE ${NAME} ADD COLUMN note text`)],
   ]);
 });
 
