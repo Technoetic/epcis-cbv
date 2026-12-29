@@ -107,6 +107,32 @@ test('the grant is found in every spelling', () => {
   table([[upper, 'not_checked', all('"Audit"')], [upper, 'pass', all('audit')], [upper, 'pass', all('Audit')]]);
 });
 
+test('a comment inside the statement, and GROUP in front of a role, do not hide it', () => {
+  table([
+    [CLOSED, 'not_checked', 'GRANT EXECUTE ON FUNCTION audit.f()  -- open to everyone\n  TO PUBLIC'],
+    [CLOSED, 'not_checked', 'GRANT EXECUTE ON FUNCTION web.touch(),  -- called from the terminal; twice\n  audit.f()  /* open to all */\n  TO PUBLIC'],
+    [CLOSED, 'not_checked', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit  -- see to it\n  TO PUBLIC'],
+    [CLOSED, 'not_checked', 'GRANT EXECUTE ON FUNCTION audit.f() TO app_role,  -- terminals, reports\n  report_role /* offices */, PUBLIC'],
+    [CLOSED, 'not_checked', 'GRANT EXECUTE /* on request */ ON FUNCTION audit.f() TO /* all */ PUBLIC'],
+    [OPEN, 'not_checked', 'REVOKE ALL ON FUNCTION audit.f()  -- called from the report server only\n  FROM PUBLIC'],
+    [CLOSED, 'not_checked', 'ALTER FUNCTION audit.f()  -- the owner to be\n  RESET ALL'],
+    // What stands in the comment is not run.
+    [CLOSED, 'pass', 'GRANT EXECUTE ON FUNCTION audit.f() TO app_role  -- not to a, PUBLIC'],
+    [CLOSED, 'pass', 'GRANT EXECUTE ON FUNCTION audit.f() TO app_role  /* , PUBLIC */'],
+    [CLOSED, 'pass', 'GRANT EXECUTE ON FUNCTION audit.n()  -- audit.f() is open to nobody\n  TO PUBLIC'],
+    [CLOSED, 'pass', 'GRANT USAGE ON SCHEMA audit  -- on function audit.f() to app_role\n  TO GROUP app_role, PUBLIC'],
+    [OPEN, 'fail', 'REVOKE ALL ON FUNCTION audit.f() FROM app_role  -- not from a, PUBLIC'],
+  ], ['Python, one text', 'TypeScript', 'Go', 'C#', 'here-document']);
+  table([
+    ...['GROUP app_role, PUBLIC', 'app_role, GROUP report_role, GROUP PUBLIC', 'group app_role, "report_role", "public"'].map((roles) => [CLOSED, 'not_checked', `GRANT EXECUTE ON FUNCTION audit.f() TO ${roles}`]),
+    [CLOSED, 'not_checked', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO GROUP app_role, PUBLIC'],
+    [CLOSED, 'pass', 'GRANT EXECUTE ON FUNCTION audit.f() TO GROUP app_role, GROUP report_role'],
+    [CLOSED, 'pass', 'GRANT EXECUTE ON FUNCTION audit.n() TO GROUP app_role, PUBLIC'],
+  ]);
+  // This -- belongs to the shell command that the program starts.
+  for (const [want, name] of [['not_checked', 'f'], ['pass', 'n']]) assert.equal(judge(CLOSED, ['a.py', `subprocess.run("kubectl exec pod -- psql -c 'GRANT EXECUTE ON FUNCTION audit.${name}() TO PUBLIC'", shell=True)\n`]), want);
+});
+
 test('ALL FUNCTIONS leaves procedures alone, and no function is closed by ALL PROCEDURES', () => {
   const closed = `${NONE}${PROCEDURE}REVOKE ALL ON PROCEDURE audit.p() FROM PUBLIC;\n`;
   const all = (what, end = 'TO PUBLIC') => `${end === 'TO PUBLIC' ? 'GRANT' : 'REVOKE'} EXECUTE ON ALL ${what} IN SCHEMA audit ${end}`;
