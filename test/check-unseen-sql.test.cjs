@@ -161,6 +161,7 @@ test('SQL in program code and shell files that touches a protection is not_check
     ['T18', 'not_checked', 'Go', [F('m.go', 'db.Exec("GRANT EXECUTE ON FUNCTION audit.add() TO PUBLIC")\n')]],
     ['T17', 'not_checked', 'the ledger', [F('m.py', `c.execute("ALTER TABLE ${LEDGER} DISABLE ROW LEVEL SECURITY")\n`)]],
     ['T16', 'not_checked', 'shell heredoc', [F('initdb.d/99-open.sh', `#!/bin/sh\npsql <<'EOF'\n${OFF};\nEOF\n`)]],
+    ['T16', 'not_checked', 'kubectl exec', [F('a.sh', `kubectl exec pg-0 -- psql -d mes -c "${OFF}"\n`)]],
     ['T16', 'not_checked', 'compose command', [F('docker-compose.yml', `services:\n  x:\n    command: psql -c "${OFF}"\n`)]],
     ['T16', 'not_checked', 'up() behind down()', [F('m/1.js', `exports.down = async (k) => { await k.raw('SELECT 1'); };\nexports.up = async (k) => {\n  await k.raw('${OFF}');\n};\n`)]],
   ]);

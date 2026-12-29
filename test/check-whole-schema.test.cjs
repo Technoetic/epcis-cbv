@@ -199,6 +199,43 @@ test('a statement that goes on behind the escape for a line break or a tab is fo
   assert.deepEqual(wrong, []);
 });
 
+test('a command behind -- is read, a comment of SQL behind -- is not', () => {
+  const run = 'kubectl exec -n mes pg-0 -- psql -d mes';
+  const wrong = [];
+  for (const [want, statement] of [['not_checked', ALL], ['not_checked', RESET], ['pass', ALL.replace('PUBLIC', 'app_role')]]) {
+    for (const [name, text] of [
+      ['a.sh', `${run} -c "${statement}"\n`],
+      ['a.sh', `${run} -tA --command='${statement};'\n`],
+      ['a.sh', `${run} \\\n  -c "${statement}"\n`],
+      ['a.sh', `kubectl exec "$(kubectl get pod -l app=db -o name)" \\\n  -- psql -c "${statement}"\n`],
+      ['a.sh', `kubectl exec pg-0 -- bash -c "psql -c \\"${statement}\\""\n`],
+      ['a.sh', `${run} <<< "${statement}"\n`],
+      ['a.ps1', `${run} -c "${statement}"\n`],
+      ['.gitlab-ci.yml', `rights:\n  script:\n    - ${run} -c "${statement}"\n`],
+      ['Dockerfile', `FROM postgres:17\nCMD ${run} -c "${statement}"\n`],
+      // A line with nothing behind the -- does not take the next one with it.
+      ['a.sh', `psql <<'EOF'\n--\n${statement};\nEOF\n`],
+    ]) {
+      const got = judge(CLOSED, [name, text]);
+      if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+    }
+  }
+  const here = (lines) => ['a.sh', `psql -d mes <<'EOF'\n${lines}\nEOF\n`];
+  for (const file of [
+    here(`-- ${ALL};\nSELECT 1;`),
+    here(`  -- once: psql -c "${ALL}"\nSELECT 1;`),
+    here(`SELECT 1; -- ${ALL};`),
+    here(`SELECT 1; -- once: psql -c "${ALL}"`),
+    here(`SELECT 1 -- ${ALL}\n;`),
+    ['a.sh', `kubectl exec -i pg-0 -- psql <<'EOF'\n-- ${ALL};\nSELECT 1;\nEOF\n`],
+    ['a.yml', `data:\n  init.sql: |\n    SELECT 1; -- ${ALL};\n    -- ${ALL};\n`],
+  ]) {
+    const got = judge(CLOSED, file);
+    if (got !== 'pass') wrong.push(`${got}, expected pass: ${file[1]}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('a name that the program puts in can be every function', () => {
   const files = {
     'the schema': ['a.py', 'cur.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO PUBLIC")\n'],
