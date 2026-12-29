@@ -186,6 +186,8 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 
 `notices`의 `LOT_COUNTED_AT_EACH_SCAN`은 `lots`의 수량이 스캔할 때마다 더해졌다는 뜻입니다. 물류센터에서 받아 다시 포장해 보낸 100개는 나간 수량이 200개로 나옵니다. `arrivals`가 `true`이면 도착한 수량이 그렇습니다.
 
+`LOT_NAMED_WITH_ITS_CONTAINER`는 용기와, 그 안에 든 것과 같은 로트 수량을 한 기록에 함께 적어서 한 번만 셌다는 뜻입니다. 그 수량이 용기 밖에서 함께 나가거나 쓰인 낱개였다면 남은 수량이 실제보다 많습니다. 공정 기록이면 용기와 낱개를 [다른 기록에 적으세요](epcis.md#lot-rest).
+
 나머지는 계산을 어떻게 했는지 알려 주는 것이라 그냥 지나가도 됩니다.
 
 | `reason` | 무슨 일인가 |
@@ -193,7 +195,6 @@ node scripts/epcis.cjs trace --file kits/full/examples/epcis/r7.json --root http
 | `DELETE_ALL`, `EMPTY_CONTAINER_SCANNED` | 용기를 전부 비웠거나, 비어 있는 용기를 스캔했습니다. |
 | `OBSERVATION_ONLY` | 용기 안의 물건을 보기만 한 기록(`OBSERVE`)이라 포장으로 세지 않았습니다. |
 | `MOVEMENT_ON_OTHER_EVENT` | 출하나 도착이 보통의 스캔(`ObjectEvent`, `OBSERVE`)이 아닌 기록에 적혀 있습니다. 출하나 도착으로 셌습니다. |
-| `LOT_NAMED_WITH_ITS_CONTAINER` | 용기와 그 안의 로트 수량을 한 기록에 함께 적었습니다. 한 번만 셌습니다. |
 | `LOT_AMOUNT_NOT_STATED` | 출하나 도착 기록에 로트는 있는데 수량이 없습니다. |
 | `LOT_UNITS_DIFFER` | 로트를 만든 단위와 내보낸 단위가 다릅니다. 만든 수량과 나간 수량을 비교하지 않았습니다. |
 | `LOT_PLACE_NOT_STATED` | 로트를 보낸 뒤에 쓰거나 팔거나 폐기한 기록에 장소가 없어서, 만든 곳에서 일어난 일로 읽었습니다. `counted`가 그렇게 센 남은 수량(`notLeft`)입니다. 보낸 곳에서 일어난 일이면 `upTo`만큼 남아 있을 수 있습니다. 그 기록에 `readPoint`나 `bizLocation`을 적으면 정해집니다. |
