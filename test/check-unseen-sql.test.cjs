@@ -249,6 +249,28 @@ CREATE POLICY "PlantIsolation" ON "Mes"."SerializedUnits" USING ("PlantId" = ${P
   ]);
 });
 
+test('a table whose name is put together can be every table', () => {
+  const java = (sql) => [F('M.java', `st.execute("${sql}");\n`)];
+  const NAME = '" + schema + "." + table + "';
+  const format = (sql) => [F('m/1.py', `cur.execute("""DO $$ BEGIN EXECUTE format('${sql}', p, s, t); END $$""")\n`)];
+  each([
+    ['T16', 'not_checked', 'row level security', java(`ALTER TABLE ${NAME} DISABLE ROW LEVEL SECURITY`)],
+    ['T16', 'not_checked', 'FORCE', java(`ALTER TABLE ${NAME} NO FORCE ROW LEVEL SECURITY`)],
+    ['T16', 'not_checked', 'a policy', java(`DROP POLICY plant_isolation ON ${NAME}`)],
+    ['T16', 'not_checked', 'a policy, in quotes', [F('m/1.ts', 'await q.query(`DROP POLICY plant_isolation ON "${schema}"."${table}"`);\n')]],
+    ['T19', 'not_checked', 'a trigger', [F('m/1.ts', 'await q.query(`DROP TRIGGER trg_stop ON "${schema}"."${table}"`);\n')]],
+    ['T19', 'not_checked', 'all triggers', java(`ALTER TABLE ${NAME} DISABLE TRIGGER ALL`)],
+    ['T19', 'not_checked', 'a trigger, Go', [F('m.go', 'db.Exec(fmt.Sprintf("DROP TRIGGER trg_stop ON %[1]s.%[2]s", schema, table))\n')]],
+    ['T16', 'not_checked', 'a policy, format()', format('DROP POLICY %I ON %I.%I')],
+    ['T16', 'not_checked', 'row level security, format()', format('ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'switched on, format()', format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'switched on', java(`ALTER TABLE ${NAME} ENABLE ROW LEVEL SECURITY`)],
+    ['', 'quiet', 'another trigger', java(`DROP TRIGGER trg_touch ON ${NAME}`)],
+    ['', 'quiet', 'another trigger, disabled', java(`ALTER TABLE ${NAME} DISABLE TRIGGER trg_touch`)],
+    ['', 'quiet', 'a column', java(`ALTER TABLE ${NAME} ADD COLUMN note text`)],
+  ]);
+});
+
 test('program code without a change on the way forward stays quiet', () => {
   each([
     ['', 'quiet', 'comments', [F('m.py', `# ${OFF}\nx = 1\n`), F('a.sh', `#!/bin/sh\n# ${OFF}\necho ok\n`)]],

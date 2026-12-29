@@ -250,6 +250,49 @@ test('a name that the program puts in can be every function', () => {
   for (const s of ['ALTER FUNCTION f() RESET ALL', 'GRANT EXECUTE ON FUNCTION f() TO PUBLIC']) assert.equal(judge(two, KINDS.Python([s])), 'not_checked', s);
 });
 
+test('a name that is put together in the notation of a language can be every function', () => {
+  const all = (s) => `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO PUBLIC`;
+  const java = (sql) => ['A.java', `st.execute("${sql}");\n`];
+  const php = (sql) => ['a.php', `<?php\n$pdo->exec('${sql}');\n`];
+  const here = (sql) => ['a.sh', `psql -v schema=audit <<'EOF'\n${sql}\nEOF\n`];
+  const wrong = [];
+  for (const [want, [name, text]] of [
+    ['not_checked', java('ALTER FUNCTION " + schema + "." + name + "() RESET ALL')],
+    ['not_checked', java('GRANT EXECUTE ON FUNCTION " + schema + "." + name + "() TO PUBLIC')],
+    ['not_checked', java('ALTER FUNCTION " + rs.getString("signature") + " RESET ALL')],
+    ['not_checked', java(all('\\"" + schema + "\\"'))],
+    ['not_checked', java('ALTER FUNCTION audit.g(" + rs.getString("args") + ") RESET ALL')],
+    ['not_checked', java('ALTER FUNCTION audit.f() COST " + cfg.get("cost") + " RESET ALL')],
+    ['not_checked', java('GRANT EXECUTE ON FUNCTION web.touch(), " + rs.getString("signature") + " TO PUBLIC')],
+    ['not_checked', ['A.cs', `cmd.CommandText = "${all('" + r["schema"] + "')}";\n`]],
+    ['not_checked', php(all("'.$schema.'"))],
+    ['not_checked', php(all("' . $this->schema . '"))],
+    ['not_checked', ['a.go', `db.Exec(fmt.Sprintf("${all('%[1]s')}", schema))\n`]],
+    ['not_checked', ['a.js', 'await db.query(`ALTER FUNCTION "${schema}".f() RESET ALL`);\n']],
+    ['not_checked', ['a.js', `await db.query('GRANT EXECUTE ON FUNCTION web.touch(), "audit".f() TO PUBLIC');\n`]],
+    ['not_checked', ['a.sh', `psql -c '${all("'$SCHEMA'")}'\n`]],
+    ['not_checked', ['a.bat', `psql -c "${all('!SCHEMA!')}"\r\n`]],
+    ['not_checked', ['a.sh', 'for kind in TABLES FUNCTIONS; do\n  psql -c "GRANT ALL ON ALL $kind IN SCHEMA audit TO PUBLIC"\ndone\n']],
+    ['not_checked', here(`${all(':schema')};`)],
+    ['not_checked', here("SELECT 'ALTER FUNCTION ' || oid::regprocedure || ' RESET ALL' FROM pg_proc \\gexec")],
+    ['not_checked', ['a.py', `cur.execute("""DO $$ BEGIN EXECUTE format('${all('%I')}', s); END $$""")\n`]],
+    // Rights for a role, and a function that is of no concern.
+    ['pass', java('GRANT EXECUTE ON FUNCTION " + schema + "." + name + "() TO app_role')],
+    ['pass', java('GRANT USAGE ON SCHEMA " + rs.getString("schema") + " TO PUBLIC')],
+    ['pass', java('ALTER FUNCTION web.touch(" + rs.getString("args") + ") RESET ALL')],
+    ['pass', java('ALTER FUNCTION web.touch() COST " + cfg.get("cost") + " RESET ALL')],
+    ['pass', java('GRANT EXECUTE ON FUNCTION web.touch(), \\"audit\\".n() TO PUBLIC')],
+    ['pass', ['a.sh', 'for kind in TABLES SEQUENCES; do\n  psql -c "GRANT ALL ON ALL $kind IN SCHEMA audit TO PUBLIC"\ndone\n']],
+    // A message for a reader names no function.
+    ['pass', ['a.js', "log('ALTER FUNCTION ... RESET ALL takes the search_path away');\nlog('GRANT EXECUTE ON FUNCTION <name> TO PUBLIC');\n"]],
+    ['pass', ['a.py', "print('alter function ')\nprint('reset all')\n"]],
+  ]) {
+    const got = judge(CLOSED, [name, text]);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('a statement ends where the next one begins, with or without a semicolon', () => {
   const role = 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role';
   table([
