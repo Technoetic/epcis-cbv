@@ -16,8 +16,8 @@
 const { PINNED, CONTEXT, PREDECLARED, ProfileError, check, sameContent, instant, expand, context } = require('./profile.cjs');
 const { validateDocument, SCHEMES } = require('./validate.cjs');
 const { lookup } = require('./cbv/catalog.cjs');
-const { eventHash, canonicalJson, contentKey } = require('./hash.cjs');
-const { describe, keyOf, namesMany, namesOne, plain, typed, alike } = require('./identity.cjs');
+const { eventHash, preHash, canonicalJson, contentKey } = require('./hash.cjs');
+const { describe, keyOf, beside, namesMany, namesOne, plain, typed, alike } = require('./identity.cjs');
 const { LEAVES, SOLD, lotNumbers, things, addsUp, name, step, processID } = require('./joins.cjs');
 const { ignore } = require('./notes.cjs');
 
@@ -301,6 +301,58 @@ function firstDifference(a, b) {
   return at && (x.get(at) || y.get(at))[0];
 }
 
+// What the Event Hash does not read in a value: comments, certificates, and what
+// a web address has beside the key of the thing, such as an expiry date.
+function leftOut(value, key = '', found = new Map()) {
+  const add = (at, text) => { if (text) found.set(at, (found.get(at) || new Set()).add(text)); };
+  if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) leftOut(v, Array.isArray(value) || key === 'rdfs:comment' ? key : k, found);
+  } else if (key === 'rdfs:comment') add(key, String(value).trim());
+  else if (typeof value === 'string') {
+    const id = value.trim();
+    if (key === 'certificationInfo') add(key, keyOf(id));
+    for (const [k, v] of Object.entries(beside(id))) add(keyOf(id) + ' ' + k, v);
+  }
+  return found;
+}
+
+// What a copy says, by place: each field as the Event Hash reads it, but with
+// the numbers as they are written, and what the hash leaves out of the field.
+function details(x) {
+  if (x.details) return x.details;
+  const { event: { eventID, errorDeclaration, recordTime, ...data }, ext } = x, found = new Map();
+  for (const [name, list] of Map.groupBy(Object.entries(data), ([k]) => fullName(k, ext))) {
+    const [[field]] = list, part = Object.fromEntries(list), texts = [list.map(([k, v]) => canonicalJson(usual({ [k]: v }, ext))).sort().join()];
+    try { texts.push(preHash(rewrite(part, { term: y => fullTerm(y, ext) }), ext, null)); } catch (e) { if (!(e instanceof ProfileError)) throw e; }
+    if (texts[1] !== '') found.set(name, { field, texts });
+    for (const [at, all] of leftOut(part)) found.set(name + ' ' + at, { field, texts: [[...all].sort().join('\n')] });
+  }
+  return (x.details = found);
+}
+const oneText = (p, q) => p.texts.some(text => q.texts.includes(text));
+// The field in which two copies with one derived ID say two things, by the name
+// that the author of the first gave it. What only one of them says got lost on
+// the way of the other.
+function twoThings(a, b) {
+  const other = details(b);
+  return [...details(a)].find(([at, said]) => other.has(at) && !oneText(said, other.get(at)))?.[1].field;
+}
+// Whether the first says nothing that the second does not say as well.
+const repeats = (a, b) => [...details(a)].every(([at, said]) => details(b).has(at) && oneText(said, details(b).get(at)));
+
+/**
+ * The copy beside which x may be one more event, or nothing: any one in the same
+ * document, or one in another document that says something else in a field. Of
+ * several it is the one that was recorded first. What only repeats a copy in
+ * another document brings up no new question.
+ */
+function inQuestion(x, copies) {
+  const near = y => y.document === x.document, before = y => !(y.at > x.at), sibling = copies.find(y => near(y) && before(y));
+  if (sibling) return sibling;
+  const repeated = copies.some(y => !near(y) && before(y) && repeats(x, y)), all = copies.filter(y => near(y) || (!repeated && twoThings(x, y)));
+  return all.reduce((a, b) => (b.at < a.at ? b : a), all[0]);
+}
+
 /**
  * Events without an ID of their author that say almost the same as another one:
  * one moment, step, action and goods with the same amounts, and something else
@@ -506,12 +558,18 @@ function records(documents, note = ignore) {
 
     if (before) {
       replayed++;
-      const beside = row.seen[slot].filter(y => y.document === x.document);
-      if (x.derived && slot === 'original' && hasAmount(x.event) && beside.length) {
+      const other = x.derived && slot === 'original' && hasAmount(x.event) ? inQuestion(x, row.seen[slot]) : undefined;
+      if (other) {
         // The question came up with the second copy that was recorded.
-        const least = beside.map(y => y.at).reduce((a, b) => (a < b ? a : b)), since = x.at > least ? x.at : least;
-        x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount and with times compared to the millisecond, and are counted once. ' +
-          'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event, since);
+        const since = x.at > other.at ? x.at : other.at;
+        if (other.document === x.document) {
+          x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'events without eventID say the same in one document, with an amount and with times compared to the millisecond, and are counted once. ' +
+            'Whether that is one event twice or two real events, the document does not say. If they are two, give each an eventID', { eventID, path: x.path }, x.event, since);
+        } else {
+          x.tell('alert', 'EQUAL_EVENTS_WITHOUT_ID', 'an event without eventID agrees with one in another document in everything that the CBV Event Hash covers, and says something else in a field that the hash ' +
+            'leaves out or reads as a number, such as 01 and 1. Both have an amount and are counted once. Whether that is one event twice or two real events, the documents do not say. ' +
+            'If they are two, give each an eventID. If they are one, give both the same one', { eventID, path: x.path, field: twoThings(x, other) }, x.event, since);
+        }
       } else if (x.derived) {
         note('notice', 'DUPLICATE_EVENT', 'an event without eventID is reported more than once and is counted once. The copies agree in everything that the CBV Event Hash covers, ' +
           'whatever the spelling of an address. It compares times to the millisecond, leaves out certificationInfo and comments and reads 01 as 1', { eventID });
@@ -527,4 +585,4 @@ function records(documents, note = ignore) {
   return { rows, replayed, context: covering };
 }
 
-module.exports = { records, assertions, possibleCopies, typedTwice, nearlyEqual, agree, hasAmount, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };
+module.exports = { records, assertions, possibleCopies, typedTwice, nearlyEqual, agree, hasAmount, inQuestion, fullTerm, inFull, queryInFull, asWritten, withID, isDerived, oneSpelling };

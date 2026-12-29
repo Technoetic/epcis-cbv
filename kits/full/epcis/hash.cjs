@@ -155,9 +155,9 @@ function canonical(value, path, ns) {
     settle(web, path, 'unknown CBV term. Check the spelling with cbv list');
     return web;
   }
-  const plain = decimal(text, path);
+  const plain = ns.respelled ? decimal(text, path) : text;
   // A partner has to get the same ID, so 0100 counts as 100. Say where.
-  if (plain !== text) ns.respelled?.add(path);
+  if (plain !== text) ns.respelled.add(path);
   return identifier(plain, path);
 }
 
@@ -282,7 +282,8 @@ function sensorElement(element, path, ns) {
 /**
  * The pre-hash string of one event, before validation. ext holds the prefixes
  * that the document itself declares. respelled receives the path of every text
- * that was written as a number, so that 0100 and 100 are the same here.
+ * that was written as a number, so that 0100 and 100 are the same here. With
+ * null they stay as they are written and are two.
  */
 function preHash(event, ext = {}, respelled = new Set()) {
   const ns = Object.assign(namespaces(ext), { respelled });
