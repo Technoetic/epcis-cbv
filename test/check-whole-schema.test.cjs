@@ -259,6 +259,16 @@ test('files that are not judged, the way back and other uses of the words stay q
   ]) assert.equal(judge(CLOSED, [name, text]), 'pass', name);
 });
 
+test('a very long word in a program file does not hold the check up', () => {
+  // A picture or a key as hexadecimal digits. A pattern that starts anew at every digit needs minutes for it.
+  const start = Date.now();
+  const digits = 'a1'.repeat(200000);
+  for (const file of [['a.js', `const key = '${digits}';\ndb.query('SELECT id FROM public.items');\n`], ['a.py', `SQL = "SELECT id FROM public.items"\nKEY = "\\"${digits}"\n`]]) {
+    assert.equal(judge(CLOSED, file), 'pass', file[0]);
+  }
+  assert.ok(Date.now() - start < 10000, `took ${Date.now() - start} ms`);
+});
+
 test('the exit code over the kits: 0 alone, 3 with such a program, 2 with such a .sql file', () => {
   const kit = (name) => scanWorkspace(path.join(__dirname, '..', 'kits', name)).files;
   const code = (files, ...more) => checkExitCode(check([...files, ...more.map(F)]), true);
