@@ -42,7 +42,7 @@
 - **서명**: 서명이 맞는지, 기간 안인지, 누가 서명했는지 나눠 알립니다. `authenticated`를 보려면 `--key-owner`가 필요합니다. [사용법](signing.md#verify)
 - **가리기**: 비밀값이 있어야 하고, 남겨도 되는 필드만 남깁니다. [사용법](signing.md#mask)
 - **점검**: 다 확인하지 못했으면 통과가 아니라 `incomplete`이고 종료 코드 3입니다. 보는 곳이 늘어 지적이 새로 나올 수 있습니다. [읽는 법](controls.md)
-- **자동화**: `--fail-on-review`를 붙이면 검토할 것이 있을 때 종료 코드 2로 끝납니다. `contracts <이름> --help`가 옵션을 모두 보여 줍니다.
+- **자동화**: `trace`, `statusBasis`, `blastRadius`, `weightedBlastRadius`, `judgmentProfile`에 `--fail-on-review`를 붙이면 검토할 것이 있을 때 종료 코드 2로 끝납니다. v0.16.0부터 `sensorTraceAnomaly`, v0.17.0부터 `partnerReconcile`과 `snapshotRevisit`, v0.18.0부터 `lineageLeadTime`에도 붙일 수 있습니다. `contracts <이름> --help`가 옵션을 모두 보여 줍니다.
 
 ## [v0.14.1](releases/v0.14.1.md)
 
