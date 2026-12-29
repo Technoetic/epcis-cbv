@@ -203,6 +203,48 @@ test('the words of a statement in two strings, and names in quotes inside a stri
   ]);
 });
 
+test('a name with capital letters keeps its quotes, also at the end of the statement', () => {
+  // EF Core gives tables such names, and C# and VB double the quotes in a string.
+  const units = F('sql/02_units.sql', `CREATE TABLE "Mes"."SerializedUnits" ("Id" bigint PRIMARY KEY, "PlantId" smallint NOT NULL);
+ALTER TABLE "Mes"."SerializedUnits" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Mes"."SerializedUnits" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "PlantIsolation" ON "Mes"."SerializedUnits" USING ("PlantId" = ${PLANT}) WITH CHECK ("PlantId" = ${PLANT});\n`);
+  const doubled = (s) => s.replace(/"/g, '""');
+  const kinds = {
+    'C#': (s) => F('M.cs', `m.Sql(@"${doubled(s)}");\n`),
+    'C#, a semicolon': (s) => F('M.cs', `m.Sql(@"${doubled(s)};");\n`),
+    'C#, a value put in': (s) => F('M.cs', `m.Sql($@"${doubled(s)}");\n`),
+    VB: (s) => F('M.vb', `cmd.CommandText = "${doubled(s)}"\n`),
+    'VB, two lines': (s) => F('M.vb', `cmd.CommandText = "${doubled(s).replace(/ (?=\S+ \S+$)/, ' " & _\n    "')}"\n`),
+    JavaScript: (s) => F('m/1.js', `await k.raw('${s}');\n`),
+    'a template': (s) => F('m/1.ts', `await k.raw(\`${s}\`);\n`),
+    'three quotes': (s) => F('m/1.py', `op.execute("""${s};""")\n`),
+  };
+  const wrong = [];
+  for (const [kind, make] of Object.entries(kinds)) {
+    for (const [want, s] of [
+      ['not_checked', 'DROP POLICY "PlantIsolation" ON "Mes"."SerializedUnits"'],
+      ['not_checked', 'DROP POLICY IF EXISTS "PlantIsolation" ON "SerializedUnits"'],
+      ['not_checked', 'CREATE POLICY "OpenAll" ON "Mes"."SerializedUnits" USING (true)'],
+      ['not_checked', 'ALTER TABLE "Mes"."SerializedUnits" DISABLE ROW LEVEL SECURITY'],
+      ['pass', 'DROP TRIGGER "TrgTouch" ON "Web"."Pages"'],
+      ...(/C#|VB/.test(kind) ? [['pass', 'ALTER TABLE "Mes"."SerializedUnits" ENABLE ROW LEVEL SECURITY']] : []),
+    ]) {
+      const result = check([SOUND, units, make(s)]);
+      if (control(result, 'T16').status !== want || control(result, 'T19').status !== 'pass') wrong.push(`${kind}: expected ${want}: ${s}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // Two entries of a list that become one text.
+  const list = (...pieces) => [F('m/1.py', `cur.execute("\\n".join([\n${pieces.map((s) => `    "${s.replace(/"/g, '\\"')}",\n`).join('')}]))\n`)];
+  each([
+    ['T16', 'not_checked', 'a list, a table in quotes', list('ALTER TABLE mes."serialized_units"', 'NO FORCE ROW LEVEL SECURITY')],
+    ['T18', 'not_checked', 'a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role"", PUBLIC");\n')]],
+    ['', 'quiet', 'a list, switched on', list('ALTER TABLE mes."serialized_units"', 'FORCE ROW LEVEL SECURITY')],
+    ['', 'quiet', 'only a role with a blank', [F('M.cs', 'm.Sql(@"GRANT EXECUTE ON FUNCTION audit.add() TO ""App Role""");\n')]],
+  ]);
+});
+
 test('program code without a change on the way forward stays quiet', () => {
   each([
     ['', 'quiet', 'comments', [F('m.py', `# ${OFF}\nx = 1\n`), F('a.sh', `#!/bin/sh\n# ${OFF}\necho ok\n`)]],
