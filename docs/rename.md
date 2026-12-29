@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.0](releases/v0.18.0.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.1](releases/v0.18.1.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.1
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.18.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.0/epcis-0.18.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.18.1.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.1/epcis-0.18.1.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.1
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,12 +74,19 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.18.0
+git checkout v0.18.1
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
 
-**v0.17.0 이하**에서 v0.18.0으로 올리면 다음이 달라집니다. 나머지는 [v0.18.0 안내](releases/v0.18.0.md)에 있습니다.
+**v0.18.0**에서 v0.18.1로 올리면 다음이 달라집니다. 데이터베이스는 바꿀 것이 없습니다. 나머지는 [v0.18.1 안내](releases/v0.18.1.md)에 있습니다.
+
+- 공정 기록 하나에 용기 번호와 로트 수량을 함께 적는다면 `trace`를 다시 돌리세요. 로트의 남은 수량(`notLeft`)이 실제보다 적게 나왔습니다.
+- `check`가 통과시키던 프로젝트가 `incomplete`로 바뀌고 종료 코드 3으로 끝날 수 있습니다. 프로그램 코드나 셸 스크립트로 함수의 권한을 줄 때입니다.
+- v0.18.0으로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 원본을 함께 주어 내용이 그대로인지 보세요.
+- 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.18.1.md#exit-codes)를 확인하세요.
+
+**v0.17.0 이하**에서 올리면 다음도 달라집니다. 나머지는 [v0.18.0 안내](releases/v0.18.0.md)에 있습니다.
 
 - Full 데이터베이스는 [이전 스크립트](upgrade-0.2.md#schema-018)를 실행해야 새 질의 파일을 쓸 수 있습니다. 실행하기 전에는 `q02` 같은 질의가 오류로 멈춥니다.
 - `cbv validate`가 전에 통과시킨 문서를 거절할 수 있습니다. GRAI, GSRN, GDTI 등의 검사숫자를 이제 확인하고, 거래 번호 자리에 상자 번호의 웹 주소가 있으면 오류입니다.
