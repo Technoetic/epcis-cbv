@@ -179,6 +179,26 @@ test('the reset is found in every spelling', () => {
   table([[loose, 'not_checked', `ALTER FUNCTION audit.f() ${SAFE}`], [loose, 'fail', 'ALTER FUNCTION audit.f() SET search_path TO DEFAULT']]);
 });
 
+test('a statement that goes on behind the escape for a line break or a tab is found', () => {
+  const kinds = {
+    JavaScript: (s) => ['a.js', `await db.query('${s}');\n`],
+    Python: (s) => ['a.py', `cur.execute("${s}")\n`],
+    Java: (s) => ['A.java', `st.execute("${s}");\n`],
+    Go: (s) => ['a.go', `db.Exec("${s}")\n`],
+    shell: (s) => ['a.sh', `psql -c $'${s}'\n`],
+  };
+  const wrong = [];
+  for (const [kind, make] of Object.entries(kinds)) {
+    for (const gap of ['\\n', '\\r\\n', '\\t']) {
+      for (const [want, s] of [['not_checked', `ALTER FUNCTION audit.f()${gap}RESET ALL`], ['pass', `ALTER FUNCTION audit.n()${gap}RESET ALL`], ['pass', `SELECT 1;${gap}RESET ALL`]]) {
+        const got = judge(CLOSED, make(s));
+        if (got !== want) wrong.push(`${kind}: ${got}, expected ${want}: ${s}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('a name that the program puts in can be every function', () => {
   const files = {
     'the schema': ['a.py', 'cur.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO PUBLIC")\n'],

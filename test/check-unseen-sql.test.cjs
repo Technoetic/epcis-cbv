@@ -182,6 +182,8 @@ test('the words of a statement in two strings, and names in quotes inside a stri
       ['T16', 'not_checked', 'AS ends a string, table', make('CREATE TABLE mes.copy AS ', COPY)],
       ['T16', 'not_checked', 'AS ends a string, view', make('CREATE MATERIALIZED VIEW mes.copy AS', ` ${COPY}`)],
       ['T16', 'not_checked', 'AS and a line break', make(`CREATE TABLE mes.copy AS\\n${COPY}`)],
+      ['T16', 'not_checked', 'a line break and AS', make(`CREATE TABLE mes.copy\\nAS ${COPY}`)],
+      ['', 'quiet', 'a line break and AS, another table', make('CREATE TABLE web.copy\\nAS SELECT * FROM web.pages')],
       ['', 'quiet', 'ROW ends a string, switched on', make(`ALTER TABLE ${UNITS} ENABLE ROW`, ' LEVEL SECURITY')],
     ]),
     // The statement goes on behind a backslash at the end of the line.
