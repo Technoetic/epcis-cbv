@@ -90,12 +90,11 @@ test('the grant is found in every spelling', () => {
       'FUNCTIONS IN SCHEMA "web", "audit"', 'FUNCTIONS IN SCHEMA AUDIT', 'FUNCTIONS\n  IN SCHEMA audit'].map((what) => grant(what)),
     ...['app_role, PUBLIC', 'PUBLIC, app_role', 'public', '"app_role", PUBLIC', '"public"', 'app_role, "public"', 'GROUP PUBLIC'].map((to) => grant('FUNCTIONS IN SCHEMA audit', to)),
     ...['ALL', 'ALL PRIVILEGES', 'execute'].map((right) => grant('FUNCTIONS IN SCHEMA audit', 'PUBLIC', right)),
-    // PostgreSQL refuses WITH GRANT OPTION for PUBLIC, and ALL PROCEDURES opens no function. In a .sql file
-    // both are a finding all the same, so a program with one of them does not pass either.
+    // PostgreSQL refuses WITH GRANT OPTION for PUBLIC. In a .sql file it is a finding all the same, so a
+    // program with it does not pass either.
     grant('FUNCTIONS IN SCHEMA audit', 'PUBLIC WITH GRANT OPTION'),
-    grant('PROCEDURES IN SCHEMA audit'),
     // Neither PUBLIC nor these functions, or another right.
-    ...['GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role WITH GRANT OPTION', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO "PUBLIC"', 'GRANT USAGE ON SCHEMA audit TO PUBLIC', 'GRANT EXECUTE ON FUNCTION audit.n() TO PUBLIC',
+    ...['GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA audit TO PUBLIC', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role WITH GRANT OPTION', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO "PUBLIC"', 'GRANT USAGE ON SCHEMA audit TO PUBLIC', 'GRANT EXECUTE ON FUNCTION audit.n() TO PUBLIC',
       'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "Audit" TO PUBLIC', 'REVOKE GRANT OPTION FOR EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM PUBLIC'].map((s) => [CLOSED, 'pass', s]),
   ]);
   // A schema may have the name public.
@@ -150,6 +149,99 @@ test('ALL FUNCTIONS leaves procedures alone, and no function is closed by ALL PR
     [OPEN, 'fail', 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM app_role'],
     [OPEN, 'fail', 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION audit.f() FROM PUBLIC'],
   ]);
+});
+
+test('a .sql file tells functions from procedures', () => {
+  const F1 = definer('audit.f');
+  const both = `${NONE}${F1}${PROCEDURE}`;
+  const shut = `${both}REVOKE ALL ON ROUTINE audit.f(), audit.p() FROM PUBLIC;\n`;
+  // The functions and procedures that PUBLIC may run in the end, as PostgreSQL 17 has them.
+  const open = (sql) => {
+    const c = check([F(['sql/01.sql', sql])]).controls.find((x) => x.id === 'T18');
+    return [c.status, ...['audit.f', 'audit.p'].filter((name) => c.findings.some((x) => x.message.startsWith(`${name}() is missing REVOKE`)))].join(' ');
+  };
+  const wrong = [];
+  for (const [want, sql] of [
+    ['fail audit.p', `${both}REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA audit FROM PUBLIC;`],
+    ['fail audit.f', `${both}REVOKE EXECUTE ON ALL PROCEDURES IN SCHEMA audit FROM PUBLIC;`],
+    ['pass', `${both}REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA audit FROM PUBLIC;`],
+    ['pass', `${both}REVOKE ALL ON ALL FUNCTIONS IN SCHEMA web, audit FROM PUBLIC;\nREVOKE ALL ON ALL PROCEDURES IN SCHEMA audit FROM PUBLIC;`],
+    ['fail audit.f', `${shut}GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO PUBLIC;`],
+    ['fail audit.p', `${shut}GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA audit TO PUBLIC;`],
+    ['fail audit.f audit.p', `${shut}GRANT EXECUTE ON ALL ROUTINES IN SCHEMA audit TO PUBLIC;`],
+    // One by one. PostgreSQL refuses the wrong word, so nothing is closed by it.
+    ['pass', `${both}REVOKE ALL ON FUNCTION audit.f() FROM PUBLIC;\nREVOKE ALL ON PROCEDURE audit.p() FROM PUBLIC;`],
+    ['pass', `${both}REVOKE ALL ON FUNCTION audit.f FROM PUBLIC;\nREVOKE ALL ON PROCEDURE audit.p FROM PUBLIC;`],
+    ['pass', `${both}REVOKE ALL ON ROUTINE audit.f, audit.p FROM PUBLIC;`],
+    ['fail audit.p', `${both}REVOKE ALL ON FUNCTION audit.f() FROM PUBLIC;\nREVOKE ALL ON FUNCTION audit.p() FROM PUBLIC;`],
+    ['fail audit.f', `${both}REVOKE ALL ON PROCEDURE audit.f() FROM PUBLIC;\nREVOKE ALL ON PROCEDURE audit.p() FROM PUBLIC;`],
+    ['fail audit.p', `${shut}GRANT EXECUTE ON PROCEDURE audit.p() TO PUBLIC;`],
+    // Default privileges have one word for both.
+    ...['FUNCTIONS', 'ROUTINES'].flatMap((what) => [
+      ['pass', `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ${what} FROM PUBLIC;\n${both}`],
+      ['fail audit.f audit.p', `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;\nALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ${what} TO PUBLIC;\n${both}`],
+    ]),
+    // A procedure of another file that is made again keeps its rights.
+    ['pass', `${both}REVOKE ALL ON ALL ROUTINES IN SCHEMA audit FROM PUBLIC;\n${PROCEDURE.replace('CREATE', 'CREATE OR REPLACE')}`],
+  ]) {
+    const got = open(sql);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${sql.split('\n').filter((x) => /PRIV|GRANT|REVOKE/.test(x)).join(' ')}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('REVOKE GRANT OPTION FOR takes no right away', () => {
+  const state = (sql) => check([F(['sql/01.sql', sql])]).controls.find((x) => x.id === 'T18').status;
+  for (const what of ['ALL FUNCTIONS IN SCHEMA audit', 'ALL ROUTINES IN SCHEMA audit', 'FUNCTION audit.f()']) {
+    assert.equal(state(`${OPEN}REVOKE GRANT OPTION FOR EXECUTE ON ${what} FROM PUBLIC;`), 'fail', what);
+    assert.equal(state(`${CLOSED}REVOKE GRANT OPTION FOR EXECUTE ON ${what} FROM PUBLIC;`), 'pass', what);
+  }
+});
+
+test('a default privilege of one schema stays when the one of all schemas is taken away', () => {
+  const all = 'ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;\n';
+  const one = (schema, what = 'FUNCTIONS') => `ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT EXECUTE ON ${what} TO PUBLIC;\n`;
+  const back = (what = 'FUNCTIONS') => `ALTER DEFAULT PRIVILEGES IN SCHEMA audit REVOKE EXECUTE ON ${what} FROM PUBLIC;\n`;
+  for (const [want, sql] of [
+    ['fail', one('audit') + all],
+    ['fail', all + one('audit')],
+    ['fail', one('web, "audit"', 'ROUTINES') + all],
+    ['pass', one('audit') + all + back()],
+    ['pass', one('audit') + all + back('ROUTINES')],
+    ['pass', one('web') + all],
+    // Behind that REVOKE a grant for one schema counts for all, and nothing takes it back. That says too much, never too little.
+    ['fail', all + one('web')],
+    ['fail', all + one('audit') + back()],
+    ['fail', back()],
+    ['fail', `${all}ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;\n`],
+    ['fail', `${all}ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;\n${back()}`],
+    ['fail', all + one('audit').replace('TO PUBLIC', 'TO GROUP PUBLIC')],
+    // The role may stand before the schema or behind it.
+    ['fail', one('audit FOR ROLE app_owner') + all],
+    ['fail', one('audit').replace('IN SCHEMA', 'FOR ROLE app_owner IN SCHEMA') + all],
+    ['pass', one('web FOR ROLE app_owner') + all],
+    // Nobody knows whether this REVOKE runs.
+    ['fail', `${one('audit')}${all}DO $$ BEGIN IF false THEN ${back().trim()} END IF; END $$;\n`],
+    // A schema whose name cannot be read may be any of them, and nothing takes that back.
+    ...[':"app_schema"', '${schema}', '@schema@'].flatMap((name) => [['fail', one(name) + all], ['fail', one(name) + all + back()]]),
+    ['fail', `${all}DO $$ DECLARE s text; BEGIN FOR s IN SELECT nspname FROM pg_namespace LOOP EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO PUBLIC', s); END LOOP; END $$;\n`],
+    ['fail', `${all}SELECT format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO PUBLIC', nspname) FROM pg_namespace \\gexec\n`],
+  ]) assert.equal(check([F(['sql/01.sql', sql + OPEN])]).controls.find((x) => x.id === 'T18').status, want, sql);
+  // A name without a schema stands in the first one of the search_path. A name in quotes is another one.
+  const state = (sql) => check([F(['sql/01.sql', `CREATE SCHEMA audit;\nCREATE SCHEMA web;\nCREATE SCHEMA "Audit";\n${sql}`])]).controls.find((x) => x.id === 'T18').status;
+  for (const [want, sql] of [
+    ['fail', `${one('audit')}${all}SET search_path = audit;\n${definer('f')}`],
+    ['pass', `${one('audit')}${all}${definer('f')}`],
+    ['pass', `${one('audit')}${all}SET search_path = web;\n${definer('f')}`],
+    ['pass', `${one('audit')}${all}${definer('"Audit".f')}`],
+    ['pass', `${one('"Audit"')}${all}${definer('audit.f')}`],
+    ['fail', `${one('"Audit"')}${all}${definer('"Audit".f')}`],
+    ['pass', `${one('web')}${all}ALTER SCHEMA web OWNER TO app_owner;\n${definer('audit.f')}`],
+  ]) assert.equal(state(sql), want, sql);
+  // The time grows with the length of the statement, not with its square.
+  const start = process.cpuUsage().user;
+  state(`${definer('audit.f')}ALTER DEFAULT PRIVILEGES${' IN SCHEMA a'.repeat(30000)};\n`);
+  assert.ok(process.cpuUsage().user - start < 5e6);
 });
 
 test('a program that resets the search_path of a function is not_checked, in every kind of file', () => {
@@ -250,6 +342,13 @@ test('a name that the program puts in can be every function', () => {
   for (const s of ['ALTER FUNCTION f() RESET ALL', 'GRANT EXECUTE ON FUNCTION f() TO PUBLIC']) assert.equal(judge(two, KINDS.Python([s])), 'not_checked', s);
 });
 
+test('a function that got another name can be the one whose arguments the program puts in', () => {
+  const grant = (name) => ['a.js', `await db.query(\`GRANT EXECUTE ON FUNCTION ${name}(\${types}) TO PUBLIC\`);\n`];
+  assert.equal(judge(CLOSED, grant('web.touch')), 'pass');
+  for (const [name, moved] of [['ledger.f', 'ALTER SCHEMA audit RENAME TO ledger;'], ['audit.h', 'ALTER FUNCTION audit.f() RENAME TO h;'], ['web.f', 'ALTER FUNCTION audit.f() SET SCHEMA web;']])
+    assert.equal(judge(`${CLOSED}${moved}\n`, grant(name)), 'not_checked', moved);
+});
+
 test('a name that is put together in the notation of a language can be every function', () => {
   const all = (s) => `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO PUBLIC`;
   const java = (sql) => ['A.java', `st.execute("${sql}");\n`];
@@ -299,6 +398,67 @@ test('a name that is put together in the notation of a language can be every fun
   assert.deepEqual(wrong, []);
 });
 
+test('no function of a list is lost behind one that cannot be read', () => {
+  const java = (list, to = 'PUBLIC') => ['A.java', `st.execute("GRANT EXECUTE ON FUNCTION ${list} TO ${to}");\n`];
+  const shell = (list, to = 'PUBLIC') => ['a.sh', `psql -c "GRANT EXECUTE ON FUNCTION ${list} TO ${to}"\n`];
+  const template = (list) => ['a.js', `await db.query(\`GRANT EXECUTE ON FUNCTION ${list} TO PUBLIC\`);\n`];
+  const broken = 'web.touch(int, " + (a != null ? a : "text") + ")';
+  const wrong = [];
+  for (const [want, [name, text]] of [
+    ['not_checked', java(`${broken}, \\"" + schema + "\\".f(), \\"web\\".g()`)],
+    ['not_checked', java(`${broken},\\"web\\".g(),web.touch,audit." + q(x) + "(" + q(x) + ")`)],
+    ['not_checked', java(`${broken}, web.touch, " + name + "()`)],
+    ['not_checked', java(`${broken}, ${broken}, audit." + name + "(), web.g()`)],
+    ['not_checked', shell('\\"audit\\".$(echo \\"f\\")(),web.touch(),:\\"x\\".g(\\"char\\")')],
+    ['not_checked', shell('web.touch(\\"char\\"), \\"audit\\".$(echo f), \\"web\\".g(\\"char\\")')],
+    ['not_checked', shell('\\"web\\".touch(), \\"audit\\".${name}(), web.touch()')],
+    // The name can be read, only the arguments in front of it cannot.
+    ['not_checked', java(`${broken}, audit.f()`)],
+    ['not_checked', java(`${broken}, web.touch(), \\"audit\\".f(), web.touch()`)],
+    ['not_checked', java('web.touch(" + cfg.get("args") + "), audit.f()')],
+    ['not_checked', java('audit.g(\\"" + type + "\\")')],
+    ['not_checked', java('web.touch(int), audit.g(int, \\"" + type + "\\")')],
+    ['not_checked', ['a.php', '<?php\n$pdo->exec("GRANT EXECUTE ON FUNCTION audit.g($types[a]) TO PUBLIC");\n']],
+    ['not_checked', shell('audit.g(:types)')],
+    ['not_checked', ['a.go', 'db.Exec(fmt.Sprintf("GRANT EXECUTE ON FUNCTION audit.g(%[1]s) TO PUBLIC", types))\n']],
+    ['pass', shell('web.touch(:types)')],
+    ['not_checked', java('web.touch(" + cfg.get("args") + ")" + more + "')],
+    ['not_checked', java('web.touch(" + type("a") + ")" + more("fns") + "')],
+    ['not_checked', java('web.touch(" + type("a") + ")" + fns.stream().map(f -> ", " + f).collect(Collectors.joining("")) + "')],
+    ['not_checked', ['a.go', 'db.Exec(`GRANT EXECUTE ON FUNCTION web.touch(` + typ("a") + `)` + strings.Join(xs, "") + ` TO PUBLIC`)\n']],
+    ['not_checked', ['a.php', "<?php\n$pdo->exec('GRANT EXECUTE ON FUNCTION web.touch(' . t('a') . ')' . more('fns') . ' TO PUBLIC');\n"]],
+    ['not_checked', template("web.touch(int)${a ? ', audit.f()' : ''}")],
+    ['not_checked', template("web.touch(${t('a')})${a ? ', audit.f()' : ''}")],
+    // In the middle of the list as well.
+    ['not_checked', ['a.go', 'db.Exec(`GRANT EXECUTE ON FUNCTION web.touch(` + q("x") + `)` + q(x) + `, "audit".f(), web.touch() TO PUBLIC`)\n']],
+    ['not_checked', template("web.touch(${xs.map((s) => `${s}`).join(',')}, text)${more('x')}, web.touch()")],
+    ['not_checked', ['a.py', `cur.execute(f"GRANT EXECUTE ON FUNCTION web.touch({q('x')}){', '.join(xs)}, web.touch() TO PUBLIC")\n`]],
+    ['pass', template("web.touch(${a ? 'int' : 'text'})")],
+    ['pass', java('web.touch(" + type("a") + ")" + "')],
+    ['not_checked', java('web.touch(" + q(a, "char") + "), audit.f()')],
+    ['not_checked', java('audit.g(" + q(a, "char") + ")')],
+    ['not_checked', java('audit.g(" + (a ? "numeric, text" : "text") + ")')],
+    ['not_checked', java('web.touch(\\"char\\"), audit.g(numeric, \\"text\\"), web.touch(\\"char\\")')],
+    ['not_checked', template('web.touch(${a ? `${a}` : "text"}), web.touch(), "audit".f()')],
+    ['not_checked', template('web.touch("char"), audit.f(), audit.n("char")')],
+    // Nothing in the list is of concern, or no right for PUBLIC.
+    ['pass', java(broken)],
+    ['pass', java(`${broken}, \\"web\\".g(), audit.n()`)],
+    ['pass', java('web.touch(" + cfg.get("args") + "), audit.n(), web.touch()')],
+    ['pass', java('web.touch(numeric(10, 2), \\"char\\"), web.touch(\\"char\\")')],
+    ['pass', template('web.touch(numeric(10, 2), "char"), web.touch("char"), audit.n("char")')],
+    ['pass', template('web.touch(${args}), audit.n(int, ${type})')],
+    ['not_checked', template('web.touch(${args}), audit.f(${type})')],
+    ['pass', shell('web.touch(\\"char\\"), \\"audit\\".n(), \\"web\\".g(\\"char\\")')],
+    ['pass', java(`${broken}, \\"" + schema + "\\".f(), \\"web\\".g()`, 'app_role')],
+    ['pass', shell('web.touch(\\"char\\"), \\"audit\\".$(echo f), \\"web\\".g(\\"char\\")', 'app_role')],
+  ]) {
+    const got = judge(CLOSED, [name, text]);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('a statement ends where the next one begins, with or without a semicolon', () => {
   const role = 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit TO app_role';
   table([
@@ -319,6 +479,80 @@ test('a statement ends where the next one begins, with or without a semicolon', 
     [CLOSED, 'pass', `ALTER FUNCTION audit.f() ${SAFE}`, 'RESET ALL'],
     [CLOSED, 'pass', 'RESET ALL', 'ALTER ROLE app_role RESET ALL', 'ALTER DATABASE mes RESET ALL'],
   ]);
+});
+
+test('RESET ALL in a string of its own ends no other statement', () => {
+  const cost = 'ALTER FUNCTION audit.f() COST 100';
+  const apart = [
+    ...[cost, 'ALTER FUNCTION audit.f() SET work_mem = 1000', 'ALTER FUNCTION audit.g(numeric(10,2), text) STABLE', 'ALTER FUNCTION audit.f STRICT', 'ALTER ROUTINE "audit".f() STABLE', 'ALTER FUNCTION audit.f() DEPENDS ON EXTENSION ltree'].map((s) => [s, 'RESET ALL']),
+    [cost, 'RESET search_path'],
+  ];
+  // The program can make one statement of the strings of a list, so there it is told.
+  const LIST = 'JavaScript, a list on one line';
+  table(apart.map((list) => [CLOSED, 'pass', ...list]), Object.keys(KINDS).filter((kind) => kind !== LIST));
+  table(apart.map((list) => [CLOSED, 'not_checked', ...list]), [LIST]);
+  table([
+    [CLOSED, 'pass', 'CREATE FUNCTION web.g() RETURNS int LANGUAGE sql AS $$ select 1 $$', 'RESET ALL'],
+    [CLOSED, 'pass', 'SELECT 1', 'RESET ALL'],
+    [CLOSED, 'not_checked', cost, 'RESET ALL', RESET],
+    [CLOSED, 'not_checked', cost, RESET],
+    [CLOSED, 'not_checked', `${cost} RESET ALL`, 'RESET ALL'],
+  ]);
+  // The quotes belong to a value of SQL.
+  table(["ALTER FUNCTION audit.f() SET work_mem = '4MB' RESET ALL", "ALTER FUNCTION audit.f()\n  SET work_mem = '4MB'\n  SET datestyle = 'iso'\n  RESET ALL"].map((s) => [CLOSED, 'not_checked', s]),
+    ['Python', 'Python, one text', 'TypeScript', 'Java', 'Ruby', 'Go', 'C#', 'psql -c "', 'here-document', 'Compose', 'Dockerfile']);
+  const wrong = [];
+  for (const [want, name, text] of [
+    // The program makes one statement of the two strings.
+    ['not_checked', 'a.py', `cur.execute("\\n".join(["${cost}", "RESET ALL"]))\n`],
+    ['not_checked', 'a.js', `const sql = ['${cost}', 'RESET ALL'].join(' ');\n`],
+    ['not_checked', 'a.php', `<?php\n$sql = implode(' ', ['${cost}', 'RESET ALL']);\n`],
+    ['not_checked', 'a.py', `sql = '${cost} '\nsql += 'RESET ALL'\ncur.execute(sql)\n`],
+    ['not_checked', 'a.py', `parts.append('${cost}')\nparts.append('RESET ALL')\n`],
+    ['not_checked', 'A.java', `st.execute("${cost}" + NL + "RESET ALL");\n`],
+    ['not_checked', 'a.js', `await db.query('${cost} ' +\n  'RESET ALL');\n`],
+    ['not_checked', 'a.js', `await db.query(\`${cost}\n  RESET ALL\`);\n`],
+    ['not_checked', 'a.rb', `execute ['${cost}', 'RESET ALL'].join ' '\n`],
+    ['not_checked', 'A.kt', `st.execute(listOf("${cost}", "RESET ALL").joinToString(" "))\n`],
+    ['not_checked', 'A.kt', `st.execute(listOf(\n  q("${cost}"),\n  q("RESET ALL")\n).joinToString(" "))\n`],
+    ['not_checked', 'A.java', `st.execute(Stream.of("${cost}", "RESET ALL").collect(Collectors.joining(" ")));\n`],
+    ['not_checked', 'a.py', `cur.execute("{} {}".format("${cost}", "RESET ALL"))\n`],
+    ['not_checked', 'a.js', `db.query(['${cost}', 'RESET ALL'].reduce((a, b) => a + ' ' + b));\n`],
+    ['not_checked', 'a.sh', `cat > fix.sql <<EOF\n${cost}\nEOF\ncat >> fix.sql <<EOF\nRESET ALL;\nEOF\npsql -f fix.sql\n`],
+    // Each one is run by itself.
+    ['pass', 'a.sh', `psql -d mes -c "${cost}" && psql -d mes -c "RESET ALL"\n`],
+    ['pass', 'a.sh', `psql -d mes -c "${cost}" -c "RESET ALL"\n`],
+    ['pass', 'a.sh', `psql -d mes <<EOF\n${cost}\nEOF\npsql -d mes <<EOF\nRESET ALL\nEOF\n`],
+    ['pass', 'a.js', `await db.query('${cost}')\nawait db.query('RESET ALL')\n`],
+    ['pass', 'a.py', `cur.execute("""${cost}""")\ncur.execute("""\nRESET ALL""")\n`],
+    ['pass', 'a.rb', `execute <<~SQL\n  ${cost}\nSQL\nexecute <<~SQL\n  RESET ALL\nSQL\n`],
+    ['pass', 'a.js', `await this.db.query('${cost}')\nawait this.db.query('RESET ALL')\n`],
+    ['pass', 'a.rb', `execute("${cost}")\nexecute("RESET ALL")\n`],
+    ['pass', 'a.php', `<?php\n$this->execute('${cost}');\n$this->execute('RESET ALL');\n`],
+    ['pass', 'a.php', `<?php\nDB::statement('${cost}');\nDB::statement('RESET ALL');\n`],
+    ['pass', 'A.cs', `m.Sql(@"${cost}");\nm.Sql(@"RESET ALL");\n`],
+    // One call writes both to a file, or puts them into one list.
+    ['not_checked', 'a.js', `console.log('${cost}')\nconsole.log('RESET ALL')\n`],
+    ['not_checked', 'a.js', `line('${cost}')\nline('RESET ALL')\nawait db.query(out.join(' '))\n`],
+    ['not_checked', 'a.js', `const exec = (x) => out.push(x)\nexec('${cost}')\nexec('RESET ALL')\nawait db.query(out.join(' '))\n`],
+    ['not_checked', 'a.js', `const execute = (x) => out.push(x)\nexecute('${cost}')\nexecute('RESET ALL')\nawait db.query(out.join(' '))\n`],
+    ['not_checked', 'a.js', `class A {\n  query (x) { this.list.push(x) }\n  run () {\n    this.query('${cost}')\n    this.query('RESET ALL')\n    return this.db.query(this.list.join(' '))\n  }\n}\n`],
+    ['not_checked', 'a.rb', `query = <<~SQL\n  ${cost}\nSQL\nquery << <<~SQL\n  RESET ALL\nSQL\nexecute(query)\n`],
+    ['not_checked', 'a.sh', `docker exec -i db tee /tmp/a.sql <<EOF\n${cost}\nEOF\ndocker exec -i db tee -a /tmp/a.sql <<EOF\nRESET ALL;\nEOF\n`],
+    ['not_checked', 'a.js', `const change = sql.raw('${cost} ')\nawait db.execute(sql.join([change, sql.raw('RESET ALL')]))\n`],
+    // The program puts something into the first one: that can be the RESET ALL.
+    ['not_checked', 'a.py', 'def alter(what):\n    cur.execute(f"ALTER FUNCTION audit.f() {what}")\n\nalter("RESET ALL")\n'],
+    ['not_checked', 'a.js', "const alter = (what) => db.query(`ALTER FUNCTION audit.f() ${what}`)\nawait alter('RESET ALL')\n"],
+    ['not_checked', 'a.sh', 'psql -d mes -c "ALTER FUNCTION audit.f() $ACT" -c "RESET ALL"\n'],
+    ['not_checked', 'a.yml', 'command: ["psql", "-c", "ALTER FUNCTION audit.f() ${ACT}", "-c", "RESET ALL"]\n'],
+    // The first string holds no more than the name, so it is no statement yet.
+    ['not_checked', 'a.js', "run(['ALTER FUNCTION audit.f()', 'RESET ALL']);\n"],
+    ['not_checked', 'a.js', "run(['ALTER FUNCTION audit.g(numeric(10,2), text)', 'RESET ALL']);\n"],
+  ]) {
+    const got = judge(CLOSED, [name, text]);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test('default privileges count for a function that has no REVOKE of its own', () => {
