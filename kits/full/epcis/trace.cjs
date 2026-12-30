@@ -253,6 +253,7 @@ const plain = ev => ev.type === 'ObjectEvent' && ev.action === 'OBSERVE';
 function trace(h, root, at, options = {}) {
   uri(root, 'root');
   check(!h.unresolved.length, 'correctiveEventIDs', 'include the missing corrective events before a recall');
+  check([undefined, 'extra', 'total'].includes(options.inputAmount), 'inputAmount', 'extra or total');
   const until = at === undefined ? null : instant(at, 'at');
   const asked = root;
   root = keyOf(expand(root, h.context?.[1])); // the documents may declare its prefix
@@ -267,7 +268,7 @@ function trace(h, root, at, options = {}) {
   const events = h.effective.map(ev => ({ ev, time: instant(ev.eventTime), kind: step(ev) }))
     .filter(x => until === null || x.time <= until)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : priority(a) - priority(b) || tie(a.ev, b.ev)));
-  const reading = read(h.effective, { until, tie });
+  const reading = read(h.effective, { until, tie, inputAmount: options.inputAmount });
   const { processes, lots: lotSerials, lotOf, siteOf, lostSite, placesOf } = reading;
   // Can this be one site? Also when a place is missing or cannot be read.
   const oneSite = (a, b) => a === b || lostSite(a) || lostSite(b);
@@ -286,7 +287,12 @@ function trace(h, root, at, options = {}) {
     if (!affected(p)) for (const x of p.inputs) push(otherUses, x.key, x);
     for (const x of p.inputs) push(statedIn, x.eventID, x);
     for (const x of [...p.inputs, ...p.contents]) push(uses, x.key, x);
-    for (const x of p.contents) { usedLoads.set(x.membership, x.time); push(pours, x.membership, x); push(brought, x.eventID, x); }
+    for (const x of p.contents) {
+      push(brought, x.eventID, x);
+      if (x.left) continue; // it is still in there
+      usedLoads.set(x.membership, x.time);
+      push(pours, x.membership, x);
+    }
   }
   const exists = (id, time) => !notYet(id, time) && (id === root || !born.has(id) || born.get(id).some(x => x.time <= time));
   const ends = new Map(), endedLots = new Map(); // the document says that the thing ceased to exist
@@ -459,7 +465,7 @@ function trace(h, root, at, options = {}) {
             if (counted.has(m)) continue;
             counted.add(m);
             if (!hit(m.member)) { if (!affected(m.member)) vague.add(m.member); continue; }
-            const path = route(holder), adds = m.amounts.filter(x => x.time <= time).map(x => x.eventID);
+            const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used).map(x => x.eventID);
             lots.push({ ...amountOf(m.member, quantityAt(m, time, arriving || either), m.uom), inferred: true, container,
               packingEvents: [...path.map(x => x.addedBy), ...new Set(adds)],
               ...([...path, m].some(x => x.kind === 'attached') ? { kind: 'attached' } : {}) });
@@ -835,6 +841,7 @@ function trace(h, root, at, options = {}) {
   function poured(m) {
     const [x, ...more] = pours.get(m);
     if (more.length || x.again) return false;
+    if (x.told || options.inputAmount === 'extra') return true;
     const named = processOf.get(x.eventID).inputs.filter(y => y.key === m.member);
     return !named.length || (x.quantity !== null && !named.some(y => y.quantity === null || y.uom !== x.uom) && perUnit(named)[0].quantity >= x.quantity);
   }
@@ -866,7 +873,7 @@ function trace(h, root, at, options = {}) {
   const many = x => !x.membership || namesMany(x.membership.container), lastUses = new Map();
   function lastOf(rows) {
     const last = new Map();
-    for (const x of rows) if (!many(x) && !(last.get(x.membership)?.time > x.time)) last.set(x.membership, x);
+    for (const x of rows) if (!x.told && !many(x) && !(last.get(x.membership)?.time > x.time)) last.set(x.membership, x);
     return last;
   }
   function once(rows) {
@@ -1521,7 +1528,7 @@ function trace(h, root, at, options = {}) {
       // A drum that feeds two batches is emptied once.
       if (x.serial || x.told || (x.membership && poured.has(x.membership))) continue;
       if (x.membership) poured.add(x.membership);
-      steps.push({ way: 'used', time: x.time, quantity: x.quantity, uom: x.uom, eventID: x.eventID, named: !x.membership });
+      steps.push({ way: 'used', time: x.time, quantity: x.quantity, uom: x.uom, eventID: x.eventID, named: !x.membership && !x.total });
     }
     for (const q of moves) steps.push({ way: q.scan.leaving ? 'shipped' : 'received', time: q.scan.time, quantity: q.quantity, uom: q.uom, eventID: q.scan.eventID, load: q.load });
     const arrived = moves.filter(q => !q.scan.leaving), unclear = source.some(x => x.quantity === null) ||
@@ -1958,7 +1965,7 @@ function trace(h, root, at, options = {}) {
     const out = [], within = [];
     for (const [key, all] of found) {
       const lost = (uses.get(key) || []).some(x => !affected(processOf.get(x.eventID)) && all.some(m => m.from <= x.time));
-      const less = all.some(m => (m.to !== null && !usedLoads.has(m)) || m.amounts.some((x, i) => i && (x.quantity === null || x.quantity < m.amounts[i - 1].quantity)));
+      const less = all.some(m => (m.to !== null && !usedLoads.has(m)) || m.amounts.some((x, i) => i && !x.used && (x.quantity === null || x.quantity < m.amounts[i - 1].quantity)));
       if (lost || less || alone.has(id + ' ' + key)) out.push(key); else if (all.some(m => m.to === null)) within.push(key);
     }
     const [list, keys] = out.length ? [alerts, out] : [notices, within];
