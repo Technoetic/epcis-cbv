@@ -525,8 +525,9 @@ function trace(h, root, at, options = {}) {
   // Loads of which a record says how much they are in all, and when. Then nobody
   // has to ask whether the pieces beside a crate are those in it.
   const settled = new Map(), settle = (m, time) => push(settled, m, time);
-  // Containers that came out of a process beside a lot, and where they were sold or destroyed with their pallet.
-  const beside = new Set([...reading.unpacked.values()].flatMap(list => list.map(x => x.container))), goneWith = new Map();
+  // Containers that came out of a process beside a lot, where they were sold or destroyed with their pallet, and where they were seen.
+  const beside = new Map(), goneWith = new Map(), sightings = new Map();
+  for (const list of reading.unpacked.values()) for (const x of list) push(beside, x.container, x);
   for (const p of processes.values()) for (const x of p.contents) if (x.stated || x.returned) settle(x.membership, x.returned || x.time);
   const unsure = [], odd = [], undone = [], taken = new Set(reading.memberships.filter(m => m.to !== null && !usedLoads.has(m)).map(m => m.to));
   const idsOf = view => [...view.affected, ...view.lots.map(q => q.epcClass)];
@@ -673,6 +674,7 @@ function trace(h, root, at, options = {}) {
     const packs = action === 'ADD' && ['AggregationEvent', 'AssociationEvent'].includes(type);
     const view = look(whole || affected(items[0]) ? items : items.slice(ev.parentID ? 1 : 0), amounts, time, { arriving, packs });
     for (const { id, same } of view.twice) if (same) for (const m of view.counted) if (m.member === id) settle(m, time);
+    if (beside.size) for (const id of new Set([...items, ...view.nested])) if (beside.has(id)) push(sightings, id, { time, site: siteOf(eventID) });
     if (touched(view)) {
       if (!steps.has(kind)) steps.set(kind, { things: new Set(), lots: new Set() });
       for (const id of view.affected) steps.get(kind).things.add(id);
@@ -706,7 +708,7 @@ function trace(h, root, at, options = {}) {
       else if (kind === null && type === 'ObjectEvent' && action !== 'ADD') mark(stepless, {});
     }
     if (beside.size && OTHER_WAYS_OUT.has(kind) && type !== 'TransformationEvent') {
-      for (const id of new Set([...items, ...view.nested])) if (beside.has(id)) push(goneWith, id, { eventID, time, told: new Set(amounts.map(q => q.key)) });
+      for (const id of new Set([...items, ...view.nested])) if (beside.has(id)) push(goneWith, id, { eventID, time, told: new Set(amounts.map(q => q.key)), on: !items.includes(id) });
     }
     if (type !== 'TransactionEvent') { // an order can be written anywhere
       spot(ev, time, kind, view);
@@ -1018,54 +1020,94 @@ function trace(h, root, at, options = {}) {
     while (from < to) { const at = (from + to) >> 1; if (course[at].time <= time) from = at + 1; else to = at; }
     return from - 1;
   }
-  // How much of a stock can have been in one container at an entry, at most: all of it that was not
-  // taken by its amount later on, and did not lie in another container then.
-  const peaks = new Map(); // course -> for each entry, the most of that at any later one
-  function roomIn(course, at) {
-    if (!peaks.has(course)) {
-      const all = Array(course.length).fill(-Infinity);
-      for (let i = course.length - 2; i >= 0; i--) all[i] = Math.max(all[i + 1], plus(course[i + 1].net, course[i + 1].fresh));
-      peaks.set(course, all);
-    }
-    return plus(course[at].all, plus(course[at].net, -peaks.get(course)[at]));
+  // The most of a number of a stock after an entry, and the least of it from one entry to another.
+  const tables = new Map(); // course -> what -> a table made of it
+  function tableOf(course, what, make) {
+    const own = tables.get(course) || tables.set(course, new Map()).get(course);
+    if (!own.has(what)) own.set(what, make(course.map(x => x[what])));
+    return own.get(what);
   }
+  const later = (course, what, at) => tableOf(course, what, list => { for (let i = list.length - 2; i >= 0; i--) list[i] = Math.max(list[i], list[i + 1]); return list; })[at + 1] ?? -Infinity;
+  function least(course, what, from, to) {
+    if (from > to) return Infinity;
+    const rows = tableOf(course, what, list => { const all = [list]; for (let n = 1; 2 * n <= list.length; n *= 2) { const row = all.at(-1); all.push(row.slice(n).map((x, i) => Math.min(x, row[i]))); } return all; }); // of 1, 2, 4 ... entries from each one on
+    const n = 31 - Math.clz32(to - from + 1);
+    return Math.min(rows[n][from], rows[n][to + 1 - 2 ** n]);
+  }
+  // How much of a stock can have been in one container at an entry, at most: all of it that was not
+  // taken by its amount later on, and did not lie in another container then. The goods of a container
+  // that came back can lie in another one since.
+  const roomIn = (course, at, back = false) => plus(course[at].all, plus(course[at].net, -later(course, back ? 'drawn' : 'peak', at)));
+  // Goods of a second place can be here without a record.
+  const onePlace = slot => !(reading.homes.get(slot)?.size > 1);
   // A crate was destroyed with goods in it on record, and nobody wrote down that they went
   // with it. No question is what had been used or sold before, or what is in others by now.
   const wrecked = new Map();
   for (const [box, list] of ends) {
     for (const { time, eventID, told } of reading.inside.has(box) ? list.filter(x => x.scrapped) : []) {
       const { counted, nested } = look([box], [], time);
-      for (const id of nested) if (beside.has(id)) push(goneWith, id, { eventID, time, told });
+      for (const id of nested) if (beside.has(id)) push(goneWith, id, { eventID, time, told, on: true });
       for (const m of counted) {
         const id = m.member;
         if (!affected(id) || told.has(id)) continue;
         const used = spentAt.get(m)?.findLast(t => t <= time), sold = (perStep.get(id) || []).findLast(x => x.lot.load === m && x.time <= time)?.time, since = used > sold || sold === undefined ? used : sold;
         const quantity = since === undefined ? m.amounts.findLast(x => x.time <= time)?.quantity ?? null : added(m, since, time);
-        const course = quantity ? reading.stocks.get(id + ' ' + m.uom + ' ' + siteOf(m.addedBy)) : null, last = course ? lastBy(course, time) : -1;
+        const course = quantity && onePlace(id + ' ' + m.uom) ? reading.stocks.get(id + ' ' + m.uom + ' ' + siteOf(m.addedBy)) : null, last = course ? lastBy(course, time) : -1;
         const start = last < 0 ? -1 : lastBy(course, since ?? m.from);
         if (start >= 0) {
           // Nothing of it was in there any more if all of it lay in another container since, or was
           // used later. While nothing was taken by its amount, the crate held nothing, or at least
           // what was put in last.
           const [had, now] = [{ quantity: 0 }, ...m.amounts.filter(x => x.time <= time)].slice(-2);
-          let most = roomIn(course, last);
-          for (let i = lastBy(course, now.time) + 1; i <= last; i++) most = Math.min(most, plus(course[i].all, -course[i].fresh));
+          const most = Math.min(roomIn(course, last), least(course, 'spare', lastBy(course, now.time) + 1, last));
           if (most <= 0 || (most < (now.quantity > had.quantity ? Math.min(quantity, plus(now.quantity, -had.quantity)) : quantity) && course[last].takes === course[start].takes)) continue;
         }
         if (quantity !== 0) push(wrecked, id, { eventIDs: [eventID], loads: new Set([m]), time, lost: { eventID, time, membership: m, quantity, uom: m.uom } });
       }
     }
   }
-  // Can such a container have held some of the lot at a moment? No more than had come out beside it
-  // and was not named together with it, and no more than was loose at any time since. While nothing
-  // was taken away, all or nothing was in it: all of it was not if more was used later.
-  function mayHold({ of }, id, time) {
+  // Where a container had stood before a moment, on a pallet with an amount of the lot beside it.
+  // That amount can be what is in the container.
+  function stoodWith(container, id, time) {
+    const found = [], seen = new Set(), queue = [{ at: container, from: null, to: null }];
+    for (const x of queue) for (const m of reading.holding.get(x.at) || []) {
+      const from = x.from > m.from ? x.from : m.from, to = m.to === null || (x.to !== null && x.to < m.to) ? x.to : m.to;
+      if (seen.has(m) || (to !== null && to < from)) continue;
+      seen.add(m);
+      queue.push({ at: m.container, from, to });
+      if (to !== null && to <= time && (reading.inside.get(m.container) || []).some(y => y.member === id)) found.push({ from, to });
+    }
+    return found.sort((x, y) => (x.from < y.from ? -1 : x.from > y.from ? 1 : 0));
+  }
+  // A pallet was packed with containers and the very amount of the lot that they had come out with. Then
+  // that is what is in them, as in the record of a process, and what the pallet takes along is counted.
+  const loaded = new Map(); // that amount on the pallet -> whether it is the very amount
+  function loadedWith(container, id, uom, eventID, time) {
+    const there = m => present(m, time) || m.removedBy === eventID, slot = id + ' ' + uom, on = (reading.holding.get(container) || []).filter(there), all = on.length === 1 ? reading.inside.get(on[0].container) : [];
+    const row = all.find(y => y.member === id && y.uom === uom && y.addedBy === on[0].addedBy && y.twice === undefined && there(y));
+    if (row && !loaded.has(row)) {
+      const came = new Set(all.filter(y => y.serial && y.addedBy === row.addedBy).flatMap(y => (beside.get(y.member) || []).filter(x => x.from <= row.from && (x.to === null || x.to > row.from)).map(x => x.of)).filter(of => of.made.has(slot)));
+      const rest = [...came].flatMap(of => [of.made.get(slot), ...of.told.filter(x => x.slot === slot && x.time <= row.from).map(x => -x.quantity)]);
+      loaded.set(row, !rest.includes(null) && row.amounts[0].quantity === Number(addUp(rest)));
+    }
+    return Boolean(row) && loaded.get(row);
+  }
+  // Can such a container have held some of the lot at a moment? Not when all that had come out
+  // beside it was named together with it, nor when nothing of the lot was loose at some time since,
+  // or later records need all of it. What nobody knows is no reason to say so.
+  function mayHold({ of: { container, of }, on, eventIDs, time }, id) {
     for (const { uom } of perUnit(of.lots.get(id))) {
-      const slot = id + ' ' + uom, { course, first } = of.since.get(slot), last = lastBy(course, time), told = of.told.filter(x => x.slot === slot && x.time <= time), room = roomIn(course, last);
-      let most = of.made.get(slot) === null ? Infinity : Number(addUp([of.made.get(slot), ...told.map(x => -x.quantity)]));
-      for (let i = first; i <= last; i++) most = Math.min(most, course[i].loose);
-      const whole = of.alone && !told.length && course[last].takes === course[first].takes && course[last].packs === course[first].packs;
-      if (most > 0 && room > 0 && !(whole && room < most)) return true;
+      const slot = id + ' ' + uom, made = of.made.get(slot), { course, first } = of.since.get(slot), last = lastBy(course, time);
+      if (made !== null && Number(addUp([made, ...of.told.filter(x => x.slot === slot && x.time <= time).map(x => -x.quantity)])) <= 0) continue;
+      if (on && loadedWith(container, id, uom, eventIDs[0], time)) continue;
+      if (!onePlace(slot)) return true;
+      if (roomIn(course, last, sightings.get(container)?.some(x => x.time > time && (x.site === null || x.site === of.site))) <= 0) continue;
+      let from = first, loose = Infinity;
+      for (const x of stoodWith(container, id, time)) {
+        loose = Math.min(loose, least(course, 'loose', from, lastBy(course, x.from - 1n)));
+        from = Math.max(from, lastBy(course, x.to - 1n) + 1);
+      }
+      if (Math.min(loose, least(course, 'loose', from, last)) > 0) return true;
     }
     return false;
   }
@@ -1098,15 +1140,22 @@ function trace(h, root, at, options = {}) {
     // more. A shipment of it says so by itself.
     for (const y of sold.length ? spent : []) if (y.membership && (!y.left || y.stated) && !(emptied.get(y.membership) <= y.time) && !processOf.get(y.eventID).outputs.some(z => z.key === id)) emptied.set(y.membership, y.time);
     const doubts = sold.filter(x => emptied.get(x.lot.load) < x.time).map(x => ({ eventIDs: [x.eventID], loads: new Set([x.lot.load]), time: emptied.get(x.lot.load) }));
+    // A process that states all that its pallet has on record, although a crate of that had left on its own: the
+    // amount was copied from there, or other goods were used too. Nobody can say.
+    const copied = new Map(), makers = new Set(originOf(id).map(x => siteOf(x.eventID)));
+    for (const x of spent) for (const load of x.of ? (statesAll(x.of) ? x.of.loads.map(y => y.load) : []) : x.stated && !x.told && x.membership ? [x.membership] : []) {
+      if (leftAlone(id, load, x, makers)) push(copied, x, load);
+    }
+    for (const [{ eventID, time }, loads] of copied) doubts.push({ eventIDs: [eventID], loads: new Set(loads), time });
     // What a process put into a container, without a packing record, left with it. A process that
     // used the container is among the questions of the reading.
     const open = (reading.unclear.get(id) || []).filter(x => x.of);
     for (const of of reading.unpacked.get(id) || []) {
-      const { container, from, to } = of, scans = (moves.get(container) || []).filter(s => s.leaving).map(({ eventID, time, amounts }) => ({ eventID, time, told: new Set(amounts.map(q => q.key)) }));
-      const away = [...scans, ...(ends.get(container) || []).filter(x => x.scrapped), ...(goneWith.get(container) || [])].filter(x => x.time >= from && (to === null || x.time < to));
-      if (!away.some(x => x.told.has(id))) for (const { eventID, time } of away) open.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true, of });
+      const { container, from, to, emptied } = of, scans = (moves.get(container) || []).filter(s => s.leaving).map(({ eventID, time, amounts, items }) => ({ eventID, time, told: new Set(amounts.map(q => q.key)), on: !items.includes(container) }));
+      const away = [...scans, ...(ends.get(container) || []).filter(x => x.scrapped), ...(goneWith.get(container) || [])].filter(x => x.time >= from && (to === null || x.time < to || (emptied && x.time === to)));
+      if (!away.some(x => x.told.has(id))) for (const { eventID, time, on = false } of away) open.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true, of, on });
     }
-    return [...(reading.unclear.get(id) || []).filter(x => !x.of), ...doubts, ...open.filter(x => mayHold(x.of, id, x.time)), ...(wrecked.get(id) || [])].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
+    return [...(reading.unclear.get(id) || []).filter(x => !x.of), ...doubts, ...open.filter(x => mayHold(x, id)), ...(wrecked.get(id) || [])].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
   }
   // Such an event used what it states, and perhaps the load of its container too.
   // The rest is a number only if it is the same with and without that load, and if
@@ -1149,6 +1198,19 @@ function trace(h, root, at, options = {}) {
     if (!namedFor.has(eventID)) { namedFor.set(eventID, new Map()); for (const x of brought.get(eventID) || []) push(namedFor.get(eventID), x.membership, x.container); }
     return namedFor.get(eventID);
   }
+  // The departure of a load that was not seen back, where the lot was made, before a process names it again.
+  const trips = new Map(); // lot -> load -> where it was seen
+  function awaySince(id, load, { eventID, time }, makers) {
+    if (!trips.has(id)) { trips.set(id, new Map()); for (const q of flow.get(id) || []) if (q.load) push(trips.get(id), q.load, q.scan); }
+    const all = (trips.get(id).get(load) || []).filter(s => s.time < time), gone = all.findLast(s => s.leaving), last = all.at(-1), site = siteOf(eventID), at = last && siteOf(last.eventID);
+    return (last?.leaving ? makers.has(site) || at === site : gone && makers.has(site) && at !== null && !makers.has(at)) ? gone : null;
+  }
+  // A crate that left by its own number, without the pallet that the process names, is not on that pallet any more.
+  function leftAlone(id, load, x, makers) {
+    const gone = awaySince(id, load, x, makers), by = gone && broughtBy(x.eventID).get(load);
+    return Boolean(by) && !by.some(c => c === load.container || (moves.get(c) || []).includes(gone));
+  }
+  const statesAll = ({ amount, loads }) => amount === Number(addUp([0, ...loads.map(x => x.quantity ?? 0)]));
   function countAs(id, leaveOut = () => false, asked = new Map(), lost = []) {
     const origin = originOf(id, leaveOut), units = new Set(origin.map(x => x.uom)), lines = [], from = affectedFrom.get(id);
     if (!origin.length || origin.some(x => x.quantity === null)) return null;
@@ -1192,15 +1254,11 @@ function trace(h, root, at, options = {}) {
     // has the crate on record. Only what was put in after that counts, and as much as came back
     // here by its amount alone. While there is a question about the crate, it is one: nobody can
     // say whether those goods came back in it.
-    const trips = new Map(), back = [];
-    for (const q of flow.get(id) || []) {
-      if (q.load) push(trips, q.load, q.scan);
-      else if (!q.scan.leaving && q.quantity !== null) back.push({ time: q.scan.time, site: siteOf(q.scan.eventID), uom: q.uom, rest: q.quantity });
-    }
+    const back = [];
+    for (const q of flow.get(id) || []) if (!q.load && !q.scan.leaving && q.quantity !== null) back.push({ time: q.scan.time, site: siteOf(q.scan.eventID), uom: q.uom, rest: q.quantity });
     const freshIn = (load, { eventID, time }, held) => {
-      const all = asked.has(load) ? [] : (trips.get(load) || []).filter(s => s.time < time), gone = all.findLast(s => s.leaving), last = all.at(-1), site = siteOf(eventID), at = last && siteOf(last.eventID);
-      const away = last?.leaving ? makers.has(site) || at === site : gone && makers.has(site) && at !== null && !makers.has(at);
-      if (!away) return held;
+      const gone = asked.has(load) ? null : awaySince(id, load, { eventID, time }, makers), site = siteOf(eventID);
+      if (!gone) return held;
       const more = added(load, gone.time, time, eventID);
       if (more === null || held === null) return null;
       let counts = Math.min(more, held);
@@ -1212,18 +1270,12 @@ function trace(h, root, at, options = {}) {
       }
       return counts;
     };
-    // A crate that left by its own number, without the pallet that the process names, is not on
-    // that pallet any more, unless the process states just as much as the records have on it.
-    const leftAlone = (load, { eventID, time }) => {
-      const gone = (trips.get(load) || []).findLast(s => s.leaving && s.time < time), by = gone && broughtBy(eventID).get(load);
-      return Boolean(by) && !by.some(c => c === load.container || (moves.get(c) || []).includes(gone));
-    };
     const spent = usedOnce(id, x => x.time >= from && !leaveOut(x.membership) && !processOf.get(x.eventID).outputs.some(y => y.key === id));
     add('used', [...spent, ...lost].flatMap(x => {
       if (!x.of) return x.membership ? [{ ...x, quantity: freshIn(x.membership, x, x.quantity) }].filter(y => y.quantity !== 0) : [x];
       // The amount that a process states is what it took out of such a crate, and more than was in there is more.
       const { amount, loads } = x.of, all = loads.map(y => y.quantity), fresh = loads.map(y => freshIn(y.load, x, y.quantity));
-      const held = amount === Number(addUp([0, ...all.map(n => n ?? 0)])) ? all : all.map((n, i) => (leftAlone(loads[i].load, x) ? fresh[i] : n));
+      const held = statesAll(x.of) ? all : all.map((n, i) => (leftAlone(id, loads[i].load, x, makers) ? fresh[i] : n));
       if (amount === null || x.quantity === null || [...held, ...fresh].includes(null)) return [x];
       const over = Math.max(0, Number(addUp([amount, ...held.map(n => -n)]))), taken = Number(addUp([over, Math.min(amount, Number(addUp([0, ...fresh])))])), less = Number(addUp([amount, -taken]));
       return less === 0 ? [x] : [{ ...x, quantity: Number(addUp([x.quantity, -less])) }];

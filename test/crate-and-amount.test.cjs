@@ -308,6 +308,8 @@ test('with --input-amount extra an amount beside a container was used beside wha
     ['a crate that had left, and 15 beside it', 45, [...start, ship(2.5, K), use(3, K, q(15))]],
     // One loose piece says nothing about what a process had put into the crate.
     ['a crate that a process filled, and one piece beside it', null, [make(10), bornIn(20, K), use(3, K, q(1))], UNSURE],
+    // These 20 lay beside it as well, so they do not say what was in it.
+    ['a crate that a process filled, and as many beside it', null, [make(30), bornIn(20, K), use(3, K, q(20))], UNSURE],
     // Only for the records of a process. What leaves is read as before.
     ['it leaves with less', 30, [...start, ship(3, K, q(30))], UNSURE],
     ['it leaves with as much', 60, [...start, ship(3, K, q(40))]],
@@ -349,7 +351,9 @@ test('with --input-amount total an amount beside a container is all that was use
     ['a crate that had left, with its amount', 60, [...start, ship(2.5, K), use(3, K, q(40))]],
     ['a crate that had left, with less', 60, [...start, ship(2.5, K), use(3, K, q(15))]],
     ['a crate that had left, with more', 40, [...start, ship(2.5, K), use(3, K, q(60))]],
-    ['a pallet of which one crate had left, with the amount of both', 60, [...stacked, ship(2.5, K), use(3, PALLET, q(40))]],
+    // Copied from the record of the pallet, or 25 others went in too.
+    ['a pallet of which one crate had left, with the amount of both', null, [...stacked, ship(2.5, K), use(3, PALLET, q(40))], UNSURE],
+    ['the same, and a record says that the crate was taken off', 35, [...stacked, unpack(2.4, PALLET, K), ship(2.5, K), use(3, PALLET, q(40))]],
     ['the same, with more than was still on it', 55, [...stacked, ship(2.5, K), use(3, PALLET, q(20))]],
     ['the same, with a part of that', 65, [...stacked, ship(2.5, K), use(3, PALLET, q(10))]],
     ['the crate left on the pallet, which was used where it left', 60, [...stacked, ship(2.5, PALLET), use(3, PALLET, q(20))]],
@@ -450,21 +454,71 @@ test('a container that came out beside a lot is no question when other records s
     ['destroyed with the amount, and its number later', 60, [...sixty, end(2, 'destroying', K, q(40)), end(3, 'destroying', K)]],
     ['two crates, used with 20 each', 60, [bornIn(40, [K, K2]), make(60), use(2, K, q(20)), use(3, K2, q(20)), ship(4, K, K2)]],
     // Then the 40 were still here when it left.
-    ['more is used later than there was without them', 5, [...sixty, ship(2, K), use(3, q(95))]],
+    ['all of it is used later', 0, [...sixty, ship(2, K), use(3, q(100))]],
     ['everything is in another crate later', 100, [...sixty, ship(2, K), pack(3, K2, q(100))]],
+    ['everything went into another crate at the time of the process', 40, [bornIn(40, K), pack(1, K2, q(40)), ship(2, K)]],
     // Here it can have taken some of the lot along.
     ['sold', null, [...sixty, sold(2, K)], UNSURE],
     ['its pallet is destroyed', null, [...sixty, pack(2, PALLET, K), end(3, 'destroying', PALLET)], UNSURE],
     ['some was used by its amount', null, [bornIn(40, K), use(2, q(30)), ship(3, K)], UNSURE],
     ['some was packed in another crate', null, [bornIn(40, K), pack(2, K2, q(30)), ship(3, K)], UNSURE],
+    // Five of the 40 can have been in it.
+    ['more is used later than there was without the 40', null, [...sixty, ship(2, K), use(3, q(95))], UNSURE],
+    ['the rest is packed after it left', null, [bornIn(40, K), ship(2, K), pack(3, K2, q(10))], UNSURE],
     ['some was used by its amount, and more later', null, [...sixty, use(2, q(10)), ship(3, K), use(4, q(60))], UNSURE],
     ['more was made afterwards', null, [bornIn(40, K), use(2, q(40)), bornIn(30, K2, 2.5), ship(3, K2)], UNSURE],
     // The 40 that came out of the crate K2 can have been in there or beside it.
     ['what was used by its amount can have been in the other crate', null, [...sixty, pack(2, K2, q(50)), use(3, q(50)), ship(4, K)], UNSURE],
     ['the amount on a pallet can count what is in its crate', null, [...sixty, pack(2, K2, q(50)), pack(2.5, PALLET, K2, q(70)), ship(4, K)], UNSURE],
+    // On the pallet beside the very amount that it came out with, that is what is in the crate, as in the record of a process.
+    ['on a pallet with the amount, of which there is more', 60, [...sixty, pack(2, PALLET, K, q(40)), ship(3, PALLET)]],
+    ['a process uses that pallet', 60, [...sixty, pack(2, PALLET, K, q(40)), use(3, PALLET)]],
+    ['that pallet is sold', 60, [...sixty, pack(2, PALLET, K, q(40)), sold(3, PALLET)]],
+    ['two crates and the amount of both', 60, [...sixty, bornIn(20, K2, 1.5), pack(2, PALLET, K, K2, q(60)), ship(3, PALLET)]],
+    ['a process used 15 out of it before', 60, [...sixty, use(1.5, K, q(15)), pack(2, PALLET, K, q(25)), ship(3, PALLET)], ['GONE_BEFORE_SCAN']],
+    ['two crates and the amount of one', null, [...sixty, bornIn(20, K2, 1.5), pack(2, PALLET, K, K2, q(40)), ship(3, PALLET)], UNSURE],
+    ['another amount on the pallet', null, [...sixty, pack(2, PALLET, K, q(30)), ship(3, PALLET)], UNSURE],
+    ['more than the amount on the pallet', null, [...sixty, pack(2, PALLET, K, q(55)), ship(3, PALLET)], UNSURE],
+    ['the pallet got the amount before the crate', null, [...sixty, pack(2, PALLET, q(40)), pack(2.5, PALLET, K), ship(3, PALLET)], UNSURE],
+    ['the crate leaves alone, and is not taken off on record', null, [...sixty, pack(2, PALLET, K, q(40)), ship(3, K)], UNSURE],
+    ['the amount is that of another crate on the pallet', null, [...sixty, pack(1.5, K2, q(40)), pack(2, PALLET, K, K2, q(40)), ship(3, PALLET)], ['LOT_MAY_BE_COUNTED_TWICE', ...UNSURE]],
+    ['on a pallet with the amount, and off it again', null, [bornIn(40, K), pack(2, PALLET, K, q(40)), unpack(3, PALLET), ship(4, K)], UNSURE],
+    ['only the crate was taken off the pallet', null, [bornIn(40, K), pack(2, PALLET, K, q(40)), unpack(3, PALLET, K), ship(4, K)], UNSURE],
+    ['its pallet stood on another one with the amount', null, [bornIn(40, K), pack(2, PALLET, K), pack(2.1, DRUM, PALLET, q(40)), unpack(2.5, PALLET, K), ship(4, K)], UNSURE],
+    // It came back with them, and they were packed from it.
+    ['everything is in another crate after it came back', null, [bornIn(40, K), ship(2, K), scan(3, 'receiving', K), pack(4, K2, q(40))], UNSURE],
+    // No amount: what is not known is no reason to take the crate for empty.
+    ['a shipment by amount was called off', null, [...sixty, ship(2, q(10)), scan(3, 'void_shipping', q(10)), ship(4, K)], UNSURE],
+    ['some came back without an amount', null, [...sixty, ship(2, q(10)), scan(3, 'receiving', q(null)), ship(4, K)], UNSURE],
   ]);
   // The same answer for who asks about the lot itself.
-  for (const events of [[bornIn(40, K), use(2, q(40)), ship(3, K)], [...sixty, sold(2, K)], [...sixty, ship(2, K), use(3, q(95))]]) assert.equal(run(events, LOT).left, run(events).left);
+  for (const events of [[bornIn(40, K), use(2, q(40)), ship(3, K)], [...sixty, sold(2, K)], [...sixty, ship(2, K), use(3, q(100))]]) assert.equal(run(events, LOT).left, run(events).left);
+});
+
+// Many systems write down the time to the minute, so the records of one instant have no order.
+test('what was made and packed at one instant does not say that another container was empty', () => {
+  const born = (hour, quantity) => ({ ...make(quantity), eventTime: scan(hour).eventTime }), gone = [make(40), pack(2, K, q(40)), end(3, 'destroying', K)];
+  const repair = (hour, quantity, ...out) => ev('TransformationEvent', hour, { bizStep: 'repairing', inputQuantityList: [q(quantity)], ...list('outputEPC', [...out, q(quantity)]) });
+  table([
+    ['more is made and packed at one instant', null, [bornIn(40, K), born(3, 40), pack(3, K2, q(40)), ship(4, K)], UNSURE],
+    ['the others are put into another crate at one instant', null, [bornIn(40, K), make(60), pack(2, K2, q(60)), unpack(3, K2, q(60)), pack(3, CLOSED, q(60)), ship(4, K)], UNSURE],
+    ['a crate was destroyed, and more is made and packed at one instant', null, [...gone, born(4, 10), pack(4, K2, q(10))], UNSURE],
+    ['emptied when a repair filled it again', null, [make(40), unpack(3, K), repair(3, 10, K), ship(4, K)], UNSURE],
+    ['emptied when it left', null, [bornIn(40, K), ship(3, K), unpack(3, K)], ['UNMATCHED_DELETE_ALL', ...UNSURE]],
+    ['emptied before that', 40, [bornIn(40, K), unpack(2.9, K), ship(3, K)]],
+    // A repair gives back what had been there: 40 were still here when the crate had left.
+    ['all of it is repaired later', 40, [bornIn(40, K), ship(2, K), repair(3, 40)]],
+  ]);
+});
+
+// Between two halls of a company goods go without a record.
+test('a lot that was made at two places can be in a crate although as much was packed since', () => {
+  const other = { ...make(60), ...at('https://id.gs1.org/414/' + digit('952123400002')) }, { readPoint, bizLocation, ...nowhere } = make(60);
+  table([
+    ['made in two halls', null, [bornIn(40, K), other, pack(2, K2, q(40)), ship(3, K)], UNSURE],
+    ['made at a place that nobody wrote down', null, [bornIn(40, K), nowhere, pack(2, K2, q(40)), ship(3, K)], UNSURE],
+    ['a crate that was destroyed', null, [make(40), other, pack(2, K, q(40)), pack(2.5, K2, q(40)), end(3, 'destroying', K)], UNSURE],
+  ]);
 });
 
 test('a crate that was destroyed is no question when other records say that it was empty', () => {
@@ -489,6 +543,10 @@ test('a crate that left before its pallet left once', () => {
     ['the pallet leaves later', 60, [...stacked, ship(3, K), ship(4, PALLET)]],
     ['a process uses the pallet later', 60, [...stacked, ship(3, K), use(4, PALLET)]],
     ['the customer got the crate, and a process uses the pallet', 60, [...stacked, ship(3, K), { ...scan(3.5, 'receiving', K), ...at(CUSTOMER) }, use(4, PALLET)]],
+    // 25 of these 40 had left. Was the amount copied from the record of the pallet, or were 25 others used?
+    ['a process uses the pallet and states the amount of both', null, [...stacked, ship(3, K), use(4, PALLET, q(40))], UNSURE],
+    ['the same, and the crate was back on it', 60, [...stacked, ship(3, PALLET), use(4, PALLET, q(40))]],
+    ['a record says that the crate was taken off', 60, [...stacked, unpack(2.5, PALLET, K), ship(3, K), use(4, PALLET, q(15))]],
   ]);
   // The crate comes back without a record. What is put in then has not left yet.
   table([
