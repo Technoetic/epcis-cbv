@@ -9,6 +9,11 @@ const assert = require('node:assert/strict');
 const { history } = require('../kits/full/epcis/history.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
 const { addUp } = require('../kits/full/epcis/joins.cjs');
+const { statusBasis } = require('../kits/full/epcis/basis.cjs');
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const digit = text => text + (10 - [...text].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 1 : 3), 0) % 10) % 10;
 const box = n => 'https://id.gs1.org/00/' + digit('0952123400000' + String(n).padStart(4, '0')), unit = n => 'https://id.gs1.org/01/09521234543220/21/U' + n;
@@ -28,15 +33,15 @@ const pack = (hour, parentID, ...what) => ev('AggregationEvent', hour, { action:
 const process = (hour, what, out = [unit(hour)], more = {}) => ev('TransformationEvent', hour, { bizStep: 'assembling', ...list('inputEPC', what), ...list('outputEPC', out), ...more });
 const use = (hour, ...what) => process(hour, what);
 const scan = (hour, bizStep, ...what) => ev('ObjectEvent', hour, { action: 'OBSERVE', bizStep, ...list('epc', what) });
-const ship = (hour, ...what) => scan(hour, 'shipping', ...what);
+const ship = (hour, ...what) => scan(hour, 'shipping', ...what), at = id => ({ readPoint: { id }, bizLocation: { id } });
 
-function run(events, root = RAW) {
-  const out = trace(history([{ '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: events } }]), root);
+function run(events, root = RAW, options = {}) {
+  const out = trace(history([{ '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: events } }]), root, undefined, options);
   const total = rows => (rows === null || rows === undefined ? null : Number(rows.reduce((sum, x) => sum + x.quantity, 0).toFixed(6)));
   const lot = id => out.lots.find(x => x.id === id);
   return { out, left: total(lot(LOT)?.notLeft), other: total(lot(OTHER)?.notLeft), shipped: total(lot(LOT)?.shipped), asks: out.alerts.map(x => x.reason), notes: out.notices.map(x => x.reason) };
 }
-const table = rows => { for (const [name, left, events, asks = []] of rows) { const got = run(events); assert.deepEqual([got.left, got.asks], [left, asks], name); } };
+const table = (rows, options) => { for (const [name, left, events, asks = [], other] of rows) { const got = run(events, RAW, options); assert.deepEqual([got.left, got.asks, other === undefined ? undefined : got.other], [left, asks, other], name); } };
 const start = [make(100), pack(2, K, q(40))], UNSURE = ['LOT_AMOUNT_UNCERTAIN'], TWICE = ['LOT_MAY_BE_COUNTED_TWICE'];
 
 test('a process that names a crate and what was in it used that once', () => {
@@ -270,6 +275,296 @@ test('a repair or an inspection takes nothing of what it gives back', () => {
     ['another crate is used with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), use(4, K2, q(40))]],
     ['another crate leaves with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), ship(4, K2, q(40))]],
     ['another crate, packed on record', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), pack(3.5, K2, q(40)), use(4, K2)]],
+  ]);
+});
+
+// What a company means by an amount beside a container is not in its records. It can say so.
+const two = [make(100), pack(2, K, q(25)), pack(2.1, K2, q(15))], stacked = [...two, pack(2.2, PALLET, K, K2)], drum = [make(100), pack(2, DRUM, q(40))];
+const mixed = [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER))], pump = 'https://id.gs1.org/01/' + digit('0952123454333') + '/21/P1', fitted = [make(100), pack(2, pump, q(40))];
+const halves = (first, second) => [first, second].map((what, i) => process(3 + i, what, [unit(3 + i)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ae' }));
+
+// Made in a container, or beside it: the record names both and says no more.
+const bornIn = (quantity, id, hour = 1) => ev('TransformationEvent', hour, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputEPCList: [id].flat(), outputQuantityList: [q(quantity)] });
+
+test('with --input-amount extra an amount beside a container was used beside what is in it', () => {
+  table([
+    ['less than is in there', 45, [...start, use(3, K, q(15))]],
+    ['as much', 20, [...start, use(3, K, q(40))]],
+    ['more', 0, [...start, use(3, K, q(60))]],
+    ['only the crate', 60, [...start, use(3, K)]],
+    ['only the amount', 60, [...start, use(3, q(40))]],
+    ['two crates', 20, [...two, use(3, K, K2, q(40))]],
+    ['a pallet', 50, [...stacked, use(3, PALLET, q(10))]],
+    ['a pallet and its crates', 50, [...stacked, use(3, PALLET, K, K2, q(10))]],
+    ['a crate with another lot in it too', 20, [...mixed, use(3, K, q(40))], [], 40],
+    ['two records of one process', 20, [...start, ...halves([K], [q(40)])]],
+    ['a drum that is used twice', 50, [...drum, use(3, DRUM), use(4, DRUM, q(10))]],
+    ['a drum, and loose ones each time', 45, [...drum, back(3, DRUM, q(5)), back(4, DRUM, q(10))]],
+    ['a product with parts of the lot in it', 20, [...fitted, use(3, pump, q(40))]],
+    ['a repair that loses 5', 95, [...start, repair(3, [K, q(15)], [q(50)])]],
+    ['a repair out of which all come back', 100, [...start, repair(3, [K, q(15)], [K, q(55)])]],
+    ['a repair, and then nobody knows whether the 15 are in the crate', null, [...start, repair(3, [K, q(15)], [K, q(55)]), use(4, K)], UNSURE],
+    ['an amount that nobody knows', null, [...start, use(3, K, q(null))]],
+    ['a crate that had left, and 15 beside it', 45, [...start, ship(2.5, K), use(3, K, q(15))]],
+    // One loose piece says nothing about what a process had put into the crate.
+    ['a crate that a process filled, and one piece beside it', null, [make(10), bornIn(20, K), use(3, K, q(1))], UNSURE],
+    // These 20 lay beside it as well, so they do not say what was in it.
+    ['a crate that a process filled, and as many beside it', null, [make(30), bornIn(20, K), use(3, K, q(20))], UNSURE],
+    // Only for the records of a process. What leaves is read as before.
+    ['it leaves with less', 30, [...start, ship(3, K, q(30))], UNSURE],
+    ['it leaves with as much', 60, [...start, ship(3, K, q(40))]],
+  ], { inputAmount: 'extra' });
+});
+
+test('with --input-amount total an amount beside a container is all that was used, and the rest is still in there', () => {
+  table([
+    ['less than is in there', 85, [...start, use(3, K, q(15))]],
+    ['less, and later the crate', 60, [...start, use(3, K, q(15)), use(4, K)]],
+    ['less, and later the crate leaves', 60, [...start, use(3, K, q(15)), ship(4, K)]],
+    ['less, and later the rest is stated', 60, [...start, use(3, K, q(15)), use(4, K, q(25))]],
+    ['less, and later more than the rest', 45, [...start, use(3, K, q(15)), use(4, K, q(40))]],
+    ['as much', 60, [...start, use(3, K, q(40))]],
+    ['more', 40, [...start, use(3, K, q(60))]],
+    ['two crates and their sum', 60, [...two, use(3, K, K2, q(40))]],
+    ['two crates and a line for each', 60, [...two, use(3, K, K2, q(25), q(15))]],
+    ['two crates and more', 50, [...two, use(3, K, K2, q(50))]],
+    // Less than was in both: nobody knows which one is empty now, and that matters when one of them moves.
+    ['two crates and less', 70, [...two, use(3, K, K2, q(30))]],
+    ['two crates and less, and later one of them', null, [...two, use(3, K, K2, q(30)), use(4, K)], UNSURE],
+    ['a pallet and all of it', 60, [...stacked, use(3, PALLET, q(40))]],
+    ['a pallet and less', 90, [...stacked, use(3, PALLET, q(10))]],
+    ['a pallet and less, and later a crate of it', null, [...stacked, use(3, PALLET, q(10)), use(4, K)], UNSURE],
+    // A lot in there without an amount was not used.
+    ['one of two lots', 60, [...mixed, use(3, K, q(40))], [], 50],
+    ['one of two lots, and later the crate', 60, [...mixed, use(3, K, q(40)), use(4, K)], [], 40],
+    ['a drum in parts', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM, q(10)), use(5, DRUM, q(20))]],
+    ['a drum that comes out each time', 60, [...drum, back(3, DRUM, q(10)), back(4, DRUM, q(10)), back(5, DRUM, q(20))]],
+    ['a drum in parts, and the last one takes the rest', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM)]],
+    ['a drum in parts, and filled up in between', 50, [...drum, use(3, DRUM, q(10)), pack(4, DRUM, q(10)), use(5, DRUM)]],
+    ['a repair of some of them', 100, [...start, repair(3, [K, q(30)], [q(30)])]],
+    ['a repair of some of them that loses 2', 98, [...start, repair(3, [K, q(30)], [q(28)])]],
+    ['a repair that gives all back in the crate, and later the crate', 60, [...start, repair(3, [K, q(40)], [K, q(40)]), use(4, K)]],
+    // The other 20 stayed in the crate. Did the 20 that came out go back into it?
+    ['a repair of a half that comes out with the crate, and later the crate', null, [...start, repair(3, [K, q(20)], [K, q(20)]), use(4, K)], UNSURE],
+    ['less, and the crate is sold', 60, [...start, use(3, K, q(15)), scan(4, 'retail_selling', K)]],
+    // What had left in the crate is not used here a second time.
+    ['a crate that had left, with its amount', 60, [...start, ship(2.5, K), use(3, K, q(40))]],
+    ['a crate that had left, with less', 60, [...start, ship(2.5, K), use(3, K, q(15))]],
+    ['a crate that had left, with more', 40, [...start, ship(2.5, K), use(3, K, q(60))]],
+    // Copied from the record of the pallet, or 25 others went in too.
+    ['a pallet of which one crate had left, with the amount of both', null, [...stacked, ship(2.5, K), use(3, PALLET, q(40))], UNSURE],
+    ['the same, and a record says that the crate was taken off', 35, [...stacked, unpack(2.4, PALLET, K), ship(2.5, K), use(3, PALLET, q(40))]],
+    ['the same, with more than was still on it', 55, [...stacked, ship(2.5, K), use(3, PALLET, q(20))]],
+    ['the same, with a part of that', 65, [...stacked, ship(2.5, K), use(3, PALLET, q(10))]],
+    ['the crate left on the pallet, which was used where it left', 60, [...stacked, ship(2.5, PALLET), use(3, PALLET, q(20))]],
+    ['a crate that had left and was filled again', 30, [...start, ship(2.5, K), pack(2.7, K, q(30)), use(3, K, q(30))]],
+    ['the same, filled once more and used up', 890, [make(1000), pack(2, K, q(40)), ship(2.5, K), pack(2.7, K, q(30)), use(3, K, q(30)), pack(4, K, q(40)), use(5, K)]],
+    ['the same, filled once more and sent', 890, [make(1000), pack(2, K, q(40)), ship(2.5, K), pack(2.7, K, q(30)), use(3, K, q(30)), pack(4, K, q(40)), ship(5, K)]],
+    // A pallet of which a part was used stays, and so does the empty crate on it.
+    ['a crate that a process emptied on its pallet and that was filled there again', 55, [make(100), make(50, OTHER), pack(2, K, q(20)), pack(2.1, K2, q(30, OTHER)), pack(2.2, PALLET, K, K2), use(3, PALLET, q(20)), pack(4, K, q(25)), ship(5, PALLET)], [], 20],
+    ['an empty crate that was filled on its pallet later', 70, [make(100), pack(2, K, q(20)), pack(2.2, PALLET, K, K2), use(3, PALLET, q(5)), pack(4, K2, q(10)), ship(5, PALLET)]],
+    // The amount can stand for this record or for the whole process.
+    ['two records of one process', null, [...start, ...halves([K], [q(40)])], UNSURE],
+    ['two records of one process, and the last one has the sum', null, [...two, ...halves([K], [K2, q(40)])], UNSURE],
+    // A product is no container: the parts in it are not what was used beside it.
+    ['a product with as many parts of the lot in it', null, [...fitted, use(3, pump, q(40))], UNSURE],
+    ['a product with other parts of the lot in it', 30, [...fitted, use(3, pump, q(30))]],
+    ['an amount that nobody knows', null, [...start, use(3, K, q(null))]],
+    ['it leaves with less', 30, [...start, ship(3, K, q(30))], UNSURE],
+  ], { inputAmount: 'total' });
+});
+
+test('a result says which meaning of the amounts it was read with', () => {
+  const same = [...start, use(3, K, q(40))], less = [...start, use(3, K, q(15))];
+  // Told what the amount means, there is nothing to mention about it.
+  assert.deepEqual([{}, { inputAmount: 'total' }, { inputAmount: 'extra' }].map(options => { const { out, notes } = run(same, RAW, options); return [out.inputAmount, notes.includes('LOT_NAMED_WITH_ITS_CONTAINER')]; }), [[undefined, true], ['total', false], ['extra', false]]);
+  assert.equal('inputAmount' in run(same).out, false);
+  for (const inputAmount of ['more', '', null, true]) assert.throws(() => run(same, RAW, { inputAmount }), /inputAmount.*extra or total/);
+  const doc = { '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: less } };
+  assert.deepEqual([{}, { inputAmount: 'total' }, { inputAmount: 'extra' }].map(options => { const r = statusBasis([doc], { root: RAW, ...options }); return [r.inputAmount, r.reviewRequired]; }), [[undefined, true], ['total', false], ['extra', false]]);
+  // The commands pass it on, and refuse another word.
+  const dir = mkdtempSync(path.join(tmpdir(), 'epcis-amount-')), file = path.join(dir, 'crate.json');
+  const call = (command, amount) => { const r = spawnSync(globalThis.process.execPath, [path.join(__dirname, '../scripts/epcis.cjs'), ...command, '--input-amount', amount, '--file', file, '--root', RAW, '--fail-on-review'], { encoding: 'utf8' }); return [r.status, r.stdout && JSON.parse(r.stdout), r.stderr]; };
+  try {
+    writeFileSync(file, JSON.stringify(doc));
+    const [status, out] = call(['trace'], 'total'), [ended, basis] = call(['contracts', 'statusBasis'], 'extra'), [refused, nothing, why] = call(['trace'], 'all');
+    assert.deepEqual([status, out.inputAmount, out.lots.find(x => x.id === LOT).notLeft], [0, 'total', [{ quantity: 85, uom: null }]]);
+    assert.deepEqual([ended, basis.inputAmount, refused, nothing], [0, 'extra', 1, '']);
+    assert.match(why, /input-amount.*extra or total/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Ended with a DELETE, by its number.
+const end = (hour, bizStep, ...what) => ev('ObjectEvent', hour, { action: 'DELETE', bizStep, ...list('epc', what) });
+
+test('a crate that was destroyed with goods in it on paper is a question', () => {
+  table([
+    ['destroyed', null, [...start, end(3, 'destroying', K)], UNSURE],
+    ['destroyed, with the amount', 60, [...start, end(3, 'destroying', K, q(40))]],
+    ['its pallet', null, [...stacked, end(3, 'destroying', PALLET)], UNSURE],
+    ['after a process used it', 60, [...start, use(2.5, K), end(3, 'destroying', K)]],
+    ['after it had left', 60, [...start, ship(2.5, K), end(3, 'destroying', K)]],
+    ['after the customer got it', 60, [...start, ship(2.5, K), { ...scan(2.7, 'receiving', K), ...at(CUSTOMER) }, { ...end(3, 'destroying', K), ...at(CUSTOMER) }]],
+    ['after it came back', 60, [...start, ship(2.5, K), scan(2.7, 'receiving', K), end(3, 'destroying', K)]],
+    ['after it was sold', 60, [...start, scan(2.5, 'retail_selling', K), end(3, 'destroying', K)]],
+    ['filled again after it had left', null, [...start, ship(2.5, K), pack(2.7, K, q(20)), end(3, 'destroying', K)], UNSURE],
+    ['filled again after a process used it', null, [...start, process(2.5, [K], [unit(3), K]), pack(2.7, K, q(20)), end(3, 'destroying', K)], UNSURE],
+    ['after an inspection that gave the goods back', null, [...start, repair(2.5, [K], [K, q(40)]), end(3, 'destroying', K)], UNSURE],
+    // What came back is used first, so the loose 15 were some of it, or not if they are all destroyed.
+    ['after it came back, and other goods are used', null, [...start, ship(2.5, K), scan(2.7, 'receiving', K), end(3, 'destroying', K), use(4, q(15))], UNSURE],
+    // Gone with their crate or not, they were not more than what had come back.
+    ['another crate, after goods came back', 60, [...start, ship(2.5, K), scan(2.7, 'receiving', K), pack(2.8, K2, q(40)), end(3, 'destroying', K2)]],
+    ['after it was unpacked', 100, [...start, unpack(2.5, K), end(3, 'destroying', K)]],
+    ['nothing of the lot is left', 0, [make(40), pack(2, K, q(40)), use(2.5, q(40)), end(3, 'destroying', K)]],
+    // That ends the number, and nobody can tell what became of the goods.
+    ['its number was ended', 100, [...start, end(3, 'decommissioning', K)]],
+  ]);
+});
+
+test('a crate that comes out of a process beside a lot can hold it, and a packing record says so', () => {
+  table([
+    ['it leaves', null, [bornIn(40, K), ship(3, K)], UNSURE],
+    ['a process uses it', null, [bornIn(40, K), use(3, K)], UNSURE],
+    ['it leaves with the amount', 0, [bornIn(40, K), ship(3, K, q(40))]],
+    ['a record packs all of it', 0, [bornIn(40, K), pack(2, K, q(40)), ship(3, K)]],
+    ['a record packs 40 of 100', 60, [bornIn(100, K), pack(2, K, q(40)), ship(3, K)]],
+    ['it stays', 40, [bornIn(40, K)]],
+    ['it is destroyed', null, [bornIn(40, K), end(3, 'destroying', K)], UNSURE],
+    ['a process uses the pallet under it', null, [bornIn(40, K), pack(2, PALLET, K), use(3, PALLET)], UNSURE],
+    ['a drum that had been used before', null, [make(20), pack(2, DRUM, q(10)), use(3, DRUM), bornIn(40, DRUM, 4), use(5, DRUM)], UNSURE],
+    // Emptied on record, or used with all of the amount: then it goes away empty.
+    ['everything is unpacked, and it leaves', 40, [bornIn(40, K), unpack(2, K), ship(3, K)]],
+    ['the 40 are unpacked, and it leaves', 40, [bornIn(40, K), unpack(2, K, q(40)), ship(3, K)], ['UNMATCHED_DELETE']],
+    ['30 are unpacked, and it leaves', null, [bornIn(40, K), unpack(2, K, q(30)), ship(3, K)], ['UNMATCHED_DELETE', ...UNSURE]],
+    ['a process uses it with the 40, and it leaves', 0, [bornIn(40, K), use(2, K, q(40)), ship(3, K)]],
+    ['a process uses it with 30, and it leaves', null, [bornIn(40, K), use(2, K, q(30)), ship(3, K)], UNSURE],
+  ]);
+});
+
+test('a container that came out beside a lot is no question when other records say where the lot went', () => {
+  const sixty = [bornIn(40, K), make(60)], sold = (hour, ...what) => scan(hour, 'retail_selling', ...what);
+  table([
+    ['used by its amount', 0, [bornIn(40, K), use(2, q(40)), ship(3, K)]],
+    ['shipped by its amount', 0, [bornIn(40, K), ship(2, q(40)), ship(3, K)]],
+    ['packed in another crate', 40, [bornIn(40, K), pack(2, K2, q(40)), ship(3, K)]],
+    ['on a pallet, with the amount', 0, [bornIn(40, K), pack(2, PALLET, K, q(40)), ship(3, PALLET)]],
+    ['one of two crates was filled on record', 0, [bornIn(40, [K, K2]), pack(2, K, q(40)), ship(3, K), ship(3.5, K2)]],
+    ['sold with the amount', 60, [...sixty, sold(2, K, q(40))]],
+    ['shipped with the amount, and back empty', 60, [...sixty, ship(2, K, q(40)), scan(3, 'receiving', K), ship(4, K)]],
+    ['destroyed with the amount, and its number later', 60, [...sixty, end(2, 'destroying', K, q(40)), end(3, 'destroying', K)]],
+    ['two crates, used with 20 each', 60, [bornIn(40, [K, K2]), make(60), use(2, K, q(20)), use(3, K2, q(20)), ship(4, K, K2)]],
+    // Then the 40 were still here when it left.
+    ['all of it is used later', 0, [...sixty, ship(2, K), use(3, q(100))]],
+    ['everything is in another crate later', 100, [...sixty, ship(2, K), pack(3, K2, q(100))]],
+    ['everything went into another crate at the time of the process', 40, [bornIn(40, K), pack(1, K2, q(40)), ship(2, K)]],
+    // Here it can have taken some of the lot along.
+    ['sold', null, [...sixty, sold(2, K)], UNSURE],
+    ['its pallet is destroyed', null, [...sixty, pack(2, PALLET, K), end(3, 'destroying', PALLET)], UNSURE],
+    ['some was used by its amount', null, [bornIn(40, K), use(2, q(30)), ship(3, K)], UNSURE],
+    ['some was packed in another crate', null, [bornIn(40, K), pack(2, K2, q(30)), ship(3, K)], UNSURE],
+    // Five of the 40 can have been in it.
+    ['more is used later than there was without the 40', null, [...sixty, ship(2, K), use(3, q(95))], UNSURE],
+    ['the rest is packed after it left', null, [bornIn(40, K), ship(2, K), pack(3, K2, q(10))], UNSURE],
+    ['some was used by its amount, and more later', null, [...sixty, use(2, q(10)), ship(3, K), use(4, q(60))], UNSURE],
+    ['more was made afterwards', null, [bornIn(40, K), use(2, q(40)), bornIn(30, K2, 2.5), ship(3, K2)], UNSURE],
+    // The 40 that came out of the crate K2 can have been in there or beside it.
+    ['what was used by its amount can have been in the other crate', null, [...sixty, pack(2, K2, q(50)), use(3, q(50)), ship(4, K)], UNSURE],
+    ['the amount on a pallet can count what is in its crate', null, [...sixty, pack(2, K2, q(50)), pack(2.5, PALLET, K2, q(70)), ship(4, K)], UNSURE],
+    // On the pallet beside the very amount that it came out with, that is what is in the crate, as in the record of a process.
+    ['on a pallet with the amount, of which there is more', 60, [...sixty, pack(2, PALLET, K, q(40)), ship(3, PALLET)]],
+    ['a process uses that pallet', 60, [...sixty, pack(2, PALLET, K, q(40)), use(3, PALLET)]],
+    ['that pallet is sold', 60, [...sixty, pack(2, PALLET, K, q(40)), sold(3, PALLET)]],
+    ['two crates and the amount of both', 60, [...sixty, bornIn(20, K2, 1.5), pack(2, PALLET, K, K2, q(60)), ship(3, PALLET)]],
+    ['a process used 15 out of it before', 60, [...sixty, use(1.5, K, q(15)), pack(2, PALLET, K, q(25)), ship(3, PALLET)], ['GONE_BEFORE_SCAN']],
+    ['two crates and the amount of one', null, [...sixty, bornIn(20, K2, 1.5), pack(2, PALLET, K, K2, q(40)), ship(3, PALLET)], UNSURE],
+    ['another amount on the pallet', null, [...sixty, pack(2, PALLET, K, q(30)), ship(3, PALLET)], UNSURE],
+    ['more than the amount on the pallet', null, [...sixty, pack(2, PALLET, K, q(55)), ship(3, PALLET)], UNSURE],
+    ['the pallet got the amount before the crate', null, [...sixty, pack(2, PALLET, q(40)), pack(2.5, PALLET, K), ship(3, PALLET)], UNSURE],
+    ['the crate leaves alone, and is not taken off on record', null, [...sixty, pack(2, PALLET, K, q(40)), ship(3, K)], UNSURE],
+    ['the amount is that of another crate on the pallet', null, [...sixty, pack(1.5, K2, q(40)), pack(2, PALLET, K, K2, q(40)), ship(3, PALLET)], ['LOT_MAY_BE_COUNTED_TWICE', ...UNSURE]],
+    ['on a pallet with the amount, and off it again', null, [bornIn(40, K), pack(2, PALLET, K, q(40)), unpack(3, PALLET), ship(4, K)], UNSURE],
+    ['only the crate was taken off the pallet', null, [bornIn(40, K), pack(2, PALLET, K, q(40)), unpack(3, PALLET, K), ship(4, K)], UNSURE],
+    ['its pallet stood on another one with the amount', null, [bornIn(40, K), pack(2, PALLET, K), pack(2.1, DRUM, PALLET, q(40)), unpack(2.5, PALLET, K), ship(4, K)], UNSURE],
+    // It came back with them, and they were packed from it.
+    ['everything is in another crate after it came back', null, [bornIn(40, K), ship(2, K), scan(3, 'receiving', K), pack(4, K2, q(40))], UNSURE],
+    // No amount: what is not known is no reason to take the crate for empty.
+    ['a shipment by amount was called off', null, [...sixty, ship(2, q(10)), scan(3, 'void_shipping', q(10)), ship(4, K)], UNSURE],
+    ['some came back without an amount', null, [...sixty, ship(2, q(10)), scan(3, 'receiving', q(null)), ship(4, K)], UNSURE],
+  ]);
+  // The same answer for who asks about the lot itself.
+  for (const events of [[bornIn(40, K), use(2, q(40)), ship(3, K)], [...sixty, sold(2, K)], [...sixty, ship(2, K), use(3, q(100))]]) assert.equal(run(events, LOT).left, run(events).left);
+});
+
+// Many systems write down the time to the minute, so the records of one instant have no order.
+test('what was made and packed at one instant does not say that another container was empty', () => {
+  const born = (hour, quantity) => ({ ...make(quantity), eventTime: scan(hour).eventTime }), gone = [make(40), pack(2, K, q(40)), end(3, 'destroying', K)];
+  const repair = (hour, quantity, ...out) => ev('TransformationEvent', hour, { bizStep: 'repairing', inputQuantityList: [q(quantity)], ...list('outputEPC', [...out, q(quantity)]) });
+  table([
+    ['more is made and packed at one instant', null, [bornIn(40, K), born(3, 40), pack(3, K2, q(40)), ship(4, K)], UNSURE],
+    ['the others are put into another crate at one instant', null, [bornIn(40, K), make(60), pack(2, K2, q(60)), unpack(3, K2, q(60)), pack(3, CLOSED, q(60)), ship(4, K)], UNSURE],
+    ['a crate was destroyed, and more is made and packed at one instant', null, [...gone, born(4, 10), pack(4, K2, q(10))], UNSURE],
+    ['emptied when a repair filled it again', null, [make(40), unpack(3, K), repair(3, 10, K), ship(4, K)], UNSURE],
+    ['emptied when it left', null, [bornIn(40, K), ship(3, K), unpack(3, K)], ['UNMATCHED_DELETE_ALL', ...UNSURE]],
+    ['emptied before that', 40, [bornIn(40, K), unpack(2.9, K), ship(3, K)]],
+    // A repair gives back what had been there: 40 were still here when the crate had left.
+    ['all of it is repaired later', 40, [bornIn(40, K), ship(2, K), repair(3, 40)]],
+  ]);
+});
+
+// Between two halls of a company goods go without a record.
+test('a lot that was made at two places can be in a crate although as much was packed since', () => {
+  const other = { ...make(60), ...at('https://id.gs1.org/414/' + digit('952123400002')) }, { readPoint, bizLocation, ...nowhere } = make(60);
+  table([
+    ['made in two halls', null, [bornIn(40, K), other, pack(2, K2, q(40)), ship(3, K)], UNSURE],
+    ['made at a place that nobody wrote down', null, [bornIn(40, K), nowhere, pack(2, K2, q(40)), ship(3, K)], UNSURE],
+    ['a crate that was destroyed', null, [make(40), other, pack(2, K, q(40)), pack(2.5, K2, q(40)), end(3, 'destroying', K)], UNSURE],
+  ]);
+});
+
+test('a crate that was destroyed is no question when other records say that it was empty', () => {
+  const kg = n => q(n, LOT, 'KGM'), gone = hour => end(hour, 'destroying', K);
+  table([
+    ['more is used later than there was without its goods', 5, [...start, gone(3), use(4, q(95))]],
+    ['everything is in another crate later', 100, [...start, gone(3), pack(4, K2, q(100))]],
+    ['everything was in another crate before', 100, [...start, pack(2.5, K2, q(100)), gone(3)]],
+    ['as much is used as there was without its goods', null, [...start, gone(3), use(4, q(60))], UNSURE],
+    // One of the two crates had been emptied without a record, and nobody knows which one.
+    ['the goods of one of two crates are in a third', null, [make(80), pack(2, K, q(40)), pack(2.1, K2, q(40)), pack(2.5, CLOSED, q(40)), gone(3)], UNSURE],
+    ['some had been used out of it by its amount', null, [...start, use(2.5, q(30)), gone(3), use(4, q(50))], UNSURE],
+    ['it was filled up, and there was less in all before that', null, [make(100), pack(2, K, q(10)), pack(2.2, K2, q(80)), unpack(2.4, K2), pack(2.6, K, q(30)), gone(3)], UNSURE],
+    ['its first goods were used by their amount, and it was filled again', null, [make(100), pack(2, K, q(20)), use(2.2, q(20)), pack(2.4, K, q(30)), pack(2.6, K2, q(50)), gone(3)], UNSURE],
+    ['the goods in one record and the crate in another', null, [...start, end(3, 'destroying', q(40)), gone(3.1)], UNSURE],
+    ['amounts that add up only as decimals', null, [make(0.3, LOT, 'KGM'), pack(2, K2, kg(0.1)), pack(2.1, K, kg(0.2)), gone(3), use(4, kg(0.1))], UNSURE],
+  ]);
+});
+
+test('a crate that left before its pallet left once', () => {
+  table([
+    ['the pallet leaves later', 60, [...stacked, ship(3, K), ship(4, PALLET)]],
+    ['a process uses the pallet later', 60, [...stacked, ship(3, K), use(4, PALLET)]],
+    ['the customer got the crate, and a process uses the pallet', 60, [...stacked, ship(3, K), { ...scan(3.5, 'receiving', K), ...at(CUSTOMER) }, use(4, PALLET)]],
+    // 25 of these 40 had left. Was the amount copied from the record of the pallet, or were 25 others used?
+    ['a process uses the pallet and states the amount of both', null, [...stacked, ship(3, K), use(4, PALLET, q(40))], UNSURE],
+    ['the same, and the crate was back on it', 60, [...stacked, ship(3, PALLET), use(4, PALLET, q(40))]],
+    ['a record says that the crate was taken off', 60, [...stacked, unpack(2.5, PALLET, K), ship(3, K), use(4, PALLET, q(15))]],
+  ]);
+  // The crate comes back without a record. What is put in then has not left yet.
+  table([
+    ['a process uses the crate', 60, [...start, ship(3, K), use(4, K)]],
+    ['a process uses the crate with its amount', 60, [...start, ship(3, K), use(4, K, q(40))]],
+    ['a process uses the crate with another amount', null, [...start, ship(3, K), use(4, K, q(15))], UNSURE],
+    ['filled again and used', 30, [...start, ship(3, K), pack(4, K, q(30)), use(5, K)], ['OLD_LOAD_MAY_REMAIN']],
+    ['filled again and sent', 30, [...start, ship(3, K), pack(4, K, q(30)), ship(5, K)], ['OLD_LOAD_MAY_REMAIN']],
+    ['filled, used, filled and sent', 880, [make(1000), pack(2, K, q(40)), ship(3, K), pack(4, K, q(40)), use(5, K), pack(6, K, q(40)), ship(7, K)], ['OLD_LOAD_MAY_REMAIN']],
+    ['30 are taken out, 20 put in, and it is used', 40, [...start, ship(3, K), unpack(4, K, q(30)), pack(5, K, q(20)), use(6, K)]],
+  ]);
+  // It comes back, and the record gives only the amount.
+  const back = (hour, n) => scan(hour, 'receiving', q(n));
+  table([
+    ['all of it, and the crate is used', 60, [...start, ship(3, K), back(4, 40), use(5, K)]],
+    ['all of it, and the crate is used with another one', 45, [...start, pack(2.1, K2, q(15)), ship(3, K), back(4, 40), use(5, K, K2)]],
+    ['all of it, other goods are used, and then the crate', 45, [...start, ship(3, K), back(4, 40), use(5, q(15)), use(6, K)]],
+    ['15 of the 40, and the crate is used', 60, [...start, ship(3, K), back(4, 15), use(5, K)]],
   ]);
 });
 

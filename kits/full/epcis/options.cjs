@@ -64,6 +64,7 @@ const commands = {
     ] },
     statusBasis: { does: 'Whether each product was seen leaving or arriving, or only inferred from packing.', guide: 'docs/epcis.md#contracts', options: [
       ROOT, DOCS, AT, KNOWN_AT,
+      ['input-amount', 'extra|total', 'what your records mean by an amount beside a container that went into a process: more of the lot than is in there, or all that was used'],
       ['no-retracted', null, 'leave out things whose only evidence was declared wrong'],
       REVIEW,
     ] },

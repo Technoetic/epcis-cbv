@@ -87,7 +87,7 @@ function statusBasis(documents, options = {}) {
   const atParam = options.at === null ? undefined : options.at;
   const until = atParam === undefined ? null : instant(atParam, 'at');
   const root = keyOf(expand(rootRaw, h.context[1]));
-  const traceResult = trace(h, rootRaw, atParam);
+  const traceResult = trace(h, rootRaw, atParam, { inputAmount: options.inputAmount });
 
   // Build scope of entities reached from root.
   const scope = new Set([root]);
@@ -321,6 +321,7 @@ function statusBasis(documents, options = {}) {
     root,
     at: options.at ?? null,
     asOfRecordTime: options.recordTime ?? null,
+    ...(options.inputAmount ? { inputAmount: options.inputAmount } : {}),
     observed: traceResult.observed,
     reviewRequired: alerts.length > 0,
     alerts,

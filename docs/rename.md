@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.1](releases/v0.18.1.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.2](releases/v0.18.2.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.1
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.2
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.18.1.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.1/epcis-0.18.1.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.18.2.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.2/epcis-0.18.2.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.1
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.2
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,15 +74,25 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.18.1
+git checkout v0.18.2
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
 
-**v0.18.0**에서 v0.18.1로 올리면 다음이 달라집니다. 데이터베이스는 바꿀 것이 없습니다. 나머지는 [v0.18.1 안내](releases/v0.18.1.md)에 있습니다.
+**v0.18.1**에서 v0.18.2로 올리면 다음이 달라집니다. 데이터베이스는 바꿀 것이 없습니다. 나머지는 [v0.18.2 안내](releases/v0.18.2.md)에 있습니다.
+
+- 공정 기록에 용기 번호와 수량을 함께 적고 그 수량의 뜻이 늘 같다면 `trace`에 [`--input-amount`](epcis.md#input-amount)를 주세요. `LOT_AMOUNT_UNCERTAIN`으로 묻던 자리에 수가 나옵니다.
+- 로트가 든 용기를 번호만 적어 폐기했거나, 생산 기록의 산출물에 용기(SSCC, GRAI)와 로트를 함께 적고 포장 기록을 남기지 않았다면 `trace`를 다시 돌리세요. 전에는 그 수량을 빼지 않고 알리지도 않았는데, 이제 답이 갈리면 묻습니다. GTIN에 일련번호를 붙인 카톤이나 회사가 이름 붙인 용기는 지금도 빼지 않고 알리지 않으므로 포장 기록을 남기세요. 번호만 적은 `decommissioning`과 `OBSERVE`로 적은 폐기도 알리지 않습니다.
+- 번호를 적어 내보낸 용기를 나중에 그 번호나 팔레트 번호로 공정에 적었다면 `trace`를 다시 돌리세요. 같은 양을 두 번 뺐습니다.
+- `SECURITY DEFINER` 프로시저를 `REVOKE … ON ALL FUNCTIONS`로 닫은 프로젝트는 `check`가 지적합니다. PostgreSQL에서 그 문장은 프로시저를 닫지 않습니다. `ON ALL ROUTINES`로 바꾸세요.
+- v0.18.1로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 원본을 함께 주어 내용이 그대로인지 보세요.
+- 프로그램 코드에서 함수의 이름이나 인자를 실행할 때 정하는 `GRANT … TO PUBLIC`이 있으면, 통과하던 `check`가 종료 코드 3으로 끝날 수 있습니다.
+- 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.18.2.md#exit-codes)를 확인하세요.
+
+**v0.18.0**에서 올리면 다음도 달라집니다. 나머지는 [v0.18.1 안내](releases/v0.18.1.md)에 있습니다.
 
 - 공정 기록 하나에 용기 번호와 그 안에 든 로트 수량을 함께 적는다면 `trace`를 다시 돌리세요. 로트의 남은 수량(`notLeft`)이 실제보다 적게 나왔습니다.
-- 용기 번호 옆에 함께 쓴 낱개의 수량만 적는다면 전의 답이 맞습니다. v0.18.1은 묻거나 낱개를 빼지 않으므로, 앞으로는 용기와 낱개를 [서로 다른 공정 기록에 적으세요](epcis.md#lot-rest).
+- 용기 번호 옆에 함께 쓴 낱개의 수량만 적는다면 [`--input-amount extra`](epcis.md#input-amount)를 주세요. 주지 않으면 묻거나, 낱개를 빼지 않습니다.
 - `check`가 통과시키던 프로젝트가 `incomplete`로 바뀌고 종료 코드 3으로 끝날 수 있습니다. 프로그램 코드나 셸 스크립트가 함수의 권한이나 `search_path`, 행 수준 보안, 원장의 트리거를 바꿀 때, 그리고 `.sql`이 조건문이나 `dblink`로 바꿀 때입니다.
 - v0.18.0으로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 원본을 함께 주어 내용이 그대로인지 보세요.
 - 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.18.1.md#exit-codes)를 확인하세요.
