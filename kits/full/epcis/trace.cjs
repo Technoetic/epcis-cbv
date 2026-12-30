@@ -6,7 +6,7 @@ const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf, namesMany, typed, almostTheSame } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
 const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, containerByName, underGoods, met, present, wasInside,
-  quantityAt, addUp, otherCompany } = require('./joins.cjs');
+  quantityAt, addUp, plus, otherCompany } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
 const OTHER_WAYS_OUT = new Set([...SOLD, ...GATES]);
@@ -525,6 +525,8 @@ function trace(h, root, at, options = {}) {
   // Loads of which a record says how much they are in all, and when. Then nobody
   // has to ask whether the pieces beside a crate are those in it.
   const settled = new Map(), settle = (m, time) => push(settled, m, time);
+  // Containers that came out of a process beside a lot, and where they were sold or destroyed with their pallet.
+  const beside = new Set([...reading.unpacked.values()].flatMap(list => list.map(x => x.container))), goneWith = new Map();
   for (const p of processes.values()) for (const x of p.contents) if (x.stated || x.returned) settle(x.membership, x.returned || x.time);
   const unsure = [], odd = [], undone = [], taken = new Set(reading.memberships.filter(m => m.to !== null && !usedLoads.has(m)).map(m => m.to));
   const idsOf = view => [...view.affected, ...view.lots.map(q => q.epcClass)];
@@ -702,6 +704,9 @@ function trace(h, root, at, options = {}) {
       const why = !leaving && !arriving && !BEFORE_LEAVING.has(kind) && type !== 'TransformationEvent' && sign(ev, kind);
       if (why) mark(hints, { sign: why });
       else if (kind === null && type === 'ObjectEvent' && action !== 'ADD') mark(stepless, {});
+    }
+    if (beside.size && OTHER_WAYS_OUT.has(kind) && type !== 'TransformationEvent') {
+      for (const id of new Set([...items, ...view.nested])) if (beside.has(id)) push(goneWith, id, { eventID, time, told: new Set(amounts.map(q => q.key)) });
     }
     if (type !== 'TransactionEvent') { // an order can be written anywhere
       spot(ev, time, kind, view);
@@ -1007,27 +1012,85 @@ function trace(h, root, at, options = {}) {
     const pair = twins.filter(x => x.uom === twins[0].uom).sort((x, y) => y.sum - x.sum);
     return { uom: pair[0].uom, last: pair.flatMap(x => x.rows).reduce((x, y) => (y.time > x.time ? y : x)), less: pair.slice(1).flatMap(x => x.rows) };
   }
+  // The last entry of a stock up to a moment.
+  function lastBy(course, time) {
+    let from = 0, to = course.length;
+    while (from < to) { const at = (from + to) >> 1; if (course[at].time <= time) from = at + 1; else to = at; }
+    return from - 1;
+  }
+  // How much of a stock can have been in one container at an entry, at most: all of it that was not
+  // taken by its amount later on, and did not lie in another container then.
+  const peaks = new Map(); // course -> for each entry, the most of that at any later one
+  function roomIn(course, at) {
+    if (!peaks.has(course)) {
+      const all = Array(course.length).fill(-Infinity);
+      for (let i = course.length - 2; i >= 0; i--) all[i] = Math.max(all[i + 1], plus(course[i + 1].net, course[i + 1].fresh));
+      peaks.set(course, all);
+    }
+    return plus(course[at].all, plus(course[at].net, -peaks.get(course)[at]));
+  }
   // A crate was destroyed with goods in it on record, and nobody wrote down that they went
-  // with it. No question is what had been used or sold before.
+  // with it. No question is what had been used or sold before, or what is in others by now.
   const wrecked = new Map();
   for (const [box, list] of ends) {
     for (const { time, eventID, told } of reading.inside.has(box) ? list.filter(x => x.scrapped) : []) {
-      for (const m of look([box], [], time).counted) {
+      const { counted, nested } = look([box], [], time);
+      for (const id of nested) if (beside.has(id)) push(goneWith, id, { eventID, time, told });
+      for (const m of counted) {
         const id = m.member;
         if (!affected(id) || told.has(id)) continue;
         const used = spentAt.get(m)?.findLast(t => t <= time), sold = (perStep.get(id) || []).findLast(x => x.lot.load === m && x.time <= time)?.time, since = used > sold || sold === undefined ? used : sold;
         const quantity = since === undefined ? m.amounts.findLast(x => x.time <= time)?.quantity ?? null : added(m, since, time);
+        const course = quantity ? reading.stocks.get(id + ' ' + m.uom + ' ' + siteOf(m.addedBy)) : null, last = course ? lastBy(course, time) : -1;
+        const start = last < 0 ? -1 : lastBy(course, since ?? m.from);
+        if (start >= 0) {
+          // Nothing of it was in there any more if all of it lay in another container since, or was
+          // used later. While nothing was taken by its amount, the crate held nothing, or at least
+          // what was put in last.
+          const [had, now] = [{ quantity: 0 }, ...m.amounts.filter(x => x.time <= time)].slice(-2);
+          let most = roomIn(course, last);
+          for (let i = lastBy(course, now.time) + 1; i <= last; i++) most = Math.min(most, plus(course[i].all, -course[i].fresh));
+          if (most <= 0 || (most < (now.quantity > had.quantity ? Math.min(quantity, plus(now.quantity, -had.quantity)) : quantity) && course[last].takes === course[start].takes)) continue;
+        }
         if (quantity !== 0) push(wrecked, id, { eventIDs: [eventID], loads: new Set([m]), time, lost: { eventID, time, membership: m, quantity, uom: m.uom } });
       }
     }
   }
+  // Can such a container have held some of the lot at a moment? No more than had come out beside it
+  // and was not named together with it, and no more than was loose at any time since. While nothing
+  // was taken away, all or nothing was in it: all of it was not if more was used later.
+  function mayHold({ of }, id, time) {
+    for (const { uom } of perUnit(of.lots.get(id))) {
+      const slot = id + ' ' + uom, { course, first } = of.since.get(slot), last = lastBy(course, time), told = of.told.filter(x => x.slot === slot && x.time <= time), room = roomIn(course, last);
+      let most = of.made.get(slot) === null ? Infinity : Number(addUp([of.made.get(slot), ...told.map(x => -x.quantity)]));
+      for (let i = first; i <= last; i++) most = Math.min(most, course[i].loose);
+      const whole = of.alone && !told.length && course[last].takes === course[first].takes && course[last].packs === course[first].packs;
+      if (most > 0 && room > 0 && !(whole && room < most)) return true;
+    }
+    return false;
+  }
   // The events of which nobody can say how much of the lot they used. One that gave
   // back another amount than its crate holds on paper matters when the crate moves on.
+  const questions = new Map();
   function unclearOf(id) {
-    const spent = used.get(id) || [], sold = (perStep.get(id) || []).filter(x => x.lot.load), emptied = new Map();
+    if (!questions.has(id)) questions.set(id, askAbout(id));
+    return questions.get(id);
+  }
+  function askAbout(id) {
+    const spent = used.get(id) || [], sold = (perStep.get(id) || []).filter(x => x.lot.load), emptied = new Map(), steps = new Map();
+    for (const y of spent) if (y.membership) push(steps, y.membership, y);
+    for (const q of flow.get(id) || []) if (q.load) push(steps, q.load, { time: q.scan.time });
+    for (const y of sold) push(steps, y.lot.load, { time: y.time });
+    for (const list of steps.values()) list.sort((x, y) => (x.time < y.time ? -1 : x.time > y.time ? 1 : 0));
     const on = x => {
-      const [next] = [...spent.filter(y => x.loads.has(y.membership) && !x.eventIDs.includes(y.eventID)).map(y => y.time), ...(flow.get(id) || []).filter(q => x.loads.has(q.load)).map(q => q.scan.time),
-        ...sold.filter(y => x.loads.has(y.lot.load)).map(y => y.time)].filter(time => time >= x.time).sort();
+      let next;
+      for (const m of x.loads) {
+        const list = steps.get(m) || [];
+        let from = 0, to = list.length;
+        while (from < to) { const at = (from + to) >> 1; if (list[at].time < x.time) from = at + 1; else to = at; }
+        while (list[from]?.eventID !== undefined && x.eventIDs.includes(list[from].eventID)) from++;
+        if (from < list.length && !(next <= list[from].time)) next = list[from].time;
+      }
       // What was filled in after a repair is no question if the crate goes on with a record of how much is in it.
       return next !== undefined && !(x.filled && [...x.loads].every(m => settled.get(m)?.some(time => time > x.time && time <= next)));
     };
@@ -1035,34 +1098,43 @@ function trace(h, root, at, options = {}) {
     // more. A shipment of it says so by itself.
     for (const y of sold.length ? spent : []) if (y.membership && (!y.left || y.stated) && !(emptied.get(y.membership) <= y.time) && !processOf.get(y.eventID).outputs.some(z => z.key === id)) emptied.set(y.membership, y.time);
     const doubts = sold.filter(x => emptied.get(x.lot.load) < x.time).map(x => ({ eventIDs: [x.eventID], loads: new Set([x.lot.load]), time: emptied.get(x.lot.load) }));
-    // What a process put into a container, without a packing record, left with it.
-    for (const { container, from, to, ended } of reading.unpacked.get(id) || []) {
-      const until = ended.get(id) ?? to, inTime = x => x.time >= from && (until === null || x.time < until), left = (moves.get(container) || []).filter(s => s.leaving && inTime(s));
-      if (left.some(s => s.amounts.some(q => q.key === id))) continue;
-      const lost = (ends.get(container) || []).filter(x => x.scrapped && !x.told.has(id) && inTime(x));
-      for (const { eventID, time } of [...left, ...lost, ...(seenAt.get(container) || []).filter(x => x.way === 'other' && inTime(x))]) doubts.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true });
+    // What a process put into a container, without a packing record, left with it. A process that
+    // used the container is among the questions of the reading.
+    const open = (reading.unclear.get(id) || []).filter(x => x.of);
+    for (const of of reading.unpacked.get(id) || []) {
+      const { container, from, to } = of, scans = (moves.get(container) || []).filter(s => s.leaving).map(({ eventID, time, amounts }) => ({ eventID, time, told: new Set(amounts.map(q => q.key)) }));
+      const away = [...scans, ...(ends.get(container) || []).filter(x => x.scrapped), ...(goneWith.get(container) || [])].filter(x => x.time >= from && (to === null || x.time < to));
+      if (!away.some(x => x.told.has(id))) for (const { eventID, time } of away) open.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true, of });
     }
-    return [...(reading.unclear.get(id) || []), ...doubts, ...(wrecked.get(id) || [])].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
+    return [...(reading.unclear.get(id) || []).filter(x => !x.of), ...doubts, ...open.filter(x => mayHold(x.of, id, x.time)), ...(wrecked.get(id) || [])].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
   }
   // Such an event used what it states, and perhaps the load of its container too.
   // The rest is a number only if it is the same with and without that load, and if
   // the load did not move on: then nobody knows how much was still in it.
   const someLeft = new Map(); // lot -> whether something can be left of it, when nobody can say how much
+  const forget = id => { for (const found of [otherUnits, endedTwice, noPlace, tooMany, sentOn]) found.delete(id); };
   // Goods that went with their crate, or did not: a number only if both give the same one.
   function countRest(id) {
-    const lost = wrecked.get(id)?.map(x => x.lost), without = lost && JSON.stringify(countBoth(id, lost));
-    if (lost) for (const found of [otherUnits, endedTwice, noPlace, tooMany, sentOn]) found.delete(id);
-    const rest = countBoth(id);
+    const lost = wrecked.get(id)?.map(x => x.lost), without = lost && JSON.stringify(countOpen(id, lost));
+    if (lost) forget(id);
+    const rest = countOpen(id);
     if (!lost || !rest?.length || without === JSON.stringify(rest)) return rest;
     someLeft.set(id, true);
     noPlace.delete(id);
     return null;
   }
+  // With a container that can have taken some of the lot along, only nothing is a number.
+  function countOpen(id, lost = []) {
+    const rest = countBoth(id, lost);
+    if (!unclearOf(id).some(x => x.unknown) || (rest && !rest.length)) return rest;
+    forget(id);
+    someLeft.set(id, true);
+    return null;
+  }
   function countBoth(id, lost = []) {
-    const twice = twiceOf(id), asked = unclearOf(id).filter(x => !x.lost), since = new Map();
+    const twice = twiceOf(id), asked = unclearOf(id).filter(x => !x.lost && !x.unknown), since = new Map();
     if (twice && !twice.packed) return null;
     if (!twice && !asked.length) return countAs(id, undefined, undefined, lost);
-    if (asked.some(x => x.unknown)) { someLeft.set(id, true); return null; }
     for (const { loads, time } of asked) for (const m of loads) if (!(since.get(m) <= time)) since.set(m, time);
     const most = twice ? null : countAs(id, undefined, since, lost), moved = [...(flow.get(id) || []).map(q => [q.load, q.scan.time]), ...(perStep.get(id) || []).map(x => [x.lot.load, x.time])].some(([load, time]) => since.get(load) <= time);
     tooMany.delete(id);

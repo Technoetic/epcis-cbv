@@ -284,7 +284,7 @@ const mixed = [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER))], pum
 const halves = (first, second) => [first, second].map((what, i) => process(3 + i, what, [unit(3 + i)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ae' }));
 
 // Made in a container, or beside it: the record names both and says no more.
-const bornIn = (quantity, id, hour = 1) => ev('TransformationEvent', hour, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputEPCList: [id], outputQuantityList: [q(quantity)] });
+const bornIn = (quantity, id, hour = 1) => ev('TransformationEvent', hour, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputEPCList: [id].flat(), outputQuantityList: [q(quantity)] });
 
 test('with --input-amount extra an amount beside a container was used beside what is in it', () => {
   table([
@@ -434,6 +434,53 @@ test('a crate that comes out of a process beside a lot can hold it, and a packin
     ['30 are unpacked, and it leaves', null, [bornIn(40, K), unpack(2, K, q(30)), ship(3, K)], ['UNMATCHED_DELETE', ...UNSURE]],
     ['a process uses it with the 40, and it leaves', 0, [bornIn(40, K), use(2, K, q(40)), ship(3, K)]],
     ['a process uses it with 30, and it leaves', null, [bornIn(40, K), use(2, K, q(30)), ship(3, K)], UNSURE],
+  ]);
+});
+
+test('a container that came out beside a lot is no question when other records say where the lot went', () => {
+  const sixty = [bornIn(40, K), make(60)], sold = (hour, ...what) => scan(hour, 'retail_selling', ...what);
+  table([
+    ['used by its amount', 0, [bornIn(40, K), use(2, q(40)), ship(3, K)]],
+    ['shipped by its amount', 0, [bornIn(40, K), ship(2, q(40)), ship(3, K)]],
+    ['packed in another crate', 40, [bornIn(40, K), pack(2, K2, q(40)), ship(3, K)]],
+    ['on a pallet, with the amount', 0, [bornIn(40, K), pack(2, PALLET, K, q(40)), ship(3, PALLET)]],
+    ['one of two crates was filled on record', 0, [bornIn(40, [K, K2]), pack(2, K, q(40)), ship(3, K), ship(3.5, K2)]],
+    ['sold with the amount', 60, [...sixty, sold(2, K, q(40))]],
+    ['shipped with the amount, and back empty', 60, [...sixty, ship(2, K, q(40)), scan(3, 'receiving', K), ship(4, K)]],
+    ['destroyed with the amount, and its number later', 60, [...sixty, end(2, 'destroying', K, q(40)), end(3, 'destroying', K)]],
+    ['two crates, used with 20 each', 60, [bornIn(40, [K, K2]), make(60), use(2, K, q(20)), use(3, K2, q(20)), ship(4, K, K2)]],
+    // Then the 40 were still here when it left.
+    ['more is used later than there was without them', 5, [...sixty, ship(2, K), use(3, q(95))]],
+    ['everything is in another crate later', 100, [...sixty, ship(2, K), pack(3, K2, q(100))]],
+    // Here it can have taken some of the lot along.
+    ['sold', null, [...sixty, sold(2, K)], UNSURE],
+    ['its pallet is destroyed', null, [...sixty, pack(2, PALLET, K), end(3, 'destroying', PALLET)], UNSURE],
+    ['some was used by its amount', null, [bornIn(40, K), use(2, q(30)), ship(3, K)], UNSURE],
+    ['some was packed in another crate', null, [bornIn(40, K), pack(2, K2, q(30)), ship(3, K)], UNSURE],
+    ['some was used by its amount, and more later', null, [...sixty, use(2, q(10)), ship(3, K), use(4, q(60))], UNSURE],
+    ['more was made afterwards', null, [bornIn(40, K), use(2, q(40)), bornIn(30, K2, 2.5), ship(3, K2)], UNSURE],
+    // The 40 that came out of the crate K2 can have been in there or beside it.
+    ['what was used by its amount can have been in the other crate', null, [...sixty, pack(2, K2, q(50)), use(3, q(50)), ship(4, K)], UNSURE],
+    ['the amount on a pallet can count what is in its crate', null, [...sixty, pack(2, K2, q(50)), pack(2.5, PALLET, K2, q(70)), ship(4, K)], UNSURE],
+  ]);
+  // The same answer for who asks about the lot itself.
+  for (const events of [[bornIn(40, K), use(2, q(40)), ship(3, K)], [...sixty, sold(2, K)], [...sixty, ship(2, K), use(3, q(95))]]) assert.equal(run(events, LOT).left, run(events).left);
+});
+
+test('a crate that was destroyed is no question when other records say that it was empty', () => {
+  const kg = n => q(n, LOT, 'KGM'), gone = hour => end(hour, 'destroying', K);
+  table([
+    ['more is used later than there was without its goods', 5, [...start, gone(3), use(4, q(95))]],
+    ['everything is in another crate later', 100, [...start, gone(3), pack(4, K2, q(100))]],
+    ['everything was in another crate before', 100, [...start, pack(2.5, K2, q(100)), gone(3)]],
+    ['as much is used as there was without its goods', null, [...start, gone(3), use(4, q(60))], UNSURE],
+    // One of the two crates had been emptied without a record, and nobody knows which one.
+    ['the goods of one of two crates are in a third', null, [make(80), pack(2, K, q(40)), pack(2.1, K2, q(40)), pack(2.5, CLOSED, q(40)), gone(3)], UNSURE],
+    ['some had been used out of it by its amount', null, [...start, use(2.5, q(30)), gone(3), use(4, q(50))], UNSURE],
+    ['it was filled up, and there was less in all before that', null, [make(100), pack(2, K, q(10)), pack(2.2, K2, q(80)), unpack(2.4, K2), pack(2.6, K, q(30)), gone(3)], UNSURE],
+    ['its first goods were used by their amount, and it was filled again', null, [make(100), pack(2, K, q(20)), use(2.2, q(20)), pack(2.4, K, q(30)), pack(2.6, K2, q(50)), gone(3)], UNSURE],
+    ['the goods in one record and the crate in another', null, [...start, end(3, 'destroying', q(40)), gone(3.1)], UNSURE],
+    ['amounts that add up only as decimals', null, [make(0.3, LOT, 'KGM'), pack(2, K2, kg(0.1)), pack(2.1, K, kg(0.2)), gone(3), use(4, kg(0.1))], UNSURE],
   ]);
 });
 

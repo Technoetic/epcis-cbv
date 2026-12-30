@@ -146,6 +146,9 @@ function addUp(values) {
   return (total < 0n ? '-' : '') + (s.slice(0, scale) + '.' + s.slice(scale)).replace(/0+$/, '').replace(/\.$/, '');
 }
 
+// The same for two amounts as a number, of which one can be infinite.
+const plus = (a, b) => (Number.isFinite(a) && Number.isFinite(b) ? Number(addUp([a, b])) : a + b);
+
 // One key for the parts of a site: everything below one location number, and
 // the door and the hall that an event names together. A place that cannot be
 // read keeps its text, and is listed in lost: it may be any other one. With
@@ -248,9 +251,17 @@ function otherCompany(a, b) {
  *             another lot in there, and the memberships in it; later is true when that
  *             matters only once the container is used or leaves again: it came out of
  *             a repair with another amount than it holds; unknown is true when no record
- *             says how much was in the container
- * unpacked    Map lot key -> [{ container, from, to }] containers that came out of a process
- *             beside the lot, up to the first packing record of them
+ *             says how much was in the container, and of is then one of the next line
+ * unpacked    Map lot key -> [{ container, from, to, of }] containers that came out of a process
+ *             beside the lot, up to the first packing record of them; of is what came out there:
+ *             lots, made per unit, told [{ time, slot, quantity }] for what other events named
+ *             together with such a container, alone when there was only one, and since per
+ *             unit { course, first }: the stock from then on
+ * stocks      Map lot, unit and site -> [{ time, loose, held, all, fresh, net, packs, takes }] after
+ *             each record that changed one: at most `loose` of it lies in no container on
+ *             record there, containers have `held` on record, and at most `all` is there;
+ *             fresh is what this record put into a container, net what was taken by its
+ *             amount less what came, and packs and takes count such records
  * seen        every key that any event names
  * aliases     [{ from, to }] texts that differ from their key
  * problems    [{ id, reason, own }] keys that look like GS1 identifiers but cannot be read
@@ -269,6 +280,7 @@ function read(events, options = {}) {
   const poured = new Map(); // container -> the same, for what a process used since it was last filled
   const givenBack = new Set(), backWith = new Map(); // loads that a repair gave back, in or beside a container; container -> those
   const unpacked = new Map(), bare = new Map(); // containers that a process put out beside a lot, until something is packed in them
+  const stocks = new Map(); // see above
   const returns = new Map(), took = new Map(); // process -> keys that come out of it, and keys that it names as inputs
   const products = new Set(); // what came out of a process and had not gone into it
   const tie = options.tie || ((a, b) => compareText(a.eventID, b.eventID));
@@ -277,6 +289,9 @@ function read(events, options = {}) {
     .filter(x => until === null || x.time <= until)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : rank(a.ev) - rank(b.ev) || tie(a.ev, b.ev)));
 
+  let sites = null;
+  const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).at.get(eventID) ?? null;
+  const lostSite = site => site === null || sites.lost.has(site);
   const note = id => { if (id) { named.add(id); seen.add(keyOf(id)); } };
   for (const { ev } of list) {
     if (ev.type !== 'TransformationEvent') continue;
@@ -363,8 +378,8 @@ function read(events, options = {}) {
   // The lots of which a packing event names as much as the things that it names
   // hold. It may list what is in them, or what lies beside them.
   const slotOf = (key, uom) => key + ' ' + uom;
-  function loadsBeside(children) {
-    const stated = new Map(), held = new Map(), seen = new Set(), out = new Set();
+  function loadsBeside(children, held = new Map()) {
+    const stated = new Map(), seen = new Set(), out = new Set();
     for (const x of children) if (!x.serial) push(stated, slotOf(x.key, x.uom), x);
     for (const id of stated.size ? new Set(children.map(x => x.key)) : []) {
       const found = contents(id), only = inBoxes(id, found);
@@ -393,19 +408,66 @@ function read(events, options = {}) {
   }
 
   // A container that came out of a process beside lots is a question until somebody packs or
-  // empties it on record. For one of the lots it is none after all of that was taken out or used.
-  function settle(container, time, rows = null) {
+  // empties it on record, or until all of that was named together with it, or with another one
+  // that came out there, as taken out, used, packed or gone.
+  function settle(container, time, rows = null, eventID = null) {
     const open = bare.get(container) || [];
     for (const x of open) {
-      for (const key of rows ? new Set(rows.map(y => y.key)) : []) {
-        const made = x.lots.get(key);
-        const all = (list, uom) => totalOf(list.filter(y => y.key === key && y.uom === uom));
-        if (made?.every(({ uom, quantity }) => quantity !== null && all(rows, uom) >= all(made, uom))) x.ended.set(key, time);
+      const { of } = x;
+      if (rows && of.last !== eventID) {
+        of.last = eventID;
+        for (const { key, uom, quantity } of rows) {
+          const slot = slotOf(key, uom), left = of.rest.get(slot) ?? null;
+          if (left === null || quantity === null) continue;
+          of.rest.set(slot, Number(addUp([left, -quantity])));
+          of.told.push({ time, slot, quantity });
+        }
       }
-      if (!rows || x.ended.size === x.lots.size) x.to = time;
+      if (!rows || [...of.rest.values()].every(n => n !== null && n <= 0)) x.to = time;
     }
     const rest = open.filter(x => x.to === null);
     if (rest.length) bare.set(container, rest); else bare.delete(container);
+  }
+  // These things, and the crates that stand on them.
+  const withCrates = keys => new Set(keys.flatMap(key => [key, ...contents(key).filter(m => m.serial).map(m => m.member)]));
+
+  // Goods come to a place, are put into a container or taken out of it, or go: in a container that
+  // is used, or by their amount alone. Then nobody says whether they had been in a container, but
+  // there is so much less of them in all. Less than nothing is loose when a container was emptied
+  // and nobody wrote it down, and new goods do not make up for that.
+  function stock(way, { key, uom, quantity, least = quantity ?? 0 }, time, site) {
+    const at = slotOf(key, uom) + ' ' + site, course = stocks.get(at), most = quantity ?? Infinity;
+    if (!course && way !== 'came') return; // nobody wrote down how much there was
+    const now = { loose: 0, held: 0, all: 0, net: 0, packs: 0, takes: 0, ...course?.at(-1), time, fresh: way === 'packed' ? least : 0 };
+    if (way === 'came') Object.assign(now, { loose: plus(Math.max(0, now.loose), most), all: plus(Math.max(0, now.all), most), net: plus(now.net, -most) });
+    if (way === 'packed') Object.assign(now, { loose: plus(now.loose, -least), held: plus(now.held, most), packs: now.packs + 1 });
+    if (way === 'out' || way === 'used') now.held = Math.max(0, plus(now.held, -least));
+    if (way === 'out') now.loose = plus(Math.max(0, now.loose), most);
+    if (way === 'used') now.all = Math.min(now.all, plus(Math.max(0, now.loose), now.held));
+    if (way === 'gone') Object.assign(now, { all: plus(now.all, -least), net: plus(now.net, least), takes: now.takes + 1 });
+    now.loose = Math.min(now.loose, now.all);
+    if (course) course.push(now); else stocks.set(at, [now]);
+  }
+  const stockAll = (way, rows, time, eventID) => { for (const x of rows) if (!x.serial) stock(way, x, time, siteOf(eventID)); };
+  // What a container holds on record is part of the stock at the place where it was packed.
+  function unpack(m, quantity, time, eventID) {
+    const x = { key: m.member, uom: m.uom, quantity }, [from, to] = [siteOf(m.addedBy), siteOf(eventID)];
+    if (from === to) return stock('out', x, time, to);
+    stock('used', x, time, from);
+    stock('came', x, time, to);
+  }
+  // Amounts that arrive, leave, are sold or come to an end. What a container that is named as
+  // well has on record is that load.
+  function go(ev, time, amounts) {
+    const kind = step(ev), object = ev.type === 'ObjectEvent';
+    if (kind === 'void_shipping') stockAll('came', amounts.map(x => ({ ...x, quantity: null })), time, ev.eventID);
+    else if (ARRIVES.has(kind) || (object && ev.action === 'ADD')) stockAll('came', amounts, time, ev.eventID);
+    else if (LEAVES.has(kind) || SOLD.has(kind) || (object && ev.action === 'DELETE')) {
+      const boxes = withCrates([...(ev.parentID ? [keyOf(ev.parentID)] : []), ...things(ev, object ? 'epc' : 'child').filter(x => x.serial).map(x => x.key)]), held = new Set();
+      for (const box of boxes) for (const m of live.get(box)?.values() || []) if (!m.serial) held.add(m.member);
+      for (const box of bare.size ? boxes : []) settle(box, time, amounts, ev.eventID);
+      stockAll('gone', amounts.map(x => (held.has(x.key) ? { ...x, quantity: null } : x)), time, ev.eventID);
+    }
   }
 
   function change(ev, time) {
@@ -421,8 +483,14 @@ function read(events, options = {}) {
       gaps.push({ eventID: ev.eventID, time, kind, container, member });
     };
     if (ev.action === 'ADD') {
-      const beside = loadsBeside(children);
+      const held = new Map(), beside = loadsBeside(children, held);
       settle(container, time);
+      if (bare.size && children.some(x => !x.serial)) for (const box of withCrates(children.filter(x => x.serial).map(x => x.key))) settle(box, time, children, ev.eventID);
+      for (const x of children) {
+        const slot = slotOf(x.key, x.uom), inThem = held.has(slot) ? totalOf(held.get(slot)) : 0;
+        // The amount can count what the crates beside it hold.
+        if (!x.serial && !beside.has(slot)) stock('packed', { ...x, least: inThem === null || x.quantity === null ? 0 : Math.max(0, plus(x.quantity, -inThem)) }, time, siteOf(ev.eventID));
+      }
       // Did the goods come out of a repair in the container, or beside it, so that only this is in there?
       for (const m of backWith.get(container) || []) if (givenBack.delete(m)) push(unclear, m.member, { eventIDs: [ev.eventID], loads: new Set([m]), time, later: true, filled: true });
       backWith.delete(container);
@@ -451,14 +519,15 @@ function read(events, options = {}) {
         const all = [...now].filter(([, m]) => m.kind === kind);
         if (kind === 'packed') settle(container, time);
         if (!all.length) gap(null);
+        for (const [, m] of all) if (!m.serial) unpack(m, m.quantity, time, ev.eventID);
         for (const [slot, m] of all) close(slot, m);
         // Emptied on record: used again, it no longer brings the old load.
         for (const [slot, m] of spent || []) if (m.kind === kind) spent.delete(slot);
       }
+      if (bare.has(container) && children.length) settle(container, time, children.filter(x => !now.has(kind + ' ' + x.key)), ev.eventID);
       for (const child of children) {
         const slot = kind + ' ' + child.key, m = now.get(slot);
         if (!m) {
-          settle(container, time, [child]);
           gap(child.key);
           const old = spent?.get(slot);
           if (old && !(child.quantity !== null && child.uom === old.uom && child.quantity < old.quantity)) spent.delete(slot);
@@ -467,7 +536,9 @@ function read(events, options = {}) {
         givenBack.delete(m); // it was in there
         // Part of a lot leaves. Without both amounts nobody can say how much
         // stays, so the lot stays and its amount becomes unknown.
-        if (!child.serial && (child.quantity === null || m.quantity === null || child.uom !== m.uom)) amount(m, null);
+        const known = child.quantity !== null && m.quantity !== null && child.uom === m.uom;
+        if (!child.serial) unpack(m, known ? Math.min(child.quantity, m.quantity) : null, time, ev.eventID);
+        if (!child.serial && !known) amount(m, null);
         else if (!child.serial && child.quantity < m.quantity) amount(m, Number(addUp([m.quantity, -child.quantity])));
         else {
           if (!child.serial && child.quantity > m.quantity) gap(child.key);
@@ -574,11 +645,11 @@ function read(events, options = {}) {
     if (added.length && (!adds || added[0].time !== time)) { lookAgain(added); added = []; }
     note(ev.parentID);
     for (const role of Object.keys(FIELDS)) for (const x of things(ev, role)) note(x.id);
-    const made = ev.type === 'TransformationEvent' ? 'output' : ev.type === 'ObjectEvent' && ev.action === 'ADD' ? 'epc' : null;
+    const made = ev.type === 'TransformationEvent' ? 'output' : ev.type === 'ObjectEvent' && ev.action === 'ADD' ? 'epc' : null, amounts = [];
     for (const role of ['epc', 'child', 'input', 'output']) {
       const said = new Map(); // item -> what the event says about the lot of its serials
       for (const x of things(ev, role)) {
-        if (!x.serial) continue;
+        if (!x.serial) { amounts.push(x); continue; }
         const d = describe(x.id);
         if (d.lot) lot(d.lot, x.key, ev.eventID);
         // Beside inputs a lot number belongs to what was made of them.
@@ -604,6 +675,7 @@ function read(events, options = {}) {
         if (of) of.told = true;
       }
       p.outputs.push(...things(ev, 'output').map(stamp));
+      const held = new Set(); // lots that a container brings
       for (const input of inputs) {
         // A drum can feed several batches: a container that is used again and
         // was not filled in between still brings what it brought before.
@@ -612,12 +684,13 @@ function read(events, options = {}) {
         // The same for a crate that stands on what the process names. An amount beside it says
         // how much was in there, unless the company writes down only what it used besides.
         for (const box of bare.size ? new Set([input.key, ...brought.filter(m => m.serial && !again).map(m => m.member)]) : []) {
-          for (const { lots, ended } of bare.get(box) || []) for (const lot of lots.keys()) {
-            if (!ended.has(lot) && (options.inputAmount === 'extra' || !inputs.some(x => x.key === lot))) push(unclear, lot, { eventIDs: [ev.eventID], loads: new Set(), time, unknown: true });
+          for (const of of bare.get(box) || []) for (const lot of of.of.lots.keys()) {
+            if (options.inputAmount === 'extra' || !inputs.some(x => x.key === lot)) push(unclear, lot, { eventIDs: [ev.eventID], loads: new Set(), time, unknown: true, of });
           }
-          if (!returns.get(id).has(box)) settle(box, time, inputs);
+          settle(box, time, returns.get(id).has(box) ? inputs.filter(x => !returns.get(id).has(x.key)) : inputs, ev.eventID);
         }
         for (const m of brought) {
+          if (!m.serial) held.add(m.member);
           const x = { key: m.member, id: m.member, serial: m.serial, quantity: m.quantity, uom: m.uom,
             eventID: ev.eventID, time, container: input.key, addedBy: m.addedBy, membership: m };
           if (again) x.again = true;
@@ -630,7 +703,11 @@ function read(events, options = {}) {
             if (rest === 0) x.stated = true;
             else {
               x.left = true;
-              if (rest !== m.quantity) { m.quantity = rest; m.amounts.push({ time, quantity: rest, eventID: ev.eventID, used: true }); }
+              if (rest !== m.quantity) {
+                stock('used', { key: m.member, uom: m.uom, quantity: rest === null || m.quantity === null ? null : Number(addUp([m.quantity, -rest])) }, time, siteOf(m.addedBy));
+                m.quantity = rest;
+                m.amounts.push({ time, quantity: rest, eventID: ev.eventID, used: true });
+              }
               continue;
             }
           } else if (used && m.amounts.at(-1).used && m.amounts.at(-1).time === time && m.amounts.at(-1).eventID !== ev.eventID) {
@@ -645,6 +722,7 @@ function read(events, options = {}) {
           if (rest === 0 && (keeps || namesMany(m.container))) x.left = true;
           if (again || keeps || namesMany(m.container)) continue;
           const slot = m.kind + ' ' + m.member;
+          if (!m.serial) stock('used', { ...m, key: m.member }, time, siteOf(m.addedBy));
           m.to = time;
           m.removedBy = ev.eventID;
           live.get(m.container).delete(slot);
@@ -656,15 +734,24 @@ function read(events, options = {}) {
       // out with it still holds all of it on paper.
       const given = new Map(), went = new Map(), kept = new Map(), out = things(ev, 'output');
       for (const x of out) if (!x.serial) push(given, slotOf(x.key, x.uom), x);
+      stockAll('gone', options.inputAmount === 'extra' ? inputs : inputs.map(x => (held.has(x.key) ? { ...x, quantity: null } : x)), time, ev.eventID);
+      stockAll('came', out, time, ev.eventID);
       // Nobody wrote down whether the lot came out in the container or beside it.
       const lotsOut = new Map();
       for (const x of out) if (!x.serial) push(lotsOut, x.key, x);
-      for (const { key } of lotsOut.size ? out : []) {
+      const boxes = lotsOut.size ? out.map(x => x.key).filter(key => {
         const { holds, scheme } = describe(key);
-        if ((holds !== 'always' && scheme !== 'grai') || namesMany(key) || took.get(id).has(key) || contents(key).length) continue;
-        const now = { container: key, lots: lotsOut, ended: new Map(), from: time, to: null };
-        for (const lot of lotsOut.keys()) push(unpacked, lot, now);
-        push(bare, key, now);
+        return (holds === 'always' || scheme === 'grai') && !namesMany(key) && !took.get(id).has(key) && !contents(key).length;
+      }) : [];
+      if (boxes.length) {
+        const made = new Map([...given].map(([slot, rows]) => [slot, totalOf(rows)])), since = new Map();
+        for (const slot of made.keys()) { const course = stocks.get(slot + ' ' + siteOf(ev.eventID)); since.set(slot, { course, first: course.length - 1 }); }
+        const of = { lots: lotsOut, made, rest: new Map(made), told: [], last: null, alone: boxes.length === 1, since };
+        for (const container of boxes) {
+          const now = { container, from: time, to: null, of };
+          for (const lot of lotsOut.keys()) push(unpacked, lot, now);
+          push(bare, container, now);
+        }
       }
       for (const x of given.size ? p.contents : []) if (!x.serial && given.has(slotOf(x.key, x.uom))) push(went, slotOf(x.key, x.uom), x);
       // As much comes out as was in there, and nothing went in beside it: that is how much it was.
@@ -690,7 +777,7 @@ function read(events, options = {}) {
     } else if (packs(ev)) {
       change(ev, time);
       if (adds && group.length > 1) added.push({ ev, time });
-    }
+    } else if (amounts.length && ev.type !== 'TransactionEvent') go(ev, time, amounts);
   }
   lookAgain(added);
   const restated = options.inputAmount === 'extra' ? new Map() : tellApart(processes, unclear);
@@ -716,10 +803,7 @@ function read(events, options = {}) {
   // process made it first and used some of it later. Nor is it one when the
   // goods had left and nothing shows them back: that process was written down
   // late, often at the end of the shift, and what left had the input in it.
-  let sites = null, atHand = null;
-  const siteOf = eventID => (sites ||= sitesOf(list.map(x => x.ev))).at.get(eventID) ?? null;
-  const lostSite = site => site === null || sites.lost.has(site);
-  let whose = null;
+  let atHand = null, whose = null;
   function placesOf(eventID) {
     whose ||= sitesOf(list.map(x => x.ev), true);
     const site = whose.at.get(eventID);
@@ -744,7 +828,7 @@ function read(events, options = {}) {
     else if (near && !near.sure && !told.has(d.key)) { told.add(d.key); problems.push({ id: d.key, reason: near.reason, own: near.own }); }
     if (d.key !== id) aliases.push({ from: id, to: d.key });
   }
-  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, restated, unclear, unpacked, seen, aliases, problems, siteOf, lostSite, placesOf };
+  return { processes, memberships, inside, holding, gaps, ties, lots, lotOf, lotFields, restated, unclear, unpacked, stocks, seen, aliases, problems, siteOf, lostSite, placesOf };
 }
 
 // These amounts of one unit together, or null when one of them is not known.
@@ -1057,4 +1141,4 @@ function quantityAt(m, time, arriving = false) {
   return before ? before.quantity : now;
 }
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp, plus };
