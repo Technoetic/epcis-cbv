@@ -620,6 +620,7 @@ function runContracts(args) {
       root: opts.root,
       ...(opts.at !== undefined ? { at: opts.at } : {}),
       ...(opts['as-of-record-time'] !== undefined ? { recordTime: opts['as-of-record-time'] } : {}),
+      ...(opts['input-amount'] !== undefined ? { inputAmount: opts['input-amount'] } : {}),
       ...(opts['no-retracted'] ? { includeRetracted: false } : {}),
     }), opts);
     return;

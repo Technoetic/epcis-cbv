@@ -9,6 +9,11 @@ const assert = require('node:assert/strict');
 const { history } = require('../kits/full/epcis/history.cjs');
 const { trace } = require('../kits/full/epcis/trace.cjs');
 const { addUp } = require('../kits/full/epcis/joins.cjs');
+const { statusBasis } = require('../kits/full/epcis/basis.cjs');
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const digit = text => text + (10 - [...text].reverse().reduce((sum, d, i) => sum + d * (i % 2 ? 1 : 3), 0) % 10) % 10;
 const box = n => 'https://id.gs1.org/00/' + digit('0952123400000' + String(n).padStart(4, '0')), unit = n => 'https://id.gs1.org/01/09521234543220/21/U' + n;
@@ -30,13 +35,13 @@ const use = (hour, ...what) => process(hour, what);
 const scan = (hour, bizStep, ...what) => ev('ObjectEvent', hour, { action: 'OBSERVE', bizStep, ...list('epc', what) });
 const ship = (hour, ...what) => scan(hour, 'shipping', ...what);
 
-function run(events, root = RAW) {
-  const out = trace(history([{ '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: events } }]), root);
+function run(events, root = RAW, options = {}) {
+  const out = trace(history([{ '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: events } }]), root, undefined, options);
   const total = rows => (rows === null || rows === undefined ? null : Number(rows.reduce((sum, x) => sum + x.quantity, 0).toFixed(6)));
   const lot = id => out.lots.find(x => x.id === id);
   return { out, left: total(lot(LOT)?.notLeft), other: total(lot(OTHER)?.notLeft), shipped: total(lot(LOT)?.shipped), asks: out.alerts.map(x => x.reason), notes: out.notices.map(x => x.reason) };
 }
-const table = rows => { for (const [name, left, events, asks = []] of rows) { const got = run(events); assert.deepEqual([got.left, got.asks], [left, asks], name); } };
+const table = (rows, options) => { for (const [name, left, events, asks = [], other] of rows) { const got = run(events, RAW, options); assert.deepEqual([got.left, got.asks, other === undefined ? undefined : got.other], [left, asks, other], name); } };
 const start = [make(100), pack(2, K, q(40))], UNSURE = ['LOT_AMOUNT_UNCERTAIN'], TWICE = ['LOT_MAY_BE_COUNTED_TWICE'];
 
 test('a process that names a crate and what was in it used that once', () => {
@@ -270,6 +275,131 @@ test('a repair or an inspection takes nothing of what it gives back', () => {
     ['another crate is used with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), use(4, K2, q(40))]],
     ['another crate leaves with its amount', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), ship(4, K2, q(40))]],
     ['another crate, packed on record', 60, [...start, repair(3, [K, q(40)], [K2, q(40)]), pack(3.5, K2, q(40)), use(4, K2)]],
+  ]);
+});
+
+// What a company means by an amount beside a container is not in its records. It can say so.
+const two = [make(100), pack(2, K, q(25)), pack(2.1, K2, q(15))], stacked = [...two, pack(2.2, PALLET, K, K2)], drum = [make(100), pack(2, DRUM, q(40))];
+const mixed = [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER))], pump = 'https://id.gs1.org/01/' + digit('0952123454333') + '/21/P1', fitted = [make(100), pack(2, pump, q(40))];
+const halves = (first, second) => [first, second].map((what, i) => process(3 + i, what, [unit(3 + i)], { transformationID: 'urn:uuid:00000000-0000-4000-8000-0000000000ae' }));
+
+test('with --input-amount extra an amount beside a container was used beside what is in it', () => {
+  table([
+    ['less than is in there', 45, [...start, use(3, K, q(15))]],
+    ['as much', 20, [...start, use(3, K, q(40))]],
+    ['more', 0, [...start, use(3, K, q(60))]],
+    ['only the crate', 60, [...start, use(3, K)]],
+    ['only the amount', 60, [...start, use(3, q(40))]],
+    ['two crates', 20, [...two, use(3, K, K2, q(40))]],
+    ['a pallet', 50, [...stacked, use(3, PALLET, q(10))]],
+    ['a pallet and its crates', 50, [...stacked, use(3, PALLET, K, K2, q(10))]],
+    ['a crate with another lot in it too', 20, [...mixed, use(3, K, q(40))], [], 40],
+    ['two records of one process', 20, [...start, ...halves([K], [q(40)])]],
+    ['a drum that is used twice', 50, [...drum, use(3, DRUM), use(4, DRUM, q(10))]],
+    ['a drum, and loose ones each time', 45, [...drum, back(3, DRUM, q(5)), back(4, DRUM, q(10))]],
+    ['a product with parts of the lot in it', 20, [...fitted, use(3, pump, q(40))]],
+    ['a repair that loses 5', 95, [...start, repair(3, [K, q(15)], [q(50)])]],
+    ['a repair out of which all come back', 100, [...start, repair(3, [K, q(15)], [K, q(55)])]],
+    ['a repair, and then nobody knows whether the 15 are in the crate', null, [...start, repair(3, [K, q(15)], [K, q(55)]), use(4, K)], UNSURE],
+    ['an amount that nobody knows', null, [...start, use(3, K, q(null))]],
+    // Only for the records of a process. What leaves is read as before.
+    ['it leaves with less', 30, [...start, ship(3, K, q(30))], UNSURE],
+    ['it leaves with as much', 60, [...start, ship(3, K, q(40))]],
+  ], { inputAmount: 'extra' });
+});
+
+test('with --input-amount total an amount beside a container is all that was used, and the rest is still in there', () => {
+  table([
+    ['less than is in there', 85, [...start, use(3, K, q(15))]],
+    ['less, and later the crate', 60, [...start, use(3, K, q(15)), use(4, K)]],
+    ['less, and later the crate leaves', 60, [...start, use(3, K, q(15)), ship(4, K)]],
+    ['less, and later the rest is stated', 60, [...start, use(3, K, q(15)), use(4, K, q(25))]],
+    ['less, and later more than the rest', 45, [...start, use(3, K, q(15)), use(4, K, q(40))]],
+    ['as much', 60, [...start, use(3, K, q(40))]],
+    ['more', 40, [...start, use(3, K, q(60))]],
+    ['two crates and their sum', 60, [...two, use(3, K, K2, q(40))]],
+    ['two crates and a line for each', 60, [...two, use(3, K, K2, q(25), q(15))]],
+    ['two crates and more', 50, [...two, use(3, K, K2, q(50))]],
+    // Less than was in both: nobody knows which one is empty now, and that matters when one of them moves.
+    ['two crates and less', 70, [...two, use(3, K, K2, q(30))]],
+    ['two crates and less, and later one of them', null, [...two, use(3, K, K2, q(30)), use(4, K)], UNSURE],
+    ['a pallet and all of it', 60, [...stacked, use(3, PALLET, q(40))]],
+    ['a pallet and less', 90, [...stacked, use(3, PALLET, q(10))]],
+    ['a pallet and less, and later a crate of it', null, [...stacked, use(3, PALLET, q(10)), use(4, K)], UNSURE],
+    // A lot in there without an amount was not used.
+    ['one of two lots', 60, [...mixed, use(3, K, q(40))], [], 50],
+    ['one of two lots, and later the crate', 60, [...mixed, use(3, K, q(40)), use(4, K)], [], 40],
+    ['a drum in parts', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM, q(10)), use(5, DRUM, q(20))]],
+    ['a drum that comes out each time', 60, [...drum, back(3, DRUM, q(10)), back(4, DRUM, q(10)), back(5, DRUM, q(20))]],
+    ['a drum in parts, and the last one takes the rest', 60, [...drum, use(3, DRUM, q(10)), use(4, DRUM)]],
+    ['a drum in parts, and filled up in between', 50, [...drum, use(3, DRUM, q(10)), pack(4, DRUM, q(10)), use(5, DRUM)]],
+    ['a repair of some of them', 100, [...start, repair(3, [K, q(30)], [q(30)])]],
+    ['a repair of some of them that loses 2', 98, [...start, repair(3, [K, q(30)], [q(28)])]],
+    ['a repair that gives all back in the crate, and later the crate', 60, [...start, repair(3, [K, q(40)], [K, q(40)]), use(4, K)]],
+    // The amount can stand for this record or for the whole process.
+    ['two records of one process', null, [...start, ...halves([K], [q(40)])], UNSURE],
+    ['two records of one process, and the last one has the sum', null, [...two, ...halves([K], [K2, q(40)])], UNSURE],
+    // A product is no container: the parts in it are not what was used beside it.
+    ['a product with as many parts of the lot in it', null, [...fitted, use(3, pump, q(40))], UNSURE],
+    ['a product with other parts of the lot in it', 30, [...fitted, use(3, pump, q(30))]],
+    ['an amount that nobody knows', null, [...start, use(3, K, q(null))]],
+    ['it leaves with less', 30, [...start, ship(3, K, q(30))], UNSURE],
+  ], { inputAmount: 'total' });
+});
+
+test('a result says which meaning of the amounts it was read with', () => {
+  const same = [...start, use(3, K, q(40))], less = [...start, use(3, K, q(15))];
+  // Told what the amount means, there is nothing to mention about it.
+  assert.deepEqual([{}, { inputAmount: 'total' }, { inputAmount: 'extra' }].map(options => { const { out, notes } = run(same, RAW, options); return [out.inputAmount, notes.includes('LOT_NAMED_WITH_ITS_CONTAINER')]; }), [[undefined, true], ['total', false], ['extra', false]]);
+  assert.equal('inputAmount' in run(same).out, false);
+  for (const inputAmount of ['more', '', null, true]) assert.throws(() => run(same, RAW, { inputAmount }), /inputAmount.*extra or total/);
+  const doc = { '@context': 'https://ref.gs1.org/standards/epcis/epcis-context.jsonld', type: 'EPCISDocument', schemaVersion: '2.0', creationDate: '2027-02-01T00:00:00Z', epcisBody: { eventList: less } };
+  assert.deepEqual([{}, { inputAmount: 'total' }, { inputAmount: 'extra' }].map(options => { const r = statusBasis([doc], { root: RAW, ...options }); return [r.inputAmount, r.reviewRequired]; }), [[undefined, true], ['total', false], ['extra', false]]);
+  // The commands pass it on, and refuse another word.
+  const dir = mkdtempSync(path.join(tmpdir(), 'epcis-amount-')), file = path.join(dir, 'crate.json');
+  const call = (command, amount) => { const r = spawnSync(globalThis.process.execPath, [path.join(__dirname, '../scripts/epcis.cjs'), ...command, '--input-amount', amount, '--file', file, '--root', RAW, '--fail-on-review'], { encoding: 'utf8' }); return [r.status, r.stdout && JSON.parse(r.stdout), r.stderr]; };
+  try {
+    writeFileSync(file, JSON.stringify(doc));
+    const [status, out] = call(['trace'], 'total'), [ended, basis] = call(['contracts', 'statusBasis'], 'extra'), [refused, nothing, why] = call(['trace'], 'all');
+    assert.deepEqual([status, out.inputAmount, out.lots.find(x => x.id === LOT).notLeft], [0, 'total', [{ quantity: 85, uom: null }]]);
+    assert.deepEqual([ended, basis.inputAmount, refused, nothing], [0, 'extra', 1, '']);
+    assert.match(why, /input-amount.*extra or total/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Ended with a DELETE, by its number.
+const end = (hour, bizStep, ...what) => ev('ObjectEvent', hour, { action: 'DELETE', bizStep, ...list('epc', what) });
+const bornIn = (quantity, id) => ev('TransformationEvent', 1, { bizStep: 'commissioning', inputQuantityList: [q(5, RAW, 'KGM')], outputEPCList: [id], outputQuantityList: [q(quantity)] });
+
+test('a crate that was destroyed with goods in it on paper is a question', () => {
+  table([
+    ['destroyed', null, [...start, end(3, 'destroying', K)], UNSURE],
+    ['destroyed, with the amount', 60, [...start, end(3, 'destroying', K, q(40))]],
+    ['its pallet', null, [...stacked, end(3, 'destroying', PALLET)], UNSURE],
+    ['after a process used it', 60, [...start, use(2.5, K), end(3, 'destroying', K)]],
+    ['after it had left', 60, [...start, ship(2.5, K), end(3, 'destroying', K)]],
+    ['after it was unpacked', 100, [...start, unpack(2.5, K), end(3, 'destroying', K)]],
+    ['nothing of the lot is left', 0, [make(40), pack(2, K, q(40)), use(2.5, q(40)), end(3, 'destroying', K)]],
+    // That ends the number, and nobody can tell what became of the goods.
+    ['its number was ended', 100, [...start, end(3, 'decommissioning', K)]],
+  ]);
+});
+
+test('a crate that comes out of a process beside a lot can hold it, and a packing record says so', () => {
+  table([
+    ['it leaves', null, [bornIn(40, K), ship(3, K)], UNSURE],
+    ['a process uses it', null, [bornIn(40, K), use(3, K)], UNSURE],
+    ['it leaves with the amount', 0, [bornIn(40, K), ship(3, K, q(40))]],
+    ['a record packs all of it', 0, [bornIn(40, K), pack(2, K, q(40)), ship(3, K)]],
+    ['a record packs 40 of 100', 60, [bornIn(100, K), pack(2, K, q(40)), ship(3, K)]],
+    ['it stays', 40, [bornIn(40, K)]],
+  ]);
+});
+
+test('a crate that left before its pallet left once', () => {
+  table([
+    ['the pallet leaves later', 60, [...stacked, ship(3, K), ship(4, PALLET)]],
+    ['a process uses the pallet later', 60, [...stacked, ship(3, K), use(4, PALLET)]],
   ]);
 });
 

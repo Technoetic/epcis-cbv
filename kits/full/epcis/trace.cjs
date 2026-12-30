@@ -2275,7 +2275,7 @@ function trace(h, root, at, options = {}) {
   const aliases = reading.aliases.slice();
   if (asked !== root && !aliases.some(x => x.from === asked)) aliases.unshift({ from: asked, to: root });
   const out = {
-    schema: 'epcis/trace/2.0', root, at: at ?? null, observed, reviewRequired: finished.length > 0,
+    schema: 'epcis/trace/2.0', root, at: at ?? null, ...(options.inputAmount ? { inputAmount: options.inputAmount } : {}), observed, reviewRequired: finished.length > 0,
     counts: { produced: produced.length, producedLots: outputClasses.length, shipped: shipped.size, shippedLots: shippedLots.size,
       received: received.size, receivedLots: receivedLots.size,
       nonConformant: flags.filter(f => f.set.includes('non_conformant')).length },

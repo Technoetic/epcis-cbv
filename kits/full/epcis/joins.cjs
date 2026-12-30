@@ -596,7 +596,7 @@ function read(events, options = {}) {
           if (again) x.again = true;
           if (!m.serial && !only.has(m)) x.part = true;
           const rest = again ? undefined : used?.left.get(m);
-          if (!m.serial && !rest) draw(p, x);
+          if (!m.serial && (rest === undefined || rest === 0)) draw(p, x);
           p.contents.push(x);
           if (rest !== undefined) {
             Object.assign(x, { told: true, before: x.before || unused });
