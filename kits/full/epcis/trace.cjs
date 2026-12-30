@@ -298,8 +298,8 @@ function trace(h, root, at, options = {}) {
   const ends = new Map(), endedLots = new Map(); // the document says that the thing ceased to exist
   for (const { ev, time, kind } of events) {
     if (ev.type !== 'ObjectEvent' || ev.action !== 'DELETE' || LEAVES.has(kind) || ARRIVES.has(kind)) continue;
-    const how = { time, eventID: ev.eventID, scrapped: scraps(ev), sold: OTHER_WAYS_OUT.has(kind) };
-    for (const x of things(ev, 'epc')) {
+    const all = things(ev, 'epc'), how = { time, eventID: ev.eventID, scrapped: scraps(ev), sold: OTHER_WAYS_OUT.has(kind), told: new Set(all.filter(x => !x.serial).map(x => x.key)) };
+    for (const x of all) {
       if (x.serial) push(ends, x.key, how);
       else if (!how.sold) push(endedLots, x.key, { ...how, kind, quantity: x.quantity, uom: x.uom });
     }
@@ -1000,6 +1000,17 @@ function trace(h, root, at, options = {}) {
     const pair = twins.filter(x => x.uom === twins[0].uom).sort((x, y) => y.sum - x.sum);
     return { uom: pair[0].uom, last: pair.flatMap(x => x.rows).reduce((x, y) => (y.time > x.time ? y : x)), less: pair.slice(1).flatMap(x => x.rows) };
   }
+  // A crate was destroyed with goods in it on record, and nobody wrote down that they went
+  // with it. No question is what had been used or had left before.
+  const wrecked = new Map();
+  for (const [box, list] of ends) {
+    for (const { time, eventID, told } of reading.inside.has(box) ? list.filter(x => x.scrapped) : []) {
+      for (const m of look([box], [], time).counted) {
+        const id = m.member, last = (flow.get(id) || []).findLast(q => q.load === m && q.scan.time <= time);
+        if (affected(id) && !told.has(id) && !(usedLoads.get(m) <= time) && !last?.scan.leaving) push(wrecked, id, { eventIDs: [eventID], loads: new Set([m]), time, lost: true });
+      }
+    }
+  }
   // The events of which nobody can say how much of the lot they used. One that gave
   // back another amount than its crate holds on paper matters when the crate moves on.
   function unclearOf(id) {
@@ -1014,20 +1025,27 @@ function trace(h, root, at, options = {}) {
     // more. A shipment of it says so by itself.
     for (const y of sold.length ? spent : []) if (y.membership && !(emptied.get(y.membership) <= y.time) && !processOf.get(y.eventID).outputs.some(z => z.key === id)) emptied.set(y.membership, y.time);
     const doubts = sold.filter(x => emptied.get(x.lot.load) < x.time).map(x => ({ eventIDs: [x.eventID], loads: new Set([x.lot.load]), time: emptied.get(x.lot.load) }));
-    // What a repair put into another container, without a packing record, left with it.
+    // What a process put into a container, without a packing record, left with it.
     for (const { container, from, to } of reading.unpacked.get(id) || []) {
       const inTime = x => x.time >= from && (to === null || x.time < to), left = (moves.get(container) || []).filter(s => s.leaving && inTime(s));
       if (left.some(s => s.amounts.some(q => q.key === id))) continue;
       for (const { eventID, time } of [...left, ...(seenAt.get(container) || []).filter(x => x.way === 'other' && inTime(x))]) doubts.push({ eventIDs: [eventID], loads: new Set(), time, unknown: true });
     }
-    return [...(reading.unclear.get(id) || []), ...doubts].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
+    return [...(reading.unclear.get(id) || []), ...doubts, ...(wrecked.get(id) || [])].filter(x => x.time >= affectedFrom.get(id) && (!x.later || on(x)));
   }
   // Such an event used what it states, and perhaps the load of its container too.
   // The rest is a number only if it is the same with and without that load, and if
   // the load did not move on: then nobody knows how much was still in it.
   const someLeft = new Map(); // lot -> whether something can be left of it, when nobody can say how much
   function countRest(id) {
-    const twice = twiceOf(id), asked = unclearOf(id), since = new Map();
+    const rest = countBoth(id);
+    if (!wrecked.has(id) || !rest?.length) return rest;
+    someLeft.set(id, true);
+    noPlace.delete(id);
+    return null;
+  }
+  function countBoth(id) {
+    const twice = twiceOf(id), asked = unclearOf(id).filter(x => !x.lost), since = new Map();
     if (twice && !twice.packed) return null;
     if (!twice && !asked.length) return countAs(id);
     if (asked.some(x => x.unknown)) { someLeft.set(id, true); return null; }
@@ -1079,7 +1097,11 @@ function trace(h, root, at, options = {}) {
         add('in', [line]);
       } else if (from !== siteOf(eventID)) add('moved', [{ ...line, from: known.eventID }]);
     }
-    add('used', usedOnce(id, x => x.time >= from && !leaveOut(x.membership) && !processOf.get(x.eventID).outputs.some(y => y.key === id)));
+    // What had left in its crate is not used here again with the pallet that still has the crate on record.
+    const trips = new Map();
+    for (const q of flow.get(id) || []) if (q.load) push(trips, q.load, q.scan);
+    const hadLeft = x => { const last = trips.get(x.membership)?.findLast(s => s.time < x.time); return Boolean(last?.leaving) && (makers.has(siteOf(x.eventID)) || siteOf(last.eventID) === siteOf(x.eventID)); };
+    add('used', usedOnce(id, x => x.time >= from && !leaveOut(x.membership) && !hadLeft(x) && !processOf.get(x.eventID).outputs.some(y => y.key === id)));
     add('ended', endedLots.get(id) || []);
     add('sold', (otherwise.get(id)?.lines || []).filter(x => !leaveOut(x.lot.load, x.time)).map(x => ({ ...x, ...x.lot })));
     // Its serials, each once. An event that names some of them and an amount as
@@ -1845,7 +1867,7 @@ function trace(h, root, at, options = {}) {
     if (asked.length && restOf(id) === null) for (const eventID of new Set(asked.flatMap(x => x.eventIDs))) alerts.push({ eventID, id, reason: 'LOT_AMOUNT_UNCERTAIN' });
     if (twice && !twice.packed) return;
     // Where a record can mean less, only what is too much in any case counts.
-    const short = twice || asked.length ? null : book.units.find(u => u.short && out.some(q => q.uom === u.uom))?.short;
+    const short = twice || asked.some(x => !x.lost) ? null : book.units.find(u => u.short && out.some(q => q.uom === u.uom))?.short;
     // One record that wants more than was left when some had ended is told already.
     const more = short || (tooMany.has(id) && !alerts.some(x => x.id === id && x.reason === 'GONE_BEFORE_SCAN' && x.ended) ? tooMany.get(id) : null);
     if (more) alerts.push({ id, reason: 'LOT_LEFT_MORE_THAN_MADE', ...more });

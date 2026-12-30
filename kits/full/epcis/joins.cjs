@@ -249,7 +249,7 @@ function otherCompany(a, b) {
  *             matters only once the container is used or leaves again: it came out of
  *             a repair with another amount than it holds; unknown is true when no record
  *             says how much was in the container
- * unpacked    Map lot key -> [{ container, from, to }] containers that came out of a repair
+ * unpacked    Map lot key -> [{ container, from, to }] containers that came out of a process
  *             beside the lot, up to the first packing record of them
  * seen        every key that any event names
  * aliases     [{ from, to }] texts that differ from their key
@@ -268,7 +268,7 @@ function read(events, options = {}) {
   const live = new Map(); // container -> Map "kind member" -> membership
   const poured = new Map(); // container -> the same, for what a process used since it was last filled
   const givenBack = new Set(), backWith = new Map(); // loads that a repair gave back, in or beside a container; container -> those
-  const unpacked = new Map(), bare = new Map(); // containers that a repair put out beside a lot, until something is packed in them
+  const unpacked = new Map(), bare = new Map(); // containers that a process put out beside a lot, until something is packed in them
   const returns = new Map(), took = new Map(); // process -> keys that come out of it, and keys that it names as inputs
   const products = new Set(); // what came out of a process and had not gone into it
   const tie = options.tie || ((a, b) => compareText(a.eventID, b.eventID));
@@ -627,13 +627,15 @@ function read(events, options = {}) {
       }
       // A repair can give back less than went into it, and the crate that comes
       // out with it still holds all of it on paper.
-      const given = new Map(), went = new Map(), kept = new Map(), out = things(ev, 'output'), reworked = new Set(out.filter(x => !x.serial && [...p.inputs, ...p.contents].some(y => y.key === x.key)).map(x => x.key));
+      const given = new Map(), went = new Map(), kept = new Map(), out = things(ev, 'output');
       for (const x of out) if (!x.serial) push(given, slotOf(x.key, x.uom), x);
-      for (const { key } of reworked.size ? out : []) {
+      // Nobody wrote down whether the lot came out in the container or beside it.
+      const lotsOut = new Set(out.filter(x => !x.serial).map(x => x.key));
+      for (const { key } of lotsOut.size ? out : []) {
         const { holds, scheme } = describe(key);
         if ((holds !== 'always' && scheme !== 'grai') || namesMany(key) || took.get(id).has(key) || contents(key).length) continue;
-        const now = { container: key, lots: reworked, from: time, to: null };
-        for (const lot of reworked) push(unpacked, lot, now);
+        const now = { container: key, lots: lotsOut, from: time, to: null };
+        for (const lot of lotsOut) push(unpacked, lot, now);
         bare.set(key, now);
       }
       for (const x of given.size ? p.contents : []) if (!x.serial && given.has(slotOf(x.key, x.uom))) push(went, slotOf(x.key, x.uom), x);
