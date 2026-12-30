@@ -582,6 +582,45 @@ test('two texts are two statements only when psql runs each of them, and not whe
   assert.deepEqual(wrong, []);
 });
 
+test('two texts are two statements only when nothing else can come into the first one', () => {
+  const cost = 'ALTER FUNCTION audit.f() COST 100', current = 'ALTER FUNCTION audit.f() SET search_path FROM CURRENT', wrong = [];
+  const twice = (first, before = '') => `#!/bin/sh\n${before}psql <<EOF\n${first}\nEOF\npsql <<EOF\nRESET ALL;\nEOF\n`;
+  const calls = (first, second = 'RESET ALL', end = '') => `await db.query(${first})${end}\nawait db.query(${second})${end}\n`;
+  for (const [want, name, text] of [
+    // The function gets the search_path of the session, and no text says which one that is.
+    ['not_checked', 'a.js', calls(`'${current}'`, "'RESET search_path'")],
+    ['not_checked', 'a.sh', twice(current)],
+    ['not_checked', 'a.yml', `command: ["psql", "-c", "SET search_path = public", "-c", "${current}", "-c", "RESET ALL"]\n`],
+    // What the shell, the program or the CI service puts in can be the RESET ALL.
+    ['not_checked', 'a.sh', `psql -c "${cost} $*" -c "RESET ALL"\n`],
+    ['not_checked', 'a.sh', twice(`${cost} $@`)],
+    ['not_checked', 'a.sh', twice(`${cost} $(\n  cat rest.txt\n)`)],
+    ['not_checked', 'a.js', calls(`\`${cost} \${\n  options.rest\n}\``, '`RESET ALL`')],
+    ['not_checked', 'a.bat', `setlocal enabledelayedexpansion\r\npsql -c "${cost} !REST!" -c "RESET ALL"\r\n`],
+    ['not_checked', '.gitlab-ci.yml', `a:\n  script:\n    - psql -c "${cost} $[[ inputs.rest ]]" -c "RESET ALL"\n`],
+    ['not_checked', '.circleci/config.yml', `a:\n  steps:\n    - run: psql -c "${cost} << parameters.rest >>" -c "RESET ALL"\n`],
+    // The file makes the command or the function itself, so the name says nothing about what it does.
+    ['not_checked', 'a.sh', twice(cost, 'psql() { cat >> fix.sql; }\n')],
+    ['not_checked', 'a.sh', twice(cost, 'function psql { cat >> fix.sql; }\n')],
+    ['not_checked', 'a.js', `class Script {\n  lines = []\n  query (x) { this.lines.push(x) }\n}\nconst s = new Script()\ns.query('${cost}')\ns.query('RESET ALL')\nawait db.query(s.lines.join(' '))\n`],
+    ['not_checked', 'a.rb', `def execute(text) = LINES << text\nexecute('${cost}')\nexecute('RESET ALL')\nDB.run(LINES.join(' '))\n`],
+    // -c belongs to another program, or psql is no more than a name in the line.
+    ['not_checked', 'a.py', `subprocess.run(["python", "alter.py", "-c", "${cost}", "-c", "RESET ALL"])\n`],
+    ['not_checked', 'a.sh', twice(cost).replaceAll('psql <<', 'docker run -i --entrypoint=tee postgres:17 psql <<')],
+    // Each one is run by itself.
+    ['pass', 'a.py', `subprocess.run(["psql", "-c", "${cost}", "-c", "RESET ALL"])\n`],
+    ['pass', 'a.py', `cur.execute("""${cost}""")\ncur.execute("""RESET ALL""")\n`],
+    ['pass', 'A.kt', `st.execute("""${cost}""")\nst.execute("""RESET ALL""")\n`],
+    ['pass', 'app/migrations/0002_cost.py', `operations = [\n    migrations.RunSQL("${cost}"),\n    migrations.RunSQL("RESET ALL"),\n]\n`],
+    ['pass', 'a.js', calls(`'${cost} -- cheap'`, "'RESET ALL'", ';')],
+    ['pass', 'A.java', `st.execute("${cost} -- cheap");\nst.execute("RESET ALL");\n`],
+  ]) {
+    const got = judge(CLOSED, [name, text]);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('default privileges count for a function that has no REVOKE of its own', () => {
   const closed = `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;\n${OPEN}`;
   const given = (what, where = '') => `ALTER DEFAULT PRIVILEGES${where} GRANT ${what}`;
