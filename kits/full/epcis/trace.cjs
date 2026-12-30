@@ -26,8 +26,8 @@ function compareText(a, b) {
 }
 
 function push(map, key, value) {
-  if (!map.has(key)) map.set(key, []);
-  map.get(key).push(value);
+  const list = map.get(key);
+  if (list) list.push(value); else map.set(key, [value]);
 }
 
 // One entry per reason. A finding that occurs once keeps its own fields; more
@@ -1340,9 +1340,10 @@ function trace(h, root, at, options = {}) {
   for (const p of processes.values()) {
     // The way up to the container that was used, for each such container alone:
     // one box can be on record in two of them, and two boxes in each other.
-    const above = new Map(p.contents.map(x => [[x.eventID, x.container, x.key].join(' '), x.membership]));
+    let above = null;
     for (const x of p.contents) {
       if (!x.serial || !affected(x.key) || notYet(x.key, x.time)) continue;
+      above ||= new Map(p.contents.map(y => [[y.eventID, y.container, y.key].join(' '), y.membership]));
       const route = [];
       for (let m = x.membership; m && !route.includes(m); m = m.container === x.container ? null : above.get([x.eventID, x.container, m.container].join(' '))) route.push(m);
       const last = lastLeft(x.key, x.time, route);
