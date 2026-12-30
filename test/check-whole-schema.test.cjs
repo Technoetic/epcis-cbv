@@ -555,6 +555,33 @@ test('RESET ALL in a string of its own ends no other statement', () => {
   assert.deepEqual(wrong, []);
 });
 
+test('two texts are two statements only when psql runs each of them, and not where psql is a name', () => {
+  const cost = 'ALTER FUNCTION audit.f() COST 100', wrong = [];
+  const texts = (command, first = cost) => ['a.sh', `#!/bin/sh\n${command} <<EOF\n${first}\nEOF\n${command} <<EOF\nRESET ALL;\nEOF\n`];
+  const options = (command) => ['a.sh', `#!/bin/sh\n${command} -c "${cost}" -c "RESET ALL"\n${command} -c "${cost}" && ${command} -c "RESET ALL"\n`];
+  const runs = ['psql', '/usr/bin/psql -d mes', 'PGPASSWORD=x psql -h db mes', 'sudo -u postgres psql', 'sudo -E -u postgres psql mes', 'docker exec -i db psql -U postgres', 'docker exec -i -u postgres db psql', 'docker exec -i psql psql -U postgres',
+    'docker compose exec -T db psql -U postgres mes', 'docker-compose exec -T db psql', 'podman exec -i db psql', 'docker run --rm -i --network mes postgres:17 psql -h db'];
+  const names = ['tee -a psql/fix.sql', 'sudo -u psql tee -a fix.sql', 'sudo tee -a /etc/psql', 'docker exec -i psql tee -a /tmp/fix.sql', 'docker exec -i -u psql db tee -a /tmp/fix.sql', 'docker compose exec -T psql tee -a /tmp/fix.sql',
+    'docker run --name psql -i alpine tee -a /tmp/fix.sql', 'kubectl exec -i psql -n mes -- tee -a /tmp/fix.sql', 'ssh psql tee -a fix.sql', 'PSQL=psql tee -a fix.sql', 'dd of=psql'];
+  for (const [want, [name, text]] of [
+    ...runs.flatMap((command) => [['pass', texts(command)], ['pass', options(command)]]),
+    ['pass', options('kubectl exec -i -n mes pg-0 -- psql -d mes')],
+    ...names.map((command) => ['not_checked', texts(command)]),
+    // A function of the script can write to a file, and execute is no command of it.
+    ['not_checked', ['a.sh', `execute() { cat >> fix.sql; }\n${texts('execute')[1]}psql -f fix.sql\n`]],
+    // A builder, or the class above, can put both into one text.
+    ['not_checked', ['a.js', `const text = new Lines()\n  .query('${cost}')\n  .query('RESET ALL')\n  .text()\nawait db.query(text)\n`]],
+    ['not_checked', ['a.js', `class A extends Lines {\n  run () {\n    super.query('${cost}')\n    super.query('RESET ALL')\n    return db.query(this.list.join(' '))\n  }\n}\n`]],
+    // psql puts something in: a variable can hold the RESET ALL.
+    ['not_checked', texts('psql -d mes', 'ALTER FUNCTION audit.f() COST :rest')],
+    ['not_checked', texts('psql -d mes', 'ALTER FUNCTION audit.f() COST 100 :"rest"')],
+  ]) {
+    const got = judge(CLOSED, [name, text]);
+    if (got !== want) wrong.push(`${got}, expected ${want}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('default privileges count for a function that has no REVOKE of its own', () => {
   const closed = `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;\n${OPEN}`;
   const given = (what, where = '') => `ALTER DEFAULT PRIVILEGES${where} GRANT ${what}`;
