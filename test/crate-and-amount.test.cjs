@@ -568,6 +568,64 @@ test('a crate that left before its pallet left once', () => {
   ]);
 });
 
+test('a crate that was destroyed with its goods does not go on with its pallet', () => {
+  const on = [...start, pack(2.5, PALLET, K, q(3))], two = [...start, pack(2.2, K2, q(20)), pack(2.5, PALLET, K, K2, q(3))];
+  const gone = (...what) => end(3, 'destroying', K, ...what), kg = n => q(n, LOT, 'KGM');
+  table([
+    ['the pallet is shipped', 57, [...on, gone(q(40)), ship(4, PALLET)]],
+    ['it is used', 57, [...on, gone(q(40)), use(4, PALLET)]],
+    ['it is sold', 57, [...on, gone(q(40)), scan(4, 'retail_selling', PALLET)]],
+    ['it is shipped, and its record says how much was on it', 57, [...on, gone(q(40)), ship(4, PALLET, q(3))]],
+    ['the pallet stands on another one', 57, [...on, pack(2.7, CLOSED, PALLET), gone(q(40)), ship(4, CLOSED)]],
+    ['the crate lost its number, with the amount', 57, [...on, end(3, 'decommissioning', K, q(40)), ship(4, PALLET)]],
+    ['ten loose ones were destroyed too', 47, [...on, gone(q(50)), ship(4, PALLET)]],
+    ['another crate stays on the pallet', 37, [...two, gone(q(40)), ship(4, PALLET)]],
+    ['both crates and their sum', 37, [...two, end(3, 'destroying', K, K2, q(60)), ship(4, PALLET)]],
+    ['the pallet had left and come back before', 57, [...on, ship(2.6, PALLET), scan(2.7, 'receiving', PALLET), gone(q(40)), ship(4, PALLET)]],
+    ['two lots in the crate', 57, [make(100), make(50, OTHER), pack(2, K, q(40), q(10, OTHER)), pack(2.5, PALLET, K, q(3)), gone(q(40), q(10, OTHER)), ship(4, PALLET)], [], 40],
+    ['amounts that add up only as decimals', 9.6, [make(10, LOT, 'KGM'), pack(2, K, kg(0.1)), pack(2.1, K2, kg(0.2)), pack(2.5, PALLET, K, K2, kg(0.1)), end(3, 'destroying', K, K2, kg(0.3)), ship(4, PALLET)]],
+    // A record that it came off the pallet says the same.
+    ['it came off before', 57, [...on, unpack(2.8, PALLET, K), gone(q(40)), ship(4, PALLET)]],
+    ['it came off after', 57, [...on, gone(q(40)), unpack(3.5, PALLET, K), ship(4, PALLET)]],
+    // Other goods took its place, and they leave.
+    ['as many loose ones were put on the pallet', 17, [...on, gone(q(40)), pack(3.5, PALLET, q(40)), ship(4, PALLET)]],
+    // The customer destroyed what had been sent.
+    ['the pallet had been sent before', 57, [...on, ship(2.7, PALLET), { ...gone(q(40)), ...at(CUSTOMER) }]],
+    // Nobody knows where the other 25 are, or whether the goods went with their crate.
+    ['less than there was in the crate', null, [...on, gone(q(15)), ship(4, PALLET)], UNSURE],
+    ['only the number of the crate', null, [...on, gone(), ship(4, PALLET)], UNSURE],
+    // Without the number of the crate these are 40 of the loose ones.
+    ['only the amount', 17, [...on, end(3, 'destroying', q(40)), ship(4, PALLET)]],
+    ['nothing else was on the pallet', 60, [...start, pack(2.5, PALLET, K), gone(q(40)), ship(4, PALLET)]],
+  ]);
+  table([['with --input-amount extra', 54, [...on, gone(q(40)), use(4, PALLET, q(3))]]], { inputAmount: 'extra' });
+  table([['with --input-amount total', 57, [...on, gone(q(40)), use(4, PALLET, q(3))]]], { inputAmount: 'total' });
+  // A second lot in a mixed crate was not named at its ending. Do not lose the
+  // question about what was left when the pallet moves on.
+  const mixed = run([make(100), make(50, OTHER), pack(2, K, q(30), q(2, OTHER)),
+    pack(2.2, K2, q(14)), pack(2.5, PALLET, K, K2, q(4)), end(3, 'decommissioning', K, q(30)), ship(4, PALLET, q(18))]);
+  assert.ok(mixed.out.alerts.some(x => x.reason === 'LOT_AMOUNT_UNCERTAIN' && x.id === OTHER));
+  // The inner crate and its outer crate are named with separate amounts whose
+  // sum exceeds the contents. Do not silently accept a repeated amount as loose goods.
+  const repeated = run([make(200), pack(2, K, q(13)), pack(2.2, K2, K, q(20)),
+    pack(2.5, PALLET, K2, q(1)), end(3, 'destroying', K, K2, q(13), q(33)), ship(4, PALLET, q(1))]);
+  assert.ok(repeated.asks.includes('LOT_AMOUNT_UNCERTAIN') || repeated.asks.includes('LOT_MAY_BE_COUNTED_TWICE'));
+});
+
+test('a destroyed crate stays on its pallet, and what is put into it later goes on with it', () => {
+  const on = [...start, pack(2.5, PALLET, K, q(3))], gone = end(3, 'destroying', K, q(40)), P1 = unit(1);
+  table([
+    // To empty it on paper as well says nothing new.
+    ['the crate is emptied on record too', 60, [...start, gone, unpack(3.2, K, q(40))]],
+    ['and it comes off the pallet', 57, [...on, gone, unpack(3.2, K, q(40)), unpack(3.3, PALLET, K), ship(4, PALLET)]],
+    ['the crate is filled again', 127, [make(200), pack(2, K, q(40)), pack(2.5, PALLET, K, q(3)), gone, pack(3.5, K, q(30)), ship(4, PALLET)]],
+  ]);
+  const leaves = events => { const { out, left, asks } = run(events); return [left, asks, out.shipments.map(x => x.affected)]; };
+  assert.deepEqual(leaves([...on, process(1.5, [q(10)], [P1]), gone, pack(3.5, K, P1), ship(4, PALLET)]), [47, [], [[P1]]], 'a product is put into the crate');
+  // A product that lost its number can still stand there: only its number is gone.
+  assert.deepEqual(leaves([make(100), process(1.5, [q(10)], [P1]), pack(2, P1, q(4)), pack(2.5, PALLET, P1, q(3)), end(3, 'decommissioning', P1, q(4)), ship(4, PALLET)]), [83, ['GONE_BEFORE_SCAN'], [[P1]]], 'a product with goods in it');
+});
+
 test('a loading record or a stock count can say how much is on a pallet', () => {
   for (const step of ['loading', 'cycle_counting']) table([
     [step + ' of all', 20, [...start, pack(2.5, PALLET, K, q(40)), scan(3, step, PALLET, q(80)), ship(4, PALLET)]],
@@ -615,35 +673,4 @@ test('three ways to write down one history give one answer', () => {
     assert.deepEqual([answers[1], answers[2]], [answers[0], answers[0]], 'round ' + round);
     assert.notEqual(answers[0][0], null);
   }
-});
-
-test('a crate that was destroyed with its goods does not go on with its pallet', () => {
-  for (const kind of ['destroying', 'decommissioning']) {
-    const loaded = [...start, pack(2.2, PALLET, K, q(3))];
-    for (const leave of [ship, sell, use]) {
-      const got = run([...loaded, end(3, kind, K, q(40)), leave(4, PALLET)]);
-      assert.deepEqual([got.left, got.asks], [57, []], kind + ' ' + leave.name);
-      if (leave === ship) assert.equal(got.shipped, 3);
-      const excess = run([...loaded, end(3, kind, K, q(45)), leave(4, PALLET)]);
-      assert.deepEqual([excess.left, excess.asks], [52, []]);
-      const sameInstant = run([...loaded, end(3, kind, K, q(40)), leave(3, PALLET)]);
-      assert.deepEqual([sameInstant.left, sameInstant.asks], [17, []]);
-      const partial = run([...loaded, end(3, kind, K, q(15)), leave(4, PALLET)]);
-      assert.ok(partial.asks.includes('LOT_AMOUNT_UNCERTAIN'), kind + ' partial ' + leave.name);
-    }
-  }
-  const loaded = [...start, pack(2.2, PALLET, K, q(3))];
-  assert.deepEqual(run([...loaded, scan(2.5, 'loading', K), end(3, 'destroying', K, q(40))]).asks, []);
-  assert.deepEqual(run([...loaded, ship(3, K), { ...end(4, 'destroying', K, q(10)), ...at(CUSTOMER) }]).asks, []);
-  const removed = run([...loaded, unpack(2.5, PALLET, K), end(3, 'destroying', K, q(40)), ship(4, PALLET)]);
-  assert.deepEqual([removed.left, removed.shipped, removed.asks], [57, 3, []]);
-});
-
-test('a destroyed crate stays on its pallet, and what is put into it later goes on with it', () => {
-  const loaded = [...start, pack(2.2, PALLET, K, q(3)), end(3, 'destroying', K, q(40))];
-  const after = run([...loaded, pack(4, K, q(10)), ship(5, PALLET)]);
-  assert.deepEqual([after.left, after.shipped, after.asks], [47, 13, []]);
-  const made = run([...loaded, pack(4, K, q(10)), process(5, [PALLET], [unit(5)]), ship(6, unit(5))]);
-  assert.equal(made.left, 47);
-  assert.ok(made.out.shipments.some(s => s.affected.includes(unit(5))));
 });

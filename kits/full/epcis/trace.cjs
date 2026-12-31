@@ -6,7 +6,7 @@ const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf, namesMany, typed, almostTheSame } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
 const { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, name, step, scraps, destroys, things, processID, orderID, read, reaches, carrier, containerByName, underGoods, met, present, wasInside,
-  quantityAt, addUp, plus, otherCompany } = require('./joins.cjs');
+  amountAt, quantityAt, addUp, plus, otherCompany } = require('./joins.cjs');
 
 // Ways in which goods get away without a shipment. They are stated, not counted.
 const OTHER_WAYS_OUT = new Set([...SOLD, ...GATES]);
@@ -465,9 +465,10 @@ function trace(h, root, at, options = {}) {
           if (!m.serial) {
             if (reading.inside.has(m.member) && !from.has(m.member)) { from.set(m.member, m); queue.push(m.member); }
             if (counted.has(m)) continue;
+            if (amountAt(m, time, arriving || either)?.ended) { if (!affected(m.member)) vague.add(m.member); continue; }
             counted.add(m);
             if (!hit(m.member)) { if (!affected(m.member)) vague.add(m.member); continue; }
-            const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used && !x.ended).map(x => x.eventID);
+            const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used).map(x => x.eventID);
             lots.push({ ...amountOf(m.member, quantityAt(m, time, arriving || either), m.uom), inferred: true, container,
               packingEvents: [...path.map(x => x.addedBy), ...new Set(adds)],
               ...([...path, m].some(x => x.kind === 'attached') ? { kind: 'attached' } : {}) });
@@ -1121,7 +1122,7 @@ function trace(h, root, at, options = {}) {
   function askAbout(id) {
     const spent = used.get(id) || [], sold = (perStep.get(id) || []).filter(x => x.lot.load), emptied = new Map(), steps = new Map();
     for (const y of spent) if (y.membership) push(steps, y.membership, y);
-    for (const q of flow.get(id) || []) if (q.load) push(steps, q.load, { time: q.scan.time });
+    for (const q of flow.get(id) || []) if (q.load) push(steps, q.load, { time: q.scan.time, leaving: q.scan.leaving });
     for (const y of sold) push(steps, y.lot.load, { time: y.time });
     for (const list of steps.values()) list.sort((x, y) => (x.time < y.time ? -1 : x.time > y.time ? 1 : 0));
     const on = x => {
@@ -1130,7 +1131,9 @@ function trace(h, root, at, options = {}) {
         const list = steps.get(m) || [];
         let from = 0, to = list.length;
         while (from < to) { const at = (from + to) >> 1; if (list[at].time < x.time) from = at + 1; else to = at; }
-        while (list[from]?.eventID !== undefined && x.eventIDs.includes(list[from].eventID)) from++;
+        // The customer destroyed a part of what had left, or the crate only came to another place.
+        if (x.part && list.slice(0, from).some(y => y.leaving)) continue;
+        while (list[from] && (x.eventIDs.includes(list[from].eventID) || (x.part && (list[from].leaving === false || list[from].time === x.time)))) from++;
         if (from < list.length && !(next <= list[from].time)) next = list[from].time;
       }
       // What was filled in after a repair is no question if the crate goes on with a record of how much is in it.
@@ -2077,14 +2080,15 @@ function trace(h, root, at, options = {}) {
         if ((!left(id) || (what !== 'no step' && stayed(id, time))) && !(voidedAt.get(id) >= time) && !(uses.get(id) || []).some(u => u.time >= time)) out.set(id, x);
         continue;
       }
-      // A load was ended in place after loading; no departure is due for that load.
-      if (what === 'loading' && lot.load?.amounts.some(x => x.ended && x.time > time)) continue;
       if (made.has(id) && !remains(id) && !(what === 'loading' && arrivedLast(id, time))) continue;
       const known = taken.get(x.bizStep) || new Set(), either = ['despatch advice', 'source or destination'].includes(x.sign);
       const all = departures.filter(d => d.id === id && (what === 'loading' ? d.time >= time : d.stands && (lot.load || either || d.time <= time)));
       taken.set(x.bizStep, known);
       // The same container at the same step again is the same load.
       if (lot.load && (known.has(lot.load) || all.some(d => d.load === lot.load))) continue;
+      // Destroyed since, before any of the lot left: it does not leave any more.
+      const end = lot.load?.amounts.find(y => y.ended && y.time >= time)?.time;
+      if (end !== undefined && !all.some(d => d.time >= time && d.time <= end)) continue;
       if (lot.load) known.add(lot.load);
       // An amount that nobody stated, in a container, only leaves with it.
       if (what === 'no step' || (lot.load && lot.quantity === null)) { out.set(id, x); continue; }
@@ -2167,7 +2171,7 @@ function trace(h, root, at, options = {}) {
     const out = [], within = [];
     for (const [key, all] of found) {
       const lost = (uses.get(key) || []).some(x => !affected(processOf.get(x.eventID)) && all.some(m => m.from <= x.time));
-      const less = all.some(m => (m.to !== null && !usedLoads.has(m)) || m.amounts.some((x, i) => i && !x.used && (x.quantity === null || x.quantity < m.amounts[i - 1].quantity)));
+      const less = all.some(m => (m.to !== null && !usedLoads.has(m)) || m.amounts.some((x, i) => i && !x.used && !x.ended && (x.quantity === null || x.quantity < m.amounts[i - 1].quantity)));
       if (lost || less || alone.has(id + ' ' + key)) out.push(key); else if (all.some(m => m.to === null)) within.push(key);
     }
     const [list, keys] = out.length ? [alerts, out] : [notices, within];

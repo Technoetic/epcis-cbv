@@ -482,38 +482,6 @@ function read(events, options = {}) {
   }
   // Amounts that arrive, leave, are sold or come to an end. What a container that is named as
   // well has on record is that load.
-  // A declared ending can empty a known load without taking its crate off its
-  // pallet. Apply that change after all records of the instant have been read.
-  const endedLoads = new Map();
-  function finishEnds() {
-    for (const [m, { time, eventID }] of endedLoads) {
-      if (m.to !== null || m.quantity === 0) continue;
-      m.quantity = 0;
-      m.amounts.push({ time, quantity: 0, eventID, ended: true });
-    }
-    endedLoads.clear();
-  }
-  function endLoads(ev, time, amounts) {
-    const loads = new Map(), seen = new Set(), stated = new Map();
-    for (const x of amounts) if (!x.serial) push(stated, slotOf(x.key, x.uom), x);
-    for (const x of things(ev, 'epc')) {
-      if (!x.serial || !isBox(x.key)) continue;
-      const found = contents(x.key), boxes = inBoxes(x.key, found);
-      for (const m of found) if (!m.serial && boxes.has(m) && !seen.has(m)) {
-        seen.add(m);
-        push(loads, slotOf(m.member, m.uom), m);
-      }
-    }
-    for (const [slot, rows] of loads) {
-      if (!stated.has(slot)) continue;
-      const total = totalOf(rows), said = totalOf(stated.get(slot));
-      if (total !== null && said !== null && said >= total) {
-        for (const m of rows) endedLoads.set(m, { time, eventID: ev.eventID });
-      } else if (total !== 0) {
-        push(unclear, rows[0].member, { eventIDs: [ev.eventID], loads: new Set(rows), time: time + 1n, later: true });
-      }
-    }
-  }
   function go(ev, time, amounts) {
     const kind = step(ev), object = ev.type === 'ObjectEvent';
     if (kind === 'void_shipping') stockAll('came', amounts.map(x => ({ ...x, quantity: null })), time, ev.eventID);
@@ -524,7 +492,36 @@ function read(events, options = {}) {
       for (const box of boxes) for (const m of live.get(box)?.values() || []) if (!m.serial) held.add(m.member);
       for (const box of bare.size ? boxes : []) settle(box, time, amounts, ev.eventID);
       stockAll('gone', amounts.map(x => (held.has(x.key) ? { ...x, quantity: null } : x)), time, ev.eventID);
-      if (object && ev.action === 'DELETE' && destroys(ev)) endLoads(ev, time, amounts);
+      if (object && ev.action === 'DELETE' && destroys(ev)) emptyDestroyed(ev, time, amounts);
+    }
+  }
+  // The goods that a crate held on record are counted where the crate was destroyed, or lost its number,
+  // with all of them. From then on it holds nothing of them, wherever it stands, so they do not go on with
+  // its pallet. What was used of them stays on its books. With less than it held nobody knows where the
+  // rest is: a question when the rest goes on.
+  function emptyDestroyed(ev, time, amounts) {
+    const told = new Map(), there = new Map(), repeated = new Set();
+    for (const x of amounts) push(told, slotOf(x.key, x.uom), x);
+    for (const x of things(ev, 'epc')) for (const m of x.serial && !namesMany(x.key) ? contents(x.key) : []) {
+      if (m.serial) continue;
+      const slot = slotOf(m.member, m.uom), loads = there.get(slot) || there.set(slot, new Set()).get(slot);
+      if (loads.has(m)) repeated.add(slot);
+      loads.add(m);
+    }
+    const someTold = [...there.keys()].some(slot => told.has(slot));
+    for (const [slot, loads] of there) {
+      if (!someTold) continue; // no stated amount matches what was in the named crates
+      const amount = told.has(slot) ? totalOf(told.get(slot)) : null, inside = m => stillIn(m, goneOf(m)), held = totalOf([...loads].map(inside));
+      // Naming a crate and its outer crate can repeat its amount. An amount above the
+      // known contents may be loose goods or this repetition. A separate lot left out
+      // of a mixed crate is also unknown if its crate moves on.
+      if (amount === null || held === null || amount < held || (amount > held && repeated.has(slot))) push(unclear, [...loads][0].member, { eventIDs: [ev.eventID], loads, time, later: true, part: true });
+      else for (const m of loads) {
+        const quantity = Number(addUp([m.quantity, -inside(m).quantity]));
+        if (quantity === m.quantity) continue;
+        m.quantity = quantity;
+        m.amounts.push({ time, quantity, eventID: ev.eventID, ended: true });
+      }
     }
   }
 
@@ -598,7 +595,7 @@ function read(events, options = {}) {
         if (!child.serial && !known) amount(m, null);
         else if (!child.serial && child.quantity < m.quantity) amount(m, Number(addUp([m.quantity, -child.quantity])));
         else {
-          if (!child.serial && child.quantity > m.quantity) gap(child.key);
+          if (!child.serial && child.quantity > m.quantity && !m.amounts.at(-1).ended) gap(child.key);
           close(slot, m);
         }
       }
@@ -697,8 +694,7 @@ function read(events, options = {}) {
     if (ordered.at(-1)?.[0].time === x.time) ordered.at(-1).push(x); else ordered.push([x]);
   }
   let added = []; // what was packed at this instant
-  const orderGroup = group => { finishEnds(); return inOrder(group); };
-  for (const group of ordered) for (const { ev, time } of orderGroup(group)) {
+  for (const group of ordered) for (const { ev, time } of inOrder(group)) {
     const adds = packs(ev) && ev.action === 'ADD';
     if (added.length && (!adds || added[0].time !== time)) { lookAgain(added); added = []; }
     note(ev.parentID);
@@ -841,7 +837,6 @@ function read(events, options = {}) {
       if (adds && group.length > 1) added.push({ ev, time });
     } else if (amounts.length && ev.type !== 'TransactionEvent') go(ev, time, amounts);
   }
-  finishEnds();
   lookAgain(added);
   const restated = options.inputAmount === 'extra' ? new Map() : tellApart(processes, unclear);
   // A drum of which something is taken out between two uses had it left. But if it had
@@ -1199,9 +1194,10 @@ const present = (m, time) => m.from <= time && (m.to === null || m.to > time);
 // container that the documents knew before arrived before it was filled again.
 const wasInside = (reading, m, time) => (m.to === null || m.to >= time) &&
   (reading.inside.get(m.container)[0].from < time ? m.from < time : m.from <= time);
-function quantityAt(m, time, arriving = false) {
-  const now = m.amounts.findLast(x => x.time < time || (x.time === time && !x.ended))?.quantity ?? null, before = arriving && m.amounts.findLast(x => x.time < time);
-  return before ? before.quantity : now;
+// What ended at an instant was in there until then.
+function amountAt(m, time, arriving = false) {
+  return (arriving && m.amounts.findLast(x => x.time < time)) || m.amounts.findLast(x => x.time < time || (x.time === time && !x.ended));
 }
+const quantityAt = (m, time, arriving) => amountAt(m, time, arriving)?.quantity ?? null;
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp, plus };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, amountAt, quantityAt, addUp, plus };
