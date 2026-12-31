@@ -616,3 +616,34 @@ test('three ways to write down one history give one answer', () => {
     assert.notEqual(answers[0][0], null);
   }
 });
+
+test('a crate that was destroyed with its goods does not go on with its pallet', () => {
+  for (const kind of ['destroying', 'decommissioning']) {
+    const loaded = [...start, pack(2.2, PALLET, K, q(3))];
+    for (const leave of [ship, sell, use]) {
+      const got = run([...loaded, end(3, kind, K, q(40)), leave(4, PALLET)]);
+      assert.deepEqual([got.left, got.asks], [57, []], kind + ' ' + leave.name);
+      if (leave === ship) assert.equal(got.shipped, 3);
+      const excess = run([...loaded, end(3, kind, K, q(45)), leave(4, PALLET)]);
+      assert.deepEqual([excess.left, excess.asks], [52, []]);
+      const sameInstant = run([...loaded, end(3, kind, K, q(40)), leave(3, PALLET)]);
+      assert.deepEqual([sameInstant.left, sameInstant.asks], [17, []]);
+      const partial = run([...loaded, end(3, kind, K, q(15)), leave(4, PALLET)]);
+      assert.ok(partial.asks.includes('LOT_AMOUNT_UNCERTAIN'), kind + ' partial ' + leave.name);
+    }
+  }
+  const loaded = [...start, pack(2.2, PALLET, K, q(3))];
+  assert.deepEqual(run([...loaded, scan(2.5, 'loading', K), end(3, 'destroying', K, q(40))]).asks, []);
+  assert.deepEqual(run([...loaded, ship(3, K), { ...end(4, 'destroying', K, q(10)), ...at(CUSTOMER) }]).asks, []);
+  const removed = run([...loaded, unpack(2.5, PALLET, K), end(3, 'destroying', K, q(40)), ship(4, PALLET)]);
+  assert.deepEqual([removed.left, removed.shipped, removed.asks], [57, 3, []]);
+});
+
+test('a destroyed crate stays on its pallet, and what is put into it later goes on with it', () => {
+  const loaded = [...start, pack(2.2, PALLET, K, q(3)), end(3, 'destroying', K, q(40))];
+  const after = run([...loaded, pack(4, K, q(10)), ship(5, PALLET)]);
+  assert.deepEqual([after.left, after.shipped, after.asks], [47, 13, []]);
+  const made = run([...loaded, pack(4, K, q(10)), process(5, [PALLET], [unit(5)]), ship(6, unit(5))]);
+  assert.equal(made.left, 47);
+  assert.ok(made.out.shipments.some(s => s.affected.includes(unit(5))));
+});

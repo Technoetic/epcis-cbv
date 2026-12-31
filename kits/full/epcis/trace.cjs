@@ -467,7 +467,7 @@ function trace(h, root, at, options = {}) {
             if (counted.has(m)) continue;
             counted.add(m);
             if (!hit(m.member)) { if (!affected(m.member)) vague.add(m.member); continue; }
-            const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used).map(x => x.eventID);
+            const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used && !x.ended).map(x => x.eventID);
             lots.push({ ...amountOf(m.member, quantityAt(m, time, arriving || either), m.uom), inferred: true, container,
               packingEvents: [...path.map(x => x.addedBy), ...new Set(adds)],
               ...([...path, m].some(x => x.kind === 'attached') ? { kind: 'attached' } : {}) });
@@ -2077,6 +2077,8 @@ function trace(h, root, at, options = {}) {
         if ((!left(id) || (what !== 'no step' && stayed(id, time))) && !(voidedAt.get(id) >= time) && !(uses.get(id) || []).some(u => u.time >= time)) out.set(id, x);
         continue;
       }
+      // A load was ended in place after loading; no departure is due for that load.
+      if (what === 'loading' && lot.load?.amounts.some(x => x.ended && x.time > time)) continue;
       if (made.has(id) && !remains(id) && !(what === 'loading' && arrivedLast(id, time))) continue;
       const known = taken.get(x.bizStep) || new Set(), either = ['despatch advice', 'source or destination'].includes(x.sign);
       const all = departures.filter(d => d.id === id && (what === 'loading' ? d.time >= time : d.stands && (lot.load || either || d.time <= time)));
