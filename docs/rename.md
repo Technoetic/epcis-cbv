@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.2](releases/v0.18.2.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.18.3](releases/v0.18.3.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.2
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.3
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.18.2.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.2/epcis-0.18.2.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.18.3.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.3/epcis-0.18.3.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.2
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.3
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,12 +74,19 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.18.2
+git checkout v0.18.3
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
 
-**v0.18.1**에서 v0.18.2로 올리면 다음이 달라집니다. 데이터베이스는 바꿀 것이 없습니다. 나머지는 [v0.18.2 안내](releases/v0.18.2.md)에 있습니다.
+**v0.18.2**에서 v0.18.3으로 올리면 다음이 달라집니다. 데이터베이스는 바꿀 것이 없습니다.
+
+- 팔레트에 실린 상자를 로트와 수량까지 적어 폐기했다면 `trace`를 다시 돌리세요. 폐기한 양을 그 팔레트와 함께 내보낸 양에 다시 더하지 않습니다. 상자가 담고 있던 수량보다 적게 적었다면 팔레트가 나갈 때 `LOT_AMOUNT_UNCERTAIN`으로 묻습니다.
+- v0.18.2로 만든 검증 기록과 판정은 `verifyReceipt`와 `judgmentStaleness`에서 종료 코드 2로 끝납니다. 원본을 함께 주어 내용을 확인하고 갱신하세요.
+- 종료 코드를 보는 자동화는 [달라진 종료 코드](releases/v0.18.3.md#exit-codes)를 확인하세요.
+
+
+**v0.18.1**에서 올리면 다음도 달라집니다. 데이터베이스는 바꿀 것이 없습니다. 나머지는 [v0.18.2 안내](releases/v0.18.2.md)에 있습니다.
 
 - 공정 기록에 용기 번호와 수량을 함께 적고 그 수량의 뜻이 늘 같다면 `trace`에 [`--input-amount`](epcis.md#input-amount)를 주세요. `LOT_AMOUNT_UNCERTAIN`으로 묻던 자리에 수가 나옵니다.
 - 로트가 든 용기를 번호만 적어 폐기했거나, 생산 기록의 산출물에 용기(SSCC, GRAI)와 로트를 함께 적고 포장 기록을 남기지 않았다면 `trace`를 다시 돌리세요. 전에는 그 수량을 빼지 않고 알리지도 않았는데, 이제 답이 갈리면 묻습니다. GTIN에 일련번호를 붙인 카톤이나 회사가 이름 붙인 용기는 지금도 빼지 않고 알리지 않으므로 포장 기록을 남기세요. 번호만 적은 `decommissioning`과 `OBSERVE`로 적은 폐기도 알리지 않습니다.

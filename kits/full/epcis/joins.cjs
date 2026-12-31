@@ -492,6 +492,36 @@ function read(events, options = {}) {
       for (const box of boxes) for (const m of live.get(box)?.values() || []) if (!m.serial) held.add(m.member);
       for (const box of bare.size ? boxes : []) settle(box, time, amounts, ev.eventID);
       stockAll('gone', amounts.map(x => (held.has(x.key) ? { ...x, quantity: null } : x)), time, ev.eventID);
+      if (object && ev.action === 'DELETE' && destroys(ev)) emptyDestroyed(ev, time, amounts);
+    }
+  }
+  // The goods that a crate held on record are counted where the crate was destroyed, or lost its number,
+  // with all of them. From then on it holds nothing of them, wherever it stands, so they do not go on with
+  // its pallet. What was used of them stays on its books. With less than it held nobody knows where the
+  // rest is: a question when the rest goes on.
+  function emptyDestroyed(ev, time, amounts) {
+    const told = new Map(), there = new Map(), repeated = new Set();
+    for (const x of amounts) push(told, slotOf(x.key, x.uom), x);
+    for (const x of things(ev, 'epc')) for (const m of x.serial && !namesMany(x.key) ? contents(x.key) : []) {
+      if (m.serial) continue;
+      const slot = slotOf(m.member, m.uom), loads = there.get(slot) || there.set(slot, new Set()).get(slot);
+      if (loads.has(m)) repeated.add(slot);
+      loads.add(m);
+    }
+    const someTold = [...there.keys()].some(slot => told.has(slot));
+    for (const [slot, loads] of there) {
+      if (!someTold) continue; // no stated amount matches what was in the named crates
+      const amount = told.has(slot) ? totalOf(told.get(slot)) : null, inside = m => stillIn(m, goneOf(m)), held = totalOf([...loads].map(inside));
+      // Naming a crate and its outer crate can repeat its amount. An amount above the
+      // known contents may be loose goods or this repetition. A separate lot left out
+      // of a mixed crate is also unknown if its crate moves on.
+      if (amount === null || held === null || amount < held || (amount > held && repeated.has(slot))) push(unclear, [...loads][0].member, { eventIDs: [ev.eventID], loads, time, later: true, part: true });
+      else for (const m of loads) {
+        const quantity = Number(addUp([m.quantity, -inside(m).quantity]));
+        if (quantity === m.quantity) continue;
+        m.quantity = quantity;
+        m.amounts.push({ time, quantity, eventID: ev.eventID, ended: true });
+      }
     }
   }
 
@@ -565,7 +595,7 @@ function read(events, options = {}) {
         if (!child.serial && !known) amount(m, null);
         else if (!child.serial && child.quantity < m.quantity) amount(m, Number(addUp([m.quantity, -child.quantity])));
         else {
-          if (!child.serial && child.quantity > m.quantity) gap(child.key);
+          if (!child.serial && child.quantity > m.quantity && !m.amounts.at(-1).ended) gap(child.key);
           close(slot, m);
         }
       }
@@ -1164,9 +1194,10 @@ const present = (m, time) => m.from <= time && (m.to === null || m.to > time);
 // container that the documents knew before arrived before it was filled again.
 const wasInside = (reading, m, time) => (m.to === null || m.to >= time) &&
   (reading.inside.get(m.container)[0].from < time ? m.from < time : m.from <= time);
-function quantityAt(m, time, arriving = false) {
-  const now = m.amounts.findLast(x => x.time <= time)?.quantity ?? null, before = arriving && m.amounts.findLast(x => x.time < time);
-  return before ? before.quantity : now;
+// What ended at an instant was in there until then.
+function amountAt(m, time, arriving = false) {
+  return (arriving && m.amounts.findLast(x => x.time < time)) || m.amounts.findLast(x => x.time < time || (x.time === time && !x.ended));
 }
+const quantityAt = (m, time, arriving) => amountAt(m, time, arriving)?.quantity ?? null;
 
-module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, quantityAt, addUp, plus };
+module.exports = { LEAVES, ARRIVES, BEFORE_LEAVING, SOLD, GATES, AT_HAND, EVER, name, step, scraps, destroys, things, processID, orderID, addsUp, lotNumbers, otherCompany, read, reaches, carrier, containerByName, underGoods, met, present, wasInside, amountAt, quantityAt, addUp, plus };
