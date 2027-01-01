@@ -219,3 +219,20 @@ v0.8.0은 아래 두 공개 자료의 **패턴만** 옵트인(opt-in, 기본 꺼
 | [Leveraging Data Lineage to Infer Logical Relationships between Astronomical Catalogs (`arXiv:1203.0847`)](https://arxiv.org/abs/1203.0847) · [Covariance scaling and a dual-mode torque diagnostic in measurements of the gravitational constant (`arXiv:2610.04707`)](https://arxiv.org/abs/2610.04707) | 두 목록이 서로 어떤 관계인지 따로 적는 것과, 적힌 오차보다 큰 측정값의 차이를 드러내는 것입니다. [reconcile.cjs](../kits/full/epcis/reconcile.cjs)의 `catalogRelationship`과 `QUANTITY_OR_SENSOR_DISAGREEMENT`입니다. | `equal`, `subset` 같은 관계 이름은 첫째 논문에도 나옵니다. 그 논문처럼 계보로 관계를 추론하지 않고 사건 번호를 직접 견주며, 허용 범위는 이 프로젝트가 정했습니다. 재고를 맞추거나 기록을 고치지 않습니다. |
 | [The PROV-JSON Serialization](https://www.w3.org/submissions/prov-json/) (W3C에 제출된 문서, 2013-04-24) · [PROV-DM](https://www.w3.org/TR/prov-dm/) (W3C 권고안) | `--format prov-json`의 형식과 필드의 뜻입니다. [prov.cjs](../kits/full/epcis/prov.cjs)의 출력을 제출 문서의 JSON Schema로 검사하고 파이썬 [`prov`](https://pypi.org/project/prov/) 3.3.1로 읽어 봤습니다. | PROV-JSON 자체는 W3C 권고안이 아닙니다. v0.17.0이 근거로 적은 [Evaluation of Provenance Serialisations for Astronomical Provenance (`arXiv:2407.14290`)](https://arxiv.org/abs/2407.14290)는 천문 자료에서 두 표기를 견준 글이며 형식을 정의하지 않습니다. |
 | [From RDF Graph Validation to RDF Dataset Validation with SHACL-DS (`arXiv:2505.09198`)](https://arxiv.org/abs/2505.09198) | 그래프 하나가 아니라 여럿을 함께 검사한다는 생각입니다. [verify-shacl.py](../scripts/verify-shacl.py) `--dataset`의 다섯 규칙은 파이썬으로 따로 썼습니다. | SHACL-DS의 어휘와 알고리즘은 구현하지 않았습니다. GS1 인증이 아닙니다. |
+
+## v0.19.0 포장·인계 수량과 시각 차이
+
+[혼합 포장 예제](epcis.md#mixed-packing)와 [합성 이력 시험](../test/mixed-packing.test.cjs)의 설계 근거입니다. `extra`와 `total`은 수신자가 별도로 지정하는 해석입니다. 아래 자료의 코드나 데이터를 배포물에 넣지 않았으며, 이력 계산은 외부 서비스에 연결하지 않습니다.
+
+| 참고 자료 | 이 버전에서 쓴 부분 |
+|---|---|
+| [Extending Process Intelligence with Quantity-Related Process Mining](https://doi.org/10.1007/978-3-031-82225-4_25) | 수량이 어느 시점에 어디에 속하는지 분리합니다. 상자 안의 양과 같은 시점에 팔레트에 새로 얹은 양을 따로 검산합니다. |
+| [QRPM](https://github.com/rwth-pads/qrpm) · 검토한 커밋 `3c91e4494989d24717350982ddbd96f2ef693a53` | 사건 전후 수량 변화를 기록하는 구조를 참고해 상자를 내리거나 폐기한 뒤에 남는 양을 확인합니다. |
+| [Conformance checking over uncertain event data](https://doi.org/10.1016/j.is.2021.101810) | 가능한 해석을 따로 비교합니다. 포함 합계와 추가분을 구분하고, 실측 시차 안에서 해체와 출하 순서를 바꿨을 때의 수량을 각각 표시합니다. |
+| [Data quality in object-centric event data](https://doi.org/10.1007/s44311-026-00043-x) | 거래 식별자 누락, 포장 연결 불명, 수량 약정과의 충돌을 서로 다른 원인으로 기록합니다. |
+| [OpenEPCIS Test Data Generator](https://github.com/openepcis/epcis-testdata-generator) · 검토한 커밋 `ad85c74ab50a47dc460b33818b933c9ab9fa4097` | 입력 틀에서 시각·식별자를 고정하고 상자와 낱개의 수만 달리한 25가지 사례를 만들었습니다. 기대값은 각 사례의 수량식으로 계산했습니다. |
+| [Custody records as a source of elemental data for material flow accounting of electric vehicle batteries](https://doi.org/10.21203/rs.3.rs-11950030/v1) · Research Square 사전 공개본 | 인계 양측의 기록을 분리합니다. 수신 측이 직접 기록한 양을 표시하고 반복 인수 기록은 합산하지 않습니다. |
+| [When does RFID visibility pay?](https://doi.org/10.21203/rs.3.rs-12239864/v1) · Research Square 사전 공개본 | 같은 출하에 대해 상자 번호만 확인한 경우와 안의 수량까지 직접 확인한 경우를 나누어 시험합니다. |
+| [Missing Light, Misleading Confidence](https://arxiv.org/abs/2610.24003) | 일부 관측을 뺀 대조 시험을 참고했습니다. 포장 기록이 빠진 경우와 같은 건수에서 수량 해석만 다른 경우를 별도로 검사합니다. |
+| [Pipeline Provenance for Analysis, Evaluation, Trust or Reproducibility](https://doi.org/10.3847/2515-5172/ad3dfc) | 같은 계산을 다시 할 때 필요한 원문 사건 번호, 적용한 약정의 출처·버전, 수량 해석을 함께 남깁니다. |
+| [BioQ](https://bioq.bio/docs) · [공개 API 명세](https://bioq.bio/static/openapi.json) | 근거 목록을 일부만 표시할 때 생략 건수를 따로 보이는 방식에서 착안했습니다. 포장 근거와 인계 기록마다 전체·표시·생략 건수를 구분합니다. |

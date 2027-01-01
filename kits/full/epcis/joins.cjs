@@ -344,6 +344,7 @@ function read(events, options = {}) {
   // used and filled at the same instant. Put these events in the only order
   // that makes sense, and note it when there is more than one.
   function inOrder(group) {
+    changing = options.packing && group.length > 1 ? new Set(group.filter(x => packs(x.ev)).map(x => keyOf(x.ev.parentID))) : null;
     const loads = new Map(), used = new Map();
     for (const { ev } of group) {
       if (packs(ev) && ev.action === 'ADD') for (const x of things(ev, 'child')) push(loads, kindOf(ev) + ' ' + keyOf(ev.parentID), x);
@@ -399,13 +400,61 @@ function read(events, options = {}) {
     }
     return out;
   }
+  // Only a single ADD naming both serial containers and an amount can
+  // describe a total. Never borrow a different pallet's stock. A case
+  // reached along two paths still contributes its contents just once.
+  const decisions = new WeakMap();
+  let changing = null;
+  function mixed(ev, time, children, beside) {
+    if (!options.packing || ev.type !== 'AggregationEvent' || !children.some(x => !x.serial)) return children;
+    const boxes = new Set(children.filter(x => x.serial && isBox(x.key)).map(x => x.key));
+    if (!boxes.size) return children;
+    const held = new Map(), named = new Map();
+    let coincident = false, missing = false;
+    for (const box of boxes) {
+      if (changing?.has(box)) coincident = true;
+      if (!live.has(box)) missing = true;
+      for (const m of live.get(box)?.values() || []) {
+        if (m.kind !== 'packed') continue;
+        if (m.serial) {
+          if (isBox(m.member)) boxes.add(m.member);
+          continue;
+        }
+        push(held, slotOf(m.member, m.uom), { ...stillIn(m, goneOf(m)),
+          unsettled: m.twice !== undefined, eventIDs: m.amounts.map(x => x.eventID) });
+      }
+    }
+    for (const item of children) if (!item.serial) push(named, slotOf(item.key, item.uom), item);
+    const resolved = new Map();
+    for (const [slot, matches] of named) {
+      const loads = held.get(slot) || [];
+      if (!loads.length && !coincident && !missing) continue;
+      const item = matches.length === 1 ? matches[0] : { ...matches[0], quantity: null };
+      const row = options.packing.decide({ ev, time, item, loads, missing, coincident });
+      if (!row) continue;
+      if (row.reason) beside.add(slot);
+      else {
+        beside.delete(slot);
+        resolved.set(slot, row.loose);
+      }
+    }
+    if (!resolved.size) return children;
+    decisions.set(ev, resolved);
+    return children.flatMap(x => {
+      const slot = slotOf(x.key, x.uom);
+      if (x.serial || !resolved.has(slot)) return [x];
+      const quantity = resolved.get(slot);
+      return quantity === 0 ? [] : [{ ...x, quantity }];
+    });
+  }
+
   // Records of one instant have no order: the one that fills the crate can come
   // after the one that puts it on the pallet.
   function lookAgain(added) {
     for (const { ev } of added) {
       const children = things(ev, 'child'), beside = loadsBeside(children), now = live.get(keyOf(ev.parentID));
       for (const x of children) {
-        const m = !x.serial && beside.has(slotOf(x.key, x.uom)) && now.get(kindOf(ev) + ' ' + x.key);
+        const m = !x.serial && !decisions.get(ev)?.has(slotOf(x.key, x.uom)) && beside.has(slotOf(x.key, x.uom)) && now.get(kindOf(ev) + ' ' + x.key);
         if (m) m.twice ??= ev.eventID;
       }
     }
@@ -528,7 +577,8 @@ function read(events, options = {}) {
   function change(ev, time) {
     const container = keyOf(ev.parentID), kind = kindOf(ev);
     if (!live.has(container)) live.set(container, new Map());
-    const now = live.get(container), children = things(ev, 'child');
+    const now = live.get(container);
+    let children = things(ev, 'child');
     const close = (slot, m) => { m.to = time; m.removedBy = ev.eventID; now.delete(slot); };
     const amount = (m, quantity) => { m.quantity = quantity; m.amounts.push({ time, quantity, eventID: ev.eventID }); };
     const spent = poured.get(container);
@@ -539,9 +589,10 @@ function read(events, options = {}) {
     };
     if (ev.action === 'ADD') {
       const held = new Map(), beside = loadsBeside(children, held);
+      children = mixed(ev, time, children, beside);
       settle(container, time);
       for (const x of children) {
-        const slot = slotOf(x.key, x.uom), inThem = held.has(slot) ? totalOf(held.get(slot)) : 0;
+        const slot = slotOf(x.key, x.uom), inThem = held.has(slot) && !decisions.get(ev)?.has(slot) ? totalOf(held.get(slot)) : 0;
         // The amount can count what the crates beside it hold.
         if (!x.serial && !beside.has(slot)) stock('packed', { ...x, least: inThem === null || x.quantity === null ? 0 : Math.max(0, plus(x.quantity, -inThem)) }, time, siteOf(ev.eventID));
       }

@@ -1,5 +1,6 @@
 'use strict';
 
+const { clockSkew } = require('./packing.cjs');
 const path = require('node:path');
 const { check, ProfileError, CONTEXT, CANONICAL } = require('./profile.cjs');
 const { history } = require('./history.cjs');
@@ -21,7 +22,7 @@ const HELP = [
   '  epcis demo [--out new.html]',
   '  epcis validate --file document.json [--file another.json] [--target 1.2 | --cbv compliant|compatible]',
   '  epcis hash --file document.json [--index 0]',
-  '  epcis trace --root URI [--at instant] [--as-of-record-time instant] [--input-amount extra|total] [--disclosure] [--single-parent] [--lead-time] [--fail-on-review] (--file document.json ... | DB)',
+  '  epcis trace --root URI [--at instant] [--as-of-record-time instant] [--input-amount extra|total] [--packing-amount extra|total | --packing-rules file] [--handover] [--clock-skew-ms N] [--disclosure] [--single-parent] [--lead-time] [--fail-on-review] (--file document.json ... | DB)',
   '  epcis query [--where query.json] [--effective] [--disclosure] [--budget-milestones] (--file document.json ... | DB)',
   '  epcis fold --file document.json ... [--at instant] [--as-of-record-time instant]',
   '  epcis dl translate|validate|schemes [--help]',
@@ -38,7 +39,7 @@ const HELP = [
 
 const flags = {
   demo: ['out'], validate: ['file', 'target', 'cbv'], hash: ['file', 'index'],
-  trace: ['file', 'root', 'at', 'as-of-record-time', 'input-amount', 'disclosure', 'single-parent', 'lead-time', 'fail-on-review', 'envelope', 'budget-milestones'],
+  trace: ['file', 'root', 'at', 'as-of-record-time', 'input-amount', 'packing-amount', 'packing-rules', 'handover', 'clock-skew-ms', 'disclosure', 'single-parent', 'lead-time', 'fail-on-review', 'envelope', 'budget-milestones'],
   query: ['file', 'where', 'effective', 'disclosure', 'envelope', 'budget-milestones'],
   capture: ['file', 'policy', 'cbv'], serve: ['port', 'cbv'],
 };
@@ -58,7 +59,7 @@ function options(command, args) {
     const key = arg.slice(2);
     check(arg.startsWith('--') && accepts.includes(key) && !(key in opts), 'epcis', 'invalid or repeated option');
     if (key === 'effective' || key === 'json' || key === 'disclosure' || key === 'envelope' ||
-        key === 'budget-milestones' || key === 'lead-time' || key === 'single-parent' || key === 'fail-on-review') opts[key] = true;
+        key === 'budget-milestones' || key === 'handover' || key === 'lead-time' || key === 'single-parent' || key === 'fail-on-review') opts[key] = true;
     else {
       const value = args[++i];
       check(value && !value.startsWith('--'), key, 'value required');
@@ -293,7 +294,10 @@ async function run(argv) {
     const load = (input, more) => (asOfRecord === undefined ? history(input, more) : foldState(input, { eventTime: opts.at, recordTime: asOfRecord, ...more }));
     const h = db ? historyOf(read, load) : load(docs);
     const result = trace(h, opts.root, opts.at, { leadTime: opts['lead-time'] === true, notChecked: read?.notChecked,
-      singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true, inputAmount: opts['input-amount'] });
+      singleParent: opts['single-parent'] === true, disclosure: opts.disclosure === true, inputAmount: opts['input-amount'],
+      packingAmount: opts['packing-amount'],
+      packingRules: opts['packing-rules'] === undefined ? undefined : readJSON(opts['packing-rules']),
+      handover: opts.handover === true, clockSkewMs: clockSkew(opts['clock-skew-ms']) });
     if (db) limitedRead(result, read);
     if (opts.disclosure) {
       result.disclosure = queryWindowDisclosure({
