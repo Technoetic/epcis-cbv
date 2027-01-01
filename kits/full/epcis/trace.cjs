@@ -2,6 +2,9 @@
 
 const { TERMS, check, uri, expand, instant, byTime } = require('./profile.cjs');
 const { contentKey } = require('./hash.cjs');
+const { packingReview } = require('./packing.cjs');
+const { handoverOf } = require('./handover.cjs');
+const { clockSensitivity } = require('./unpacking.cjs');
 const { foldState, excludedAtCutoff } = require('./fold.cjs');
 const { describe, keyOf, namesMany, typed, almostTheSame } = require('./identity.cjs');
 const { passOn, NOTHING_ADDED_UP } = require('./notes.cjs');
@@ -268,7 +271,8 @@ function trace(h, root, at, options = {}) {
   const events = h.effective.map(ev => ({ ev, time: instant(ev.eventTime), kind: step(ev) }))
     .filter(x => until === null || x.time <= until)
     .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : priority(a) - priority(b) || tie(a.ev, b.ev)));
-  const reading = read(h.effective, { until, tie, inputAmount: options.inputAmount });
+  const packing = packingReview(options);
+  const reading = read(h.effective, { until, tie, inputAmount: options.inputAmount, packing });
   const { processes, lots: lotSerials, lotOf, siteOf, lostSite, placesOf } = reading;
   // Can this be one site? Also when a place is missing or cannot be read.
   const oneSite = (a, b) => a === b || lostSite(a) || lostSite(b);
@@ -438,7 +442,7 @@ function trace(h, root, at, options = {}) {
   // arriving container shows what was in it until then, and `either` all that
   // was in it before or after what happened at that very moment. A packing event
   // puts the amounts that it names into a container itself.
-  function look(items, amounts, time, { arriving = false, either = false, packs = false } = {}) {
+  function look(items, amounts, time, { arriving = false, either = false, packs = false, sample = null } = {}) {
     const observed = new Set(items), inferred = new Map(), lots = [], early = new Set(), counted = new Set(), loadOf = new Map();
     const nested = new Set(), vague = new Set(), past = new Set();
     const hit = id => {
@@ -459,17 +463,18 @@ function trace(h, root, at, options = {}) {
       const route = id => { const path = []; for (let m = from.get(id); m; m = from.get(m.container)) path.unshift(m); return path; };
       for (const holder of queue) {
         const inside = (reading.inside.get(holder) || []).filter(m => (either ? m.from <= time && (m.to === null || m.to >= time)
-          : arriving ? wasInside(reading, m, time) : present(m, time)))
+          : arriving ? wasInside(reading, m, time) : present(m, sample ? sample(m) : time)))
           .sort((a, b) => compareText(a.member, b.member));
         for (const m of inside) {
           if (!m.serial) {
             if (reading.inside.has(m.member) && !from.has(m.member)) { from.set(m.member, m); queue.push(m.member); }
             if (counted.has(m)) continue;
-            if (amountAt(m, time, arriving || either)?.ended) { if (!affected(m.member)) vague.add(m.member); continue; }
+            const when = sample ? sample(m) : time;
+            if (amountAt(m, when, arriving || either)?.ended) { if (!affected(m.member)) vague.add(m.member); continue; }
             counted.add(m);
             if (!hit(m.member)) { if (!affected(m.member)) vague.add(m.member); continue; }
             const path = route(holder), adds = m.amounts.filter(x => x.time <= time && !x.used).map(x => x.eventID);
-            lots.push({ ...amountOf(m.member, quantityAt(m, time, arriving || either), m.uom), inferred: true, container,
+            lots.push({ ...amountOf(m.member, quantityAt(m, when, arriving || either), m.uom), inferred: true, container,
               packingEvents: [...path.map(x => x.addedBy), ...new Set(adds)],
               ...([...path, m].some(x => x.kind === 'attached') ? { kind: 'attached' } : {}) });
             loadOf.set(lots.at(-1), m);
@@ -798,6 +803,7 @@ function trace(h, root, at, options = {}) {
     }
     if (!touched(view)) continue;
     const { scan, support } = scanOf(s);
+    if (options.handover) s.disputedPacking = support.cyclic || support.conflicts.length > 0;
     if (support.cyclic) alerts.push({ eventID, reason: 'PACKING_CYCLE' });
     if (support.conflicts.length) {
       (options.singleParent === true ? alerts : notices)
@@ -2199,6 +2205,9 @@ function trace(h, root, at, options = {}) {
     return (numbers.get(item) || []).filter(x => x !== id && !affected(x) && seenFirst(x) >= time && !ownOrigin(x) &&
       (!own || !lotOf.has(x) || [...lotOf.get(x)].some(lot => own.has(lot)))).sort();
   }
+  const packingAmounts = packing.relevant(affected, notYet, alerts);
+  const clock = options.clockSkewMs ? clockSensitivity(events, moves, look, reading, alerts, options) : null;
+  const handover = options.handover ? handoverOf(flow, alerts, options.disclosure === true) : null;
   const finished = merge(alerts);
   // A step outside the standard may mean that goods left. That is a question
   // only about goods of which the documents do not say what became of them.
@@ -2468,6 +2477,9 @@ function trace(h, root, at, options = {}) {
     steps: [...steps].map(([bizStep, seen]) => ({ bizStep, things: seen.things.size, lots: seen.lots.size }))
       .sort((a, b) => compareText(a.bizStep ?? '', b.bizStep ?? '')),
     shipments, receipts, voided, flags, packaging, associations, transactions: transactions.entries(relevant), aliases,
+    ...(packingAmounts.length ? { packingAmounts } : {}),
+    ...(handover ? { handover } : {}),
+    ...(clock ? { clockSensitivity: clock } : {}),
     alerts: finished, notices: merge(notices),
   };
   if (options.disclosure === true) {

@@ -1,5 +1,6 @@
 'use strict';
 
+const { clockSkew } = require('./packing.cjs');
 const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
 const { MAX_RECEIPT_BYTES, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine } = require('./input.cjs');
@@ -621,6 +622,9 @@ function runContracts(args) {
       ...(opts.at !== undefined ? { at: opts.at } : {}),
       ...(opts['as-of-record-time'] !== undefined ? { recordTime: opts['as-of-record-time'] } : {}),
       ...(opts['input-amount'] !== undefined ? { inputAmount: opts['input-amount'] } : {}),
+      packingAmount: opts['packing-amount'],
+      packingRules: opts['packing-rules'] === undefined ? undefined : readJSON(opts['packing-rules']),
+      handover: opts.handover === true, clockSkewMs: clockSkew(opts['clock-skew-ms']),
       ...(opts['no-retracted'] ? { includeRetracted: false } : {}),
     }), opts);
     return;

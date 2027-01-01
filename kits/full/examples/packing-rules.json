@@ -1,0 +1,12 @@
+{
+  "rules": [
+    {
+      "source": "factory-a",
+      "revision": "v2",
+      "amount": "total",
+      "eventIDs": [
+        "https://example.org/event/stack"
+      ]
+    }
+  ]
+}

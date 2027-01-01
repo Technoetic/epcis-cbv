@@ -87,7 +87,10 @@ function statusBasis(documents, options = {}) {
   const atParam = options.at === null ? undefined : options.at;
   const until = atParam === undefined ? null : instant(atParam, 'at');
   const root = keyOf(expand(rootRaw, h.context[1]));
-  const traceResult = trace(h, rootRaw, atParam, { inputAmount: options.inputAmount });
+  const traceResult = trace(h, rootRaw, atParam, {
+    inputAmount: options.inputAmount, packingAmount: options.packingAmount, packingRules: options.packingRules,
+    handover: options.handover, clockSkewMs: options.clockSkewMs,
+  });
 
   // Build scope of entities reached from root.
   const scope = new Set([root]);
@@ -322,6 +325,9 @@ function statusBasis(documents, options = {}) {
     at: options.at ?? null,
     asOfRecordTime: options.recordTime ?? null,
     ...(options.inputAmount ? { inputAmount: options.inputAmount } : {}),
+    ...(traceResult.packingAmounts ? { packingAmounts: traceResult.packingAmounts } : {}),
+    ...(traceResult.handover ? { handover: traceResult.handover } : {}),
+    ...(traceResult.clockSensitivity ? { clockSensitivity: traceResult.clockSensitivity } : {}),
     observed: traceResult.observed,
     reviewRequired: alerts.length > 0,
     alerts,

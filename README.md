@@ -1,6 +1,6 @@
 # EPCIS & CBV
 
-[![릴리스 v0.18.3](docs/art/badge-release.svg)](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.18.3) [![PostgreSQL 17 네이티브](docs/art/badge-pg17.svg)](docs/pg17-adaptation.md) [![24개 정적 통제 항목](docs/art/badge-controls.svg)](docs/controls.md) [![Full 15개 및 Lite 3개 핵심 테이블 프로파일](docs/art/badge-profiles.svg)](#profiles) [![MIT 라이선스](docs/art/badge-license.svg)](LICENSE)
+[![릴리스 v0.19.0](docs/art/badge-release.svg)](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.19.0) [![PostgreSQL 17 네이티브](docs/art/badge-pg17.svg)](docs/pg17-adaptation.md) [![24개 정적 통제 항목](docs/art/badge-controls.svg)](docs/controls.md) [![Full 15개 및 Lite 3개 핵심 테이블 프로파일](docs/art/badge-profiles.svg)](#profiles) [![MIT 라이선스](docs/art/badge-license.svg)](LICENSE)
 
 거래처가 "EPCIS로 이력을 보내 달라"고 했을 때 쓰는 명령줄 도구입니다. 이력 파일을 만들거나 받는 엔지니어와 품질 담당자를 위해 만들었습니다. 만들고, 포장하고, 출하한 기록 파일이 GS1 표준 어휘에 맞는지 검사하고, 문제가 생긴 원료 로트가 어느 제품에 들어가 어디로 나갔는지 찾습니다. 파일은 내 컴퓨터 안에서만 읽고 밖으로 보내지 않습니다. **EPCIS**는 언제 어디서 무엇이 일어났는지 적는 형식, **CBV**는 거기에 쓰는 낱말(출하, 수령, 운송 중 등)의 표준이며 둘 다 국제 표준 기구 GS1이 정했습니다.
 
@@ -19,6 +19,7 @@
 |---|---|---|
 | 보내거나 받은 파일의 낱말·단위·역할 표준 검사 (어휘 180개) | `node scripts/epcis.cjs cbv demo` | [CBV 안내](docs/cbv.md) · [cbv](skills/cbv/SKILL.md) |
 | 원료 로트에서 출하된 제품까지 추적 | `node scripts/epcis.cjs demo` | [EPCIS 안내](docs/epcis.md) · [epcis](skills/epcis/SKILL.md) |
+| 상자 안 40개와 기재량 43개가 겹치는지 확인 | `--packing-rules`로 거래처별 약정 적용 | [43개와 83개 구분하기](docs/epcis.md#mixed-packing) · [예제](kits/full/examples/epcis/mixed-packing.json) |
 | 제조 이력용 PostgreSQL 17 DB 생성 또는 24개 항목 점검 | `node scripts/epcis.cjs check --project kits/full --profile full` | [통제 항목](docs/controls.md) · [traceability](skills/traceability/SKILL.md) |
 | 결과 JSON의 `reviewRequired`·경고·종료 코드 판독 | `trace` 등에 `--fail-on-review` 추가 | [결과 읽는 법](#results) · [상세](docs/results.md) |
 | 조회·해시·시점 재구성·서명(SD-JWT)·선택 기능 `contracts` 27가지 | `node scripts/epcis.cjs --help` | [명령 모음](#commands) |
@@ -32,7 +33,7 @@ Node.js 22.16 이상과 Git이 필요합니다. 추가 npm 패키지는 없으�
 **1. 저장소 받기**
 
 ```sh
-git clone --branch v0.18.3 https://github.com/Technoetic/EPCIS-CBV.git
+git clone --branch v0.19.0 https://github.com/Technoetic/EPCIS-CBV.git
 cd EPCIS-CBV
 ```
 
@@ -97,14 +98,14 @@ eventList[0].eventTimeZoneOffset — expected an offset from -14:00 to +14:00
 
 ## 설치
 
-Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.18.3)에서 `epcis-0.18.3.zip`을 받아 풀어 실행합니다. 설치 없이 브라우저로 바로 보려면 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.3/epcis-cbv-v0.18.3.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.18.3/epcis-r7-v0.18.3.html)을 받으세요.
+Git이 없으면 [릴리스 페이지](https://github.com/Technoetic/EPCIS-CBV/releases/tag/v0.19.0)에서 `epcis-0.19.0.zip`을 받아 풀어 실행합니다. 설치 없이 브라우저로 바로 보려면 [어휘 검사 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.19.0/epcis-cbv-v0.19.0.html)과 [출하 추적 실습](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.19.0/epcis-r7-v0.19.0.html)을 받으세요.
 
 AI 에이전트에서 쓰려면 아래 표대로 플러그인을 등록합니다.
 
 | 호스트 | 설치 | 새 버전으로 올리기 · 지우기 |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add Technoetic/EPCIS-CBV`<br>`claude plugin install epcis@epcis-local` | 올리기: `claude plugin marketplace update epcis-local` 후 `claude plugin update epcis@epcis-local`<br>지우기: `claude plugin uninstall epcis@epcis-local` |
-| Codex | `codex plugin marketplace add Technoetic/EPCIS-CBV@v0.18.3`<br>`codex plugin add epcis@epcis-local` | 올리기: `codex plugin marketplace remove epcis-local` 후 새 버전으로 다시 설치<br>지우기: `codex plugin remove epcis@epcis-local` |
+| Codex | `codex plugin marketplace add Technoetic/EPCIS-CBV@v0.19.0`<br>`codex plugin add epcis@epcis-local` | 올리기: `codex plugin marketplace remove epcis-local` 후 새 버전으로 다시 설치<br>지우기: `codex plugin remove epcis@epcis-local` |
 | Antigravity CLI | 받은 저장소 폴더에서 `agy plugin install .` | 올리기: 새 버전 폴더에서 `agy plugin install .`<br>끄기: `agy plugin disable epcis` |
 
 [단계별 안내와 옛 이름(`pg-traceability`)에서 옮기기](docs/rename.md)

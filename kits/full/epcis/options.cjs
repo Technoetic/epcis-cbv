@@ -65,6 +65,10 @@ const commands = {
     statusBasis: { does: 'Whether each product was seen leaving or arriving, or only inferred from packing.', guide: 'docs/epcis.md#contracts', options: [
       ROOT, DOCS, AT, KNOWN_AT,
       ['input-amount', 'extra|total', 'what your records mean by an amount beside a container that went into a process: more of the lot than is in there, or all that was used'],
+      ['packing-amount', 'extra|total', 'how to read a quantity beside serial containers in the same packing event'],
+      ['packing-rules', 'file', 'local agreements for specific packing event IDs, instead of --packing-amount'],
+      ['handover', null, 'compare departure and receipt quantities on one transaction, lot and unit'],
+      ['clock-skew-ms', 'N', 'check unpacking order near a departure within a measured 1..86400000 ms difference'],
       ['no-retracted', null, 'leave out things whose only evidence was declared wrong'],
       REVIEW,
     ] },
