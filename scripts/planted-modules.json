@@ -6,6 +6,9 @@
   "modules": [
     "kits/full/epcis/trace.cjs",
     "kits/full/epcis/joins.cjs",
+    "kits/full/epcis/packing.cjs",
+    "kits/full/epcis/unpacking.cjs",
+    "kits/full/epcis/handover.cjs",
     "kits/full/epcis/identity.cjs",
     "kits/full/epcis/blast.cjs",
     "kits/full/epcis/lineage.cjs",
