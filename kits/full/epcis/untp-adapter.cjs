@@ -14,11 +14,12 @@
 // 100% untouched.
 
 const { createHash } = require('node:crypto');
-const { CBV, check, ProfileError, object, uri, instant } = require('./profile.cjs');
+const { CBV, CANONICAL, check, ProfileError, object, uri, instant } = require('./profile.cjs');
 const { VOC, lookup } = require('./cbv/catalog.cjs');
-const { inspectIdentifier } = require('./digitallink.cjs');
+const { PRIMARY, numberOf, dlEncode, readLink, inspectIdentifier } = require('./digitallink.cjs');
 const { describe, keyOf } = require('./identity.cjs');
 const { validateEvent } = require('./validate.cjs');
+const { history } = require('./history.cjs');
 const { eventHash, preHash } = require('./hash.cjs');
 const { CREDENTIAL_CONTEXT, extractEvents } = require('./dte.cjs');
 const { assessTrust, alertsFrom, moment, entry, SIGNING_LIMITS } = require('./signing.cjs');
@@ -65,6 +66,9 @@ function checkUntpEnvelope(credential, err) {
   } else {
     if (typeof issuer.id !== 'string' || !/^did:[a-z0-9]+:.+/i.test(issuer.id)) {
       err('ISSUER_ID', 'issuer.id', 'issuer.id must be a W3C DID');
+    } else {
+      try { uri(issuer.id, 'issuer.id'); }
+      catch (e) { err('ISSUER_ID', 'issuer.id', e.reason || e.message); }
     }
     if (typeof issuer.name !== 'string' || !issuer.name.trim()) {
       err('ISSUER_NAME', 'issuer.name', 'issuer.name is required');
@@ -85,13 +89,26 @@ function checkUntpEnvelope(credential, err) {
 
 function collectDteIdsAndGoods(dteDocs) {
   const credentialIds = new Set();
-  const goodsKeys = new Set();
+  const epcisDocs = [];
   for (const doc of dteDocs || []) {
     if (doc?.id) credentialIds.add(doc.id);
-    const events = doc?.credentialSubject
-      ? extractEvents(doc)
-      : (doc?.epcisBody?.eventList || doc?.epcisBody?.queryResults?.resultsBody?.eventList || []);
-    for (const ev of events) {
+    if (doc?.credentialSubject) {
+      const evs = extractEvents(doc);
+      epcisDocs.push({
+        '@context': [CANONICAL],
+        type: 'EPCISDocument',
+        schemaVersion: '2.0',
+        creationDate: '2026-01-01T00:00:00Z',
+        epcisBody: { eventList: evs },
+      });
+    } else if (doc?.type === 'EPCISDocument' || doc?.type === 'EPCISQueryDocument') {
+      epcisDocs.push(doc);
+    }
+  }
+  const goodsKeys = new Set();
+  if (epcisDocs.length > 0) {
+    const h = history(epcisDocs);
+    for (const ev of h.effective) {
       for (const f of ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList']) {
         for (const id of ev[f] || []) goodsKeys.add(keyOf(id));
       }
@@ -147,9 +164,9 @@ function verifyDppSubject(subject, err, warn, options) {
         const p = `credentialSubject.materialsProvenance[${i}]`;
         if (!m || typeof m !== 'object') { err('MATERIALS', p, 'expected object'); continue; }
         if (m.massFraction !== undefined) {
-          const mf = Number(m.massFraction);
-          if (!Number.isFinite(mf) || mf < 0 || mf > 1) {
-            err('INVALID_MASS_FRACTION', p + '.massFraction', 'massFraction must be in [0, 1]');
+          const mf = m.massFraction;
+          if (typeof mf !== 'number' || !Number.isFinite(mf) || mf < 0 || mf > 1) {
+            err('INVALID_MASS_FRACTION', p + '.massFraction', 'massFraction must be a number in [0, 1]');
           } else {
             sum += mf;
           }
@@ -304,6 +321,9 @@ function verifyUntp(credential, options = {}) {
   } else if (signature === 'not-checked') {
     warn('PROOF_NOT_VERIFIED', 'proof', 'a signature is present and was not checked; supply --verify-key');
   }
+  for (const w of warnings) {
+    if (w.code === 'DTE_LINK_UNMATCHED') alerts.push(entry(w.code, w.message));
+  }
   for (const e of trust.errors) {
     if (!proofErrors.includes(e)) err(e.code, e.code.startsWith('STATUS_') ? 'credentialStatus' : 'proof', e.detail);
   }
@@ -319,7 +339,7 @@ function verifyUntp(credential, options = {}) {
     valid,
     ok: valid,
     authenticated: valid && trust.authenticated,
-    reviewRequired: allAlerts.length > 0 || warnings.length > 0,
+    reviewRequired: allAlerts.length > 0,
     signature,
     validity,
     signer,
@@ -379,17 +399,42 @@ function buildLinkset(entries) {
   return { linkset };
 }
 
+function credentialSubjectKeys(cred) {
+  const keys = new Set();
+  if (!cred || typeof cred !== 'object') return keys;
+  const types = [].concat(cred.type || []);
+  const sub = cred.credentialSubject;
+  if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
+    if (typeof sub.product?.id === 'string') keys.add(keyOf(sub.product.id));
+    if (Array.isArray(sub.assessment)) {
+      for (const a of sub.assessment) {
+        for (const prod of Array.isArray(a?.assessedProduct) ? a.assessedProduct : []) {
+          const pid = typeof prod === 'string' ? prod : prod?.id;
+          if (typeof pid === 'string') keys.add(keyOf(pid));
+        }
+      }
+    }
+  } else if (types.includes('DigitalTraceabilityEvent') && Array.isArray(sub)) {
+    try {
+      const { goodsKeys } = collectDteIdsAndGoods([cred]);
+      for (const k of goodsKeys) keys.add(k);
+    } catch { /* invalid DTE subject reported separately if verified via dte verify */ }
+  }
+  return keys;
+}
+
+function validAbsoluteUri(value, path) {
+  try { uri(value, path); return true; } catch { return false; }
+}
+
 function auditLinkset(doc, options = {}) {
   object(doc, 'linkset');
   check(Array.isArray(doc.linkset), 'linkset', 'expected RFC 9264 { linkset: [...] } object', 'InvalidInput');
   const allowHttp = options.allowHttp === true;
   const credentials = Array.isArray(options.credentials) ? options.credentials : [];
   const credById = new Map();
-  const credProducts = new Set();
   for (const c of credentials) {
     if (c?.id) credById.set(c.id, c);
-    const pid = c?.credentialSubject?.product?.id;
-    if (pid) credProducts.add(keyOf(pid));
   }
 
   const findings = [];
@@ -411,8 +456,10 @@ function auditLinkset(doc, options = {}) {
       addFinding('error', 'INVALID_CONTEXT_OBJECT', p, 'expected a JSON object');
       continue;
     }
-    if (typeof ctxObj.anchor !== 'string' || !URL.canParse(ctxObj.anchor)) {
-      addFinding('error', 'INVALID_ANCHOR', p + '.anchor', 'anchor must be an absolute URI');
+    const anchorValid = typeof ctxObj.anchor === 'string' && validAbsoluteUri(ctxObj.anchor, p + '.anchor') &&
+      /^(?:https?|urn|did):/i.test(ctxObj.anchor);
+    if (!anchorValid) {
+      addFinding('error', 'INVALID_ANCHOR', p + '.anchor', 'anchor must be a valid https/http/urn/did URI without whitespace or control characters');
     } else {
       if (ctxObj.anchor.includes('#')) {
         addFinding('error', 'FRAGMENT_IN_ANCHOR', p + '.anchor', 'RFC 9264 / GS1 anchor must not contain a fragment');
@@ -451,8 +498,12 @@ function auditLinkset(doc, options = {}) {
           addFinding('error', 'INVALID_TARGET', tp, 'target must be an object with href');
           continue;
         }
-        if (typeof t.href !== 'string' || !URL.canParse(t.href)) {
-          addFinding('error', 'INVALID_HREF', tp + '.href', 'href must be an absolute URI');
+        if (typeof t.href !== 'string' || !validAbsoluteUri(t.href, tp + '.href')) {
+          addFinding('error', 'INVALID_HREF', tp + '.href', 'href must be a valid absolute URI without whitespace or control characters');
+          continue;
+        }
+        if (!/^https?:\/\//i.test(t.href)) {
+          addFinding('error', 'UNSUPPORTED_HREF_SCHEME', tp + '.href', 'target href must use https:// (or http:// with --allow-http)');
           continue;
         }
         if (/^http:\/\//i.test(t.href) && !allowHttp) {
@@ -466,10 +517,10 @@ function auditLinkset(doc, options = {}) {
         if (credentials.length > 0 && credById.has(t.href)) {
           matchedCredentials++;
           const c = credById.get(t.href);
-          const pid = c?.credentialSubject?.product?.id;
-          if (pid && typeof ctxObj.anchor === 'string' && URL.canParse(ctxObj.anchor) && keyOf(pid) !== keyOf(ctxObj.anchor)) {
+          const keys = credentialSubjectKeys(c);
+          if (anchorValid && keys.size > 0 && !keys.has(keyOf(ctxObj.anchor))) {
             addFinding('error', 'LINKED_CREDENTIAL_ANCHOR_MISMATCH', tp + '.href',
-              `linked credential product.id (${pid}) does not match linkset anchor (${ctxObj.anchor})`);
+              `linked credential subjects do not match linkset anchor (${ctxObj.anchor})`);
           }
         }
       }
@@ -522,8 +573,84 @@ const LEFT_OUT = ['type', 'eventID', 'recordTime', 'errorDeclaration', 'certific
 const VOCABULARY = { bizStep: 'BizStep', disposition: 'Disp', type: 'MeasurementType', exception: 'SensorAlertType', component: 'Comp' };
 const PREFIXES = { gs1: VOC, cbv: CBV, epcis: 'https://ref.gs1.org/epcis/', cbvmda: 'urn:epcglobal:cbv:mda' };
 
+const HIDDEN21 = /[\ufeff\u0085\u001c-\u001f]/, BLANK21 = /[\s\u0085\u001c-\u001f]/;
+const KEY_SHAPE21 = /\/(?:00\/\d{18}|01\/(?:\d{8}|\d{12,14})|(?:253|255)\/\d{13}[^/]*|402\/\d{17}|41[47]\/\d{13}|8003\/\d{14}[^/]*|8006\/\d{18}|801[78]\/\d{18})(?:\/|$)/;
+const LITERAL21 = /%(?:21|2[789ABC]|3[ABD])/;
+const IRI_FIELDS21 = new Set([
+  'id', 'deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules',
+  'microorganism', 'chemicalSubstance', 'uriValue', 'coordinateReferenceSystem',
+]);
+
+function namespaces21(ext) {
+  const ns = new Map(Object.entries({ ...PREFIXES, ...ext }).filter(([, base]) => typeof base === 'string'));
+  check(/^https:\/\/(?:ref\.)?gs1\.org\/voc\/$/.test(ns.get('gs1')), '@context.gs1',
+    'gs1 always means the GS1 Web Vocabulary. Give your own namespace another prefix', 'Unsupported');
+  return ns.set('gs1', VOC);
+}
+
+function trimmed21(value, path) {
+  let from = 0, to = value.length;
+  while (from < to && BLANK21.test(value[from])) from++;
+  while (to > from && BLANK21.test(value[to - 1])) to--;
+  const odd = HIDDEN21.exec(value.slice(0, from) + value.slice(to));
+  check(!odd, path, 'invisible whitespace at text boundary is not agreed for event hashing', 'Unsupported');
+  return value.slice(from, to);
+}
+
+function decimal21(text, path) {
+  const plain = text.replace(/_/g, '');
+  if (!/^[+-]?(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:e[+-]?\p{Nd}+)?$/iu.test(plain)) return text;
+  check(plain === text && /^[+-]?[0-9.]+$/.test(text), path,
+    'a number with an exponent, underscore or non-ASCII digits has no agreed spelling', 'Unsupported');
+  let [whole, fraction = ''] = text.replace(/^[+-]/, '').split('.');
+  whole = whole.replace(/^0+/, '');
+  let end = fraction.length;
+  while (fraction[end - 1] === '0') end--;
+  fraction = fraction.slice(0, end);
+  check(!fraction || (whole + fraction).replace(/^0+/, '').length <= 28, path,
+    'a number with more than 28 significant fractional digits has no agreed spelling', 'Unsupported');
+  const value = (whole || '0') + (fraction && '.' + fraction);
+  check(text[0] !== '-' || value !== '0', path, 'negative zero has no agreed spelling', 'Unsupported');
+  return (text[0] === '-' ? '-' : '') + value;
+}
+
+function identifier21(value, path) {
+  const urn = /^urn:epc:/i.test(value);
+  if (!urn && (!/^https?:\/\//i.test(value) || /\s/.test(value))) return value;
+  if (!urn && !URL.canParse(value)) return value;
+  const [, host, tail] = urn ? [] : /^(https?:\/\/[^/?#]*)([^?#]*)/i.exec(value);
+  const link = urn ? null : readLink(value), parts = urn ? [] : tail.split('/').slice(1), first = parts[link?.at];
+  const theirs = parts.map((x, i) => (i < parts.length - 1 ? numberOf(x) : x));
+  const ours = first === undefined ? theirs : parts.map((x, i) => (i >= link.at && (i - link.at) % 2 === 0 ? numberOf(x) : x));
+  const written = urn ? value.replace(/^urn:epc:[a-z]+:[a-z]+:/i, '').replace(/\.\*$/, '') : '/' + ours.join('/');
+  const brief = !urn && /\/(?:401|8004|8010)\/\d{4}[^/]*(?:\/8011\/\d+)?$/.exec(written);
+  let id = describe(value);
+  const read = brief && !id.gs1 && !id.problem;
+  if (read) id = describe('https://id.gs1.org' + brief[0]);
+  if (read && !id.gs1) return value;
+  check(!id.problem, path, 'looks like a GS1 identifier, but: ' + id.problem, 'Unsupported');
+  check(urn || !written.endsWith('/') || !(id.gs1 || KEY_SHAPE21.test(written)), path,
+    'a GS1 Digital Link must not end in a trailing slash', 'Unsupported');
+  if (!id.gs1) {
+    if (urn || !KEY_SHAPE21.test(written)) return value;
+    check(false, path, 'looks like a GS1 Digital Link, but: ' + (link.near || link.problem).reason, 'Unsupported');
+  }
+  check(!/^urn:epc:id:(?:sgln|grai|gdti|sgcn):[^.]*\.[^.]*$/i.test(value), path,
+    'EPC URN of this scheme requires its last component', 'Unsupported');
+  check(!/^https?:[^?]*#/i.test(value), path, 'GS1 Digital Link with fragment has no canonical form', 'Unsupported');
+  check(urn || !/\/254\/0(?:\/|$)/.test(written), path, 'omit /254/0 extension on canonical SGLN Digital Link', 'Unsupported');
+  const at = read ? parts.length - brief[0].split('/').length + 1 : link?.at;
+  check(urn || PRIMARY.map(k => theirs.slice(0, -1).indexOf(k)).find(i => i >= 0) === at || /^https:\/\/id\.gs1\.org$/i.test(host),
+    path, 'path contains multiple GS1 key prefixes; write with https://id.gs1.org', 'Unsupported');
+  const spelled = urn ? written : ours.slice(at).join('/');
+  const escapes = spelled.match(/%../g) || [];
+  check(escapes.every(x => /^%[0-9A-F]{2}$/.test(x) && dlEncode(decodeURIComponent(x)) === x && !LITERAL21.test(x)) && (urn || !/[^\w\-.~/%]/.test(spelled)),
+    path, 'special character escaping in GS1 identifier is not canonical', 'Unsupported');
+  return urn ? id.key.replace(new RegExp(LITERAL21, 'g'), decodeURIComponent) : id.key;
+}
+
 function ts21(value, path) {
-  const m = typeof value === 'string' && /^([^.]+?)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(value.trim());
+  const m = typeof value === 'string' && /^([^.]+?)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(trimmed21(value, path));
   const second = m ? Date.parse(m[1] + m[3]) : NaN;
   check(!Number.isNaN(second), path, 'expected a date and time with an offset', 'Unsupported');
   const digits = (m[2] || '').padEnd(4, '0');
@@ -539,7 +666,7 @@ function canon21(value, path, ns, expandCurie, notes) {
     return m ? m[1] + '0.' + '0'.repeat(m[4] - 1) + m[2] + (m[3] || '') : String(value);
   }
   check(typeof value === 'string', path, 'expected text, number or boolean', 'Unsupported');
-  let text = value.trim();
+  let text = trimmed21(value, path);
   const prefix = text.split(':', 1)[0];
   if (prefix !== text && ns.has(prefix)) {
     const base = ns.get(prefix);
@@ -555,9 +682,8 @@ function canon21(value, path, ns, expandCurie, notes) {
     check(web, path, 'unknown CBV term', 'Unsupported');
     return web;
   }
-  const desc = describe(text);
-  if (desc.gs1 && !desc.problem) return desc.key;
-  return text;
+  const plain = decimal21(text, path);
+  return identifier21(plain, path);
 }
 
 function vocab21(group, value, path, ns, notes) {
@@ -605,7 +731,7 @@ function fields21(name, obj, order, path, ns, notes, inlineExts = false) {
     const at = path + k;
     const val = /^(?:time|startTime|endTime)$/.test(k) ? ts21(obj[k], at)
       : name === 'sensorReport' && VOCABULARY[k] ? vocab21(VOCABULARY[k], obj[k], at, ns, notes)
-      : canon21(obj[k], at, ns, false, notes);
+      : canon21(obj[k], at, ns, IRI_FIELDS21.has(k), notes);
     text += pair(k, val);
   }
   if (inlineExts) {
@@ -622,10 +748,11 @@ function fields21(name, obj, order, path, ns, notes, inlineExts = false) {
  * Compute CBV 2.1 (draft) pre-hash string and Event Hash ID.
  */
 function preHashCbv21(event, ext = {}, notes = new Set()) {
-  const ns = new Map(Object.entries({ ...PREFIXES, ...ext }).filter(([, base]) => typeof base === 'string'));
-  ns.set('gs1', VOC);
+  const ns = namespaces21(ext);
   const seen = [...LEFT_OUT];
   const read = k => { seen.push(k); return event[k]; };
+  const only = (obj, known, path) => check(Object.keys(obj).every(k => known.includes(k)),
+    path, 'unexpected field inside standard structure', 'Unsupported');
   const one = (k, fn = (v, p) => canon21(v, p, ns, false, notes)) => {
     const v = read(k);
     return v === undefined ? '' : pair(k, fn(v, k));
@@ -637,21 +764,28 @@ function preHashCbv21(event, ext = {}, notes = new Set()) {
     const text = ordered(v.map((x, i) => render(x, k + '[' + i + ']')));
     return text && k + text;
   };
-  const epcs = k => list(k, (x, p) => pair('epc', canon21(x, p, ns, false, notes)));
-  const quantities = k => list(k, (q, p) => fields21('quantityElement', q, QUANTITY, p + '.', ns, notes, false));
-  const typed = (k, group) => list(k + 'List', (x, p) =>
-    (x.type === undefined ? '' : pair('type', vocab21(group, x.type, p + '.type', ns, notes))) +
-    pair(k, canon21(x[k], p + '.' + k, ns, false, notes)));
+  const iriVal = (x, p) => canon21(x, p, ns, true, notes);
+  const epcs = k => list(k, (x, p) => pair('epc', iriVal(x, p)));
+  const quantities = k => list(k, (q, p) => {
+    only(q, QUANTITY, p);
+    return fields21('quantityElement', q, QUANTITY, p + '.', ns, notes, false);
+  });
+  const typed = (k, group) => list(k + 'List', (x, p) => {
+    only(x, ['type', k], p);
+    return (x.type === undefined ? '' : pair('type', vocab21(group, x.type, p + '.type', ns, notes))) +
+      pair(k, iriVal(x[k], p + '.' + k));
+  });
 
   let s = pair('eventType', event.type) + one('eventTime', ts21) + one('eventTimeZoneOffset') +
-    epcs('epcList') + one('parentID') + epcs('inputEPCList') + epcs('childEPCs') +
+    epcs('epcList') + one('parentID', iriVal) + epcs('inputEPCList') + epcs('childEPCs') +
     quantities('quantityList') + quantities('childQuantityList') + quantities('inputQuantityList') +
-    epcs('outputEPCList') + quantities('outputQuantityList') + one('action') + one('transformationID') +
+    epcs('outputEPCList') + quantities('outputQuantityList') + one('action') + one('transformationID', iriVal) +
     one('bizStep', (v, p) => vocab21('BizStep', v, p, ns, notes)) +
     one('disposition', (v, p) => vocab21('Disp', v, p, ns, notes));
 
   const persistent = read('persistentDisposition');
   if (persistent) {
+    only(persistent, ['set', 'unset'], 'persistentDisposition');
     const text = ['set', 'unset'].map(k => ordered((persistent[k] || []).map((x, i) =>
       pair(k, vocab21('Disp', x, `persistentDisposition.${k}[${i}]`, ns, notes))))).join('');
     s += text && 'persistentDisposition' + text;
@@ -708,13 +842,25 @@ function eventHashCbv21(event, ext = {}) {
 }
 
 function compareHashVersions(event, ext = {}) {
-  const v20 = eventHash(event, ext);
-  const pre20 = preHash(event, ext, new Set());
+  check(!event?.errorDeclaration, 'errorDeclaration', 'reuse the original eventID for a declaration', 'Unsupported');
+  validateEvent({ eventID: 'urn:example:pending', ...event }, ext);
   const notes = new Set();
   const pre21 = preHashCbv21(event, ext, notes);
   const v21Id = 'ni:///sha-256;' + createHash('sha256').update(pre21).digest('hex') + '?ver=CBV2.1';
-  const identicalPreHash = pre20 === pre21;
-  const differences = identicalPreHash ? ['version_suffix_only'] : [...notes].sort(compareText);
+  let v20;
+  let pre20 = null;
+  try {
+    v20 = eventHash(event, ext);
+    pre20 = preHash(event, ext, new Set());
+  } catch (e) {
+    if (!(e instanceof ProfileError) || e.code !== 'Unsupported') throw e;
+    v20 = { unsupported: true, code: e.code, path: e.path, reason: e.reason };
+  }
+  const identicalPreHash = pre20 !== null && pre20 === pre21;
+  const diffs = [...notes];
+  if (pre20 === null) diffs.unshift('cbv20_unsupported');
+  else if (!identicalPreHash && diffs.length === 0) diffs.push('canonicalization_differs');
+  const differences = identicalPreHash ? ['version_suffix_only'] : [...new Set(diffs)].sort(compareText);
   return {
     schema: HASH_COMPARE_SCHEMA,
     identicalPreHash,

@@ -382,20 +382,29 @@ function auditOcel2(ocel) {
     }
   }
 
-  // 3. Detect directed structural O2O cycles (3-color DFS).
+  // 3. Detect directed structural O2O cycles (iterative 3-color DFS).
   const color = new Map(); // 0=unvisited, 1=visiting, 2=done
   const cycleNodes = new Set();
-  const dfs = node => {
-    color.set(node, 1);
-    for (const next of o2oGraph.get(node) || []) {
-      const c = color.get(next) || 0;
-      if (c === 1) cycleNodes.add(next);
-      else if (c === 0) dfs(next);
+  for (const start of [...o2oGraph.keys()].sort(compareText)) {
+    if (color.has(start)) continue;
+    const stack = [[start, 0]];
+    color.set(start, 1);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const neighbors = o2oGraph.get(top[0]) || [];
+      if (top[1] < neighbors.length) {
+        const next = neighbors[top[1]++];
+        const c = color.get(next) || 0;
+        if (c === 1) cycleNodes.add(next);
+        else if (c === 0) {
+          color.set(next, 1);
+          stack.push([next, 0]);
+        }
+      } else {
+        color.set(top[0], 2);
+        stack.pop();
+      }
     }
-    color.set(node, 2);
-  };
-  for (const node of [...o2oGraph.keys()].sort(compareText)) {
-    if (!color.has(node)) dfs(node);
   }
   for (const node of [...cycleNodes].sort(compareText)) {
     addFinding('error', 'O2O_CYCLE', 'objects', `structural O2O cycle involving object "${node}"`);

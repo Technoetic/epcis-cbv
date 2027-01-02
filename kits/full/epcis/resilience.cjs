@@ -17,7 +17,7 @@ const { check, ProfileError, uri, instant, CANONICAL } = require('./profile.cjs'
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace } = require('./trace.cjs');
-const { withID } = require('./eventid.cjs');
+const { assertions, withID } = require('./eventid.cjs');
 const { entry } = require('./signing.cjs');
 
 const FUTURE_INVARIANCE_SCHEMA = 'epcis/future-invariance/1.0';
@@ -38,9 +38,12 @@ function shiftIsoMicros(micros, deltaSeconds) {
   return new Date(ms).toISOString();
 }
 
-function syntheticDocument(events, creationDate) {
+function syntheticDocument(events, creationDate, docContext) {
+  const extObj = docContext && docContext[1] && typeof docContext[1] === 'object' && Object.keys(docContext[1]).length
+    ? docContext[1]
+    : null;
   return {
-    '@context': [CANONICAL],
+    '@context': extObj ? [CANONICAL, extObj] : [CANONICAL],
     type: 'EPCISDocument',
     schemaVersion: '2.0',
     creationDate,
@@ -109,12 +112,16 @@ function verifyFutureInvariance(documents, options = {}) {
     { id: 'future-transformation-event', events: [futureTransform] },
   ];
 
-  // When a recordTime cutoff is active and baseline has an effective event,
-  // inject a future ErrorDeclaration for that existing event (declared &
-  // recorded strictly after recordCutoff) to prove future retractions do not
-  // leak backward into past belief time.
-  if (recordCutoff !== null && baseline.effective.length > 0) {
-    const target = structuredClone(withID(baseline.effective[0]));
+  // When a recordTime cutoff is active, pick an effective event that does NOT
+  // already have a post-cutoff ErrorDeclaration in documents, and inject a
+  // synthetic ErrorDeclaration declared & recorded strictly after recordCutoff.
+  const allRows = assertions(documents, () => {}).rows;
+  const declaredIds = new Set(allRows.filter(r => r.event.errorDeclaration).map(r => r.event.eventID));
+  const declTarget = recordCutoff !== null
+    ? baseline.effective.find(ev => !declaredIds.has(ev.eventID))
+    : null;
+  if (declTarget) {
+    const target = structuredClone(withID(declTarget));
     const declTime = shiftIsoMicros(recordCutoff, 10);
     delete target.errorDeclaration;
     const futureDecl = {
@@ -134,7 +141,7 @@ function verifyFutureInvariance(documents, options = {}) {
   const results = [];
   const alerts = [];
   for (const c of cases) {
-    const synthDoc = syntheticDocument(c.events, creationTime);
+    const synthDoc = syntheticDocument(c.events, creationTime, baseline.context);
     const perturbed = foldState([...documents, synthDoc], foldOpts);
     const digestEqual = perturbed.bitemporal.stateDigest === baseDigest;
     const idsEqual = perturbed.bitemporal.effectiveEventIDs.length === baseIds.length &&
@@ -185,15 +192,38 @@ function classifyEventRole(ev) {
   return 'other';
 }
 
-function omitEventById(documents, targetId) {
-  return documents.map(doc => {
+function indexDocumentEventIds(documents) {
+  const byDocIdx = new Map();
+  const { rows } = assertions(documents, () => {});
+  for (const row of rows) {
+    const m = /^eventList\[(\d+)\]$/.exec(row.path);
+    if (!m) continue;
+    const key = row.document + ':' + Number(m[1]);
+    byDocIdx.set(key, { eventID: row.event.eventID, isDeclaration: Boolean(row.event.errorDeclaration) });
+  }
+  return byDocIdx;
+}
+
+function omitEventById(documents, targetId, idIndex) {
+  return documents.map((doc, docIdx) => {
     const copy = structuredClone(doc);
     const list = copy.epcisBody?.eventList ?? copy.epcisBody?.queryResults?.resultsBody?.eventList;
     if (!Array.isArray(list)) return copy;
-    const filtered = list.filter(ev => {
-      if (ev.errorDeclaration) return true;
-      return withID(ev).eventID !== targetId;
-    });
+    const filtered = [];
+    for (let i = 0; i < list.length; i++) {
+      const ev = list[i];
+      const meta = idIndex.get(docIdx + ':' + i);
+      const resolvedId = meta ? meta.eventID : withID(ev).eventID;
+      if (!ev.errorDeclaration && resolvedId === targetId) continue;
+      if (ev.errorDeclaration && Array.isArray(ev.errorDeclaration.correctiveEventIDs)) {
+        const remaining = ev.errorDeclaration.correctiveEventIDs.filter(id => id !== targetId);
+        if (remaining.length !== ev.errorDeclaration.correctiveEventIDs.length) {
+          if (remaining.length > 0) ev.errorDeclaration.correctiveEventIDs = remaining;
+          else delete ev.errorDeclaration.correctiveEventIDs;
+        }
+      }
+      filtered.push(ev);
+    }
     if (copy.epcisBody.eventList) copy.epcisBody.eventList = filtered;
     else if (copy.epcisBody.queryResults?.resultsBody?.eventList) {
       copy.epcisBody.queryResults.resultsBody.eventList = filtered;
@@ -210,8 +240,8 @@ function resilienceAudit(documents, options = {}) {
   check(Array.isArray(documents) && documents.length > 0, 'documents',
     'supply at least one EPCIS document', 'InvalidInput');
   uri(options.root, 'root');
-  const topK = options.topK === undefined ? 10 : Number(options.topK);
-  check(Number.isSafeInteger(topK) && topK >= 1 && topK <= 256, 'topK',
+  const topK = options.topK === undefined ? 10 : options.topK;
+  check(typeof topK === 'number' && Number.isSafeInteger(topK) && topK >= 1 && topK <= 256, 'topK',
     'expected an integer in 1..256', 'InvalidInput');
 
   const eventRaw = options.at ?? options.eventTime ?? null;
@@ -241,13 +271,14 @@ function resilienceAudit(documents, options = {}) {
   const baseAlertReasons = new Set((baseline.alerts || []).map(a => a.reason));
 
   const effectiveEvents = h.effective.map(withID);
+  const idIndex = indexDocumentEventIds(documents);
   const truncated = effectiveEvents.length > MAX_DELETION_EVENTS;
   const inspected = effectiveEvents.slice(0, MAX_DELETION_EVENTS);
 
   const impacts = [];
   for (const ev of inspected) {
     const id = ev.eventID;
-    const reducedDocs = omitEventById(documents, id);
+    const reducedDocs = omitEventById(documents, id, idIndex);
     let shippedLost = 0;
     let producedLost = 0;
     let receivedLost = 0;
@@ -284,7 +315,7 @@ function resilienceAudit(documents, options = {}) {
     const degradationRatio = baseTracked.size > 0
       ? round6(trackedLost / baseTracked.size)
       : (observedDropped ? 1 : 0);
-    const isSinglePointOfFailure = shippedLost > 0 || producedLost > 0 || observedDropped || error !== null;
+    const isSinglePointOfFailure = shippedLost > 0 || producedLost > 0 || receivedLost > 0 || observedDropped || error !== null;
 
     impacts.push({
       eventID: id,

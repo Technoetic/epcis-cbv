@@ -150,8 +150,44 @@ test('B3: partitionCutoverAudit fails on gap, overlap, non-empty DEFAULT, row/ch
   assert.equal(cliBad.status, 2, cliBad.stderr);
   assert.equal(JSON.parse(cliBad.stdout).flipOk, false);
 
-  // Invalid PostgreSQL table identifier is refused cleanly
+  // Invalid PostgreSQL table identifier, invalid priorSnapshot.asOf, blank checksum & safe-integer overflow refused
   assert.throws(() => partitionCutoverAudit({ ...broken, table: 'bad table; DROP' }), /valid PostgreSQL table identifier/);
+  assert.throws(() => partitionCutoverAudit({ ...broken, priorSnapshot: { asOf: 'not-a-time', totalRows: 0 } }), /asOf/);
+  assert.throws(() => partitionCutoverAudit({
+    schema: PARTITION_MANIFEST_SCHEMA, table: 'mes.shards', domain: { ge: 0, lt: 10 }, defaultPartitionRows: 0,
+    partitions: [{ name: 's0', range: { ge: 0, lt: 10 }, sourceRows: 1, targetRows: 1, sourceChecksum: '   ' }],
+  }), /checksum/);
+  assert.throws(() => partitionCutoverAudit({
+    schema: PARTITION_MANIFEST_SCHEMA, table: 'mes.shards', domain: { ge: 0, lt: 20 }, defaultPartitionRows: 0,
+    partitions: [
+      { name: 's0', range: { ge: 0, lt: 10 }, sourceRows: Number.MAX_SAFE_INTEGER, targetRows: Number.MAX_SAFE_INTEGER },
+      { name: 's1', range: { ge: 10, lt: 20 }, sourceRows: 10, targetRows: 10 },
+    ],
+  }), /safe integer precision/);
+
+  // Nested/wide partition sweep-line: [0,120), [10,20), [50,100) over [0,100) -> 0 false gaps, 2 overlaps, DOMAIN_END_OVERFLOW
+  const nested = partitionCutoverAudit({
+    schema: PARTITION_MANIFEST_SCHEMA, table: 'mes.shards', domain: { ge: 0, lt: 100 }, defaultPartitionRows: 0,
+    partitions: [
+      { name: 'p1', range: { ge: 0, lt: 120 }, sourceRows: 10, targetRows: 10 },
+      { name: 'p2', range: { ge: 10, lt: 20 }, sourceRows: 5, targetRows: 5 },
+      { name: 'p3', range: { ge: 50, lt: 100 }, sourceRows: 5, targetRows: 5 },
+    ],
+  });
+  assert.equal(nested.flipOk, false);
+  assert.equal(nested.gaps.length, 0);
+  assert.equal(nested.overlaps.length, 2);
+  assert.ok(nested.alerts.some(a => a.reason === 'DOMAIN_END_OVERFLOW'));
+
+  // Negative row delta alone flips flipOk to false (not all_checks_passed)
+  const negOnly = partitionCutoverAudit({
+    schema: PARTITION_MANIFEST_SCHEMA, table: 'mes.shards', domain: { ge: 0, lt: 100 }, defaultPartitionRows: 0,
+    priorSnapshot: { asOf: '2026-03-01T00:00:00Z', totalRows: 500 },
+    partitions: [{ name: 'p1', range: { ge: 0, lt: 100 }, sourceRows: 100, targetRows: 100 }],
+  });
+  assert.equal(negOnly.flipOk, false);
+  assert.equal(negOnly.predicates.nonNegativeDelta, false);
+  assert.match(negOnly.flipBasis, /nonNegativeDelta/);
 });
 
 test('B3: expectedEventCoverage and statusBasis opt-in --completeness-census preserves default byte-identity', t => {
@@ -292,4 +328,12 @@ test('B3: sensorTraceAnomaly --objective, --evidence-attribution, --known-anomal
   assert.equal(cliProv.status, 0, cliProv.stderr);
   const provObj = JSON.parse(cliProv.stdout);
   assert.ok(Object.keys(provObj.agent).some(k => k.startsWith('tool:instrument_')));
+
+  // Invalid knownAnomalies entries (empty wildcard, non-object, empty timestamp, inverted range) refused
+  assert.throws(() => sensorTraceAnomaly([COLD], { knownAnomalies: [{}] }), /matcher field/);
+  assert.throws(() => sensorTraceAnomaly([COLD], { knownAnomalies: ['bad'] }), /matcher object/);
+  assert.throws(() => sensorTraceAnomaly([COLD], { knownAnomalies: [{ start: '' }] }), /start/);
+  assert.throws(() => sensorTraceAnomaly([COLD], {
+    knownAnomalies: [{ start: '2026-12-16T15:00:00Z', end: '2026-12-16T14:00:00Z' }],
+  }), /start must not be after end/);
 });

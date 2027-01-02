@@ -131,6 +131,26 @@ test('B1: auditOcel2 detects duplicates, undeclared types, orphan E2O/O2O, self-
   }
   assert.equal(report.summary.isolatedObjects, 1);
   assert.ok(report.summary.o2oCycles >= 1);
+
+  // Deep acyclic O2O chain (15,000 nodes) must not stack-overflow iterative DFS
+  const deepCount = 15000;
+  const deepObjects = [];
+  for (let i = 0; i < deepCount; i++) {
+    deepObjects.push({
+      id: 'n' + i,
+      type: 'item',
+      attributes: [],
+      relationships: i + 1 < deepCount ? [{ objectId: 'n' + (i + 1), qualifier: 'contains' }] : [],
+    });
+  }
+  const deepAudit = auditOcel2({
+    objectTypes: [{ name: 'item', attributes: [] }],
+    eventTypes: [],
+    objects: deepObjects,
+    events: [],
+  });
+  assert.equal(deepAudit.valid, true);
+  assert.equal(deepAudit.summary.o2oCycles, 0);
 });
 
 test('B1: CLI exportOcel2 and auditOcel2 round-trip and exit codes', t => {
@@ -238,13 +258,45 @@ test('B2: verifyUntp validates signed DPP and DCC offline with Ed25519, status l
   assert.equal(revRes.valid, false);
   assert.ok(revRes.errors.some(e => e.code === 'CREDENTIAL_REVOKED'));
 
-  // Mass fraction sum > 1.0 rejected, and unsigned envelope emits warning.
+  // Mass fraction sum > 1.0 rejected, boolean massFraction & whitespace issuer DID rejected, and unsigned valid DPP has reviewRequired false
   const badMass = structuredClone(rawDpp);
   badMass.credentialSubject.materialsProvenance.push({ name: 'Extra', massFraction: 0.25 });
   const badMassRes = verifyUntp(badMass);
   assert.equal(badMassRes.valid, false);
   assert.ok(badMassRes.errors.some(e => e.code === 'MASS_FRACTION_SUM_EXCEEDS_ONE'));
   assert.ok(badMassRes.warnings.some(w => w.code === 'UNSIGNED_ENVELOPE'));
+
+  const { credentialStatus: _cs, ...unsignedNoStatus } = rawDpp;
+  void _cs;
+  const cleanUnsigned = verifyUntp(unsignedNoStatus);
+  assert.equal(cleanUnsigned.valid, true);
+  assert.equal(cleanUnsigned.reviewRequired, false);
+
+  const badTypeMass = structuredClone(rawDpp);
+  badTypeMass.issuer.id = 'did:web:example.org evil space';
+  badTypeMass.credentialSubject.materialsProvenance = [{ name: 'Bool', massFraction: true }];
+  const badTypeRes = verifyUntp(badTypeMass);
+  assert.equal(badTypeRes.valid, false);
+  assert.ok(badTypeRes.errors.some(e => e.code === 'ISSUER_ID'));
+  assert.ok(badTypeRes.errors.some(e => e.code === 'INVALID_MASS_FRACTION'));
+
+  // Retracted DTE event must not count as productMatched
+  const retractedDoc = {
+    '@context': ['https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld'],
+    type: 'EPCISDocument',
+    schemaVersion: '2.0',
+    creationDate: '2026-12-16T18:00:00Z',
+    epcisBody: {
+      eventList: [
+        { type: 'ObjectEvent', eventID: 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab707777', eventTime: '2026-12-16T13:00:00Z', eventTimeZoneOffset: '+00:00', action: 'OBSERVE', bizStep: 'shipping', epcList: [PROD_1001] },
+        { type: 'ObjectEvent', eventID: 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab707777', eventTime: '2026-12-16T13:00:00Z', eventTimeZoneOffset: '+00:00', action: 'OBSERVE', bizStep: 'shipping', epcList: [PROD_1001], errorDeclaration: { declarationTime: '2026-12-16T14:00:00Z', reason: 'did_not_occur' } },
+      ],
+    },
+  };
+  const retDppRes = verifyUntp(rawDpp, { dteDocuments: [retractedDoc] });
+  assert.equal(retDppRes.valid, false);
+  assert.equal(retDppRes.crossCheck.productMatched, false);
+  assert.ok(retDppRes.errors.some(e => e.code === 'DTE_PRODUCT_NOT_FOUND'));
 
   // DCC cross-checked against DPP
   const rawDcc = {
@@ -316,28 +368,40 @@ test('B2: buildLinkset and auditLinkset validate RFC 9264 linksets, GS1 anchors,
   assert.equal(clean.summary.gs1Anchors, 1);
   assert.equal(clean.summary.matchedCredentials, 1);
 
-  // Bad linkset: fragment in anchor, http:// target, duplicate href, wrong credential product
+  // Bad linkset: fragment in anchor, http:// target, duplicate href, javascript: scheme, whitespace URI, wrong DPP/DCC credential product
+  const dccOther = {
+    type: ['DigitalConformityCredential', 'VerifiableCredential'],
+    id: 'https://example.org/credentials/dcc-other',
+    credentialSubject: { assessment: [{ conformityTopic: 'safety', conformance: true, assessedProduct: [{ id: 'https://id.gs1.org/01/09520123456788/21/8888' }] }] },
+  };
   const bad = {
     linkset: [{
       anchor: PROD_1001 + '#frag',
       'https://vocabulary.uncefact.org/untp/link-types/dpp': [
         { href: 'http://example.org/plain' },
         { href: 'http://example.org/plain' },
+        { href: 'javascript:alert(1)' },
+        { href: 'https://example.org/bad space' },
       ],
     }, {
       anchor: 'https://id.gs1.org/01/09520123456788/21/9999',
       'https://vocabulary.uncefact.org/untp/link-types/dpp': [
         { href: dppCred.id },
       ],
+      'https://vocabulary.uncefact.org/untp/link-types/dcc': [
+        { href: dccOther.id },
+      ],
     }],
   };
-  const badAudit = auditLinkset(bad, { credentials: [dppCred] });
+  const badAudit = auditLinkset(bad, { credentials: [dppCred, dccOther] });
   assert.equal(badAudit.valid, false);
   const codes = new Set(badAudit.findings.map(f => f.code));
   assert.ok(codes.has('FRAGMENT_IN_ANCHOR'));
   assert.ok(codes.has('NON_HTTPS_TARGET'));
   assert.ok(codes.has('DUPLICATE_HREF_FOR_REL'));
-  assert.ok(codes.has('LINKED_CREDENTIAL_ANCHOR_MISMATCH'));
+  assert.ok(codes.has('UNSUPPORTED_HREF_SCHEME'));
+  assert.ok(codes.has('INVALID_HREF'));
+  assert.equal(badAudit.findings.filter(f => f.code === 'LINKED_CREDENTIAL_ANCHOR_MISMATCH').length, 2);
 
   // CLI round-trip
   const lsFile = path.join(dir, 'linkset.json');
@@ -382,6 +446,23 @@ test('B2: CBV 2.1 (draft) Event Hash comparison leaves CBV 2.0 untouched and det
   assert.equal(h21.matches, null);
   assert.equal(eventHashCbv21({ ...sensorEv, eventID: h21.eventID }, ext).matches, true);
   assert.equal(eventHashCbv21({ ...sensorEv, eventID: 'ni:///sha-256;' + '0'.repeat(64) + '?ver=CBV2.1' }, ext).matches, false);
+
+  // Rule 6 decimal normalization parity ("0100" == "100") & CBV 2.1 declared CURIE comparison without crashing
+  const decEv = {
+    type: 'ObjectEvent', eventTime: '2026-12-16T13:00:00.000Z', eventTimeZoneOffset: '+00:00',
+    action: 'OBSERVE', epcList: [PROD_1001], bizStep: 'shipping', 'ext:code': '0100',
+  };
+  assert.equal(compareHashVersions(decEv, ext).identicalPreHash, true);
+
+  const curieEv = {
+    type: 'ObjectEvent', eventTime: '2026-12-16T13:00:00.000Z', eventTimeZoneOffset: '+00:00',
+    action: 'OBSERVE', epcList: [PROD_1001], bizStep: 'ext:customStep',
+  };
+  const cmpCurie = compareHashVersions(curieEv, ext);
+  assert.equal(cmpCurie.identicalPreHash, false);
+  assert.equal(cmpCurie.cbv20.unsupported, true);
+  assert.ok(cmpCurie.differences.includes('expanded_curie'));
+  assert.ok(cmpCurie.differences.includes('cbv20_unsupported'));
 
   // CLI hash default (2.0) vs --cbv-version 2.1 vs --cbv-version compare
   const hDefault = runCli('hash', '--file', R7_FILE, '--index', '5');

@@ -96,14 +96,26 @@ function partitionCutoverAudit(manifest) {
     }
     const sourceRows = nonNegInt(p.sourceRows, loc + '.sourceRows');
     const targetRows = nonNegInt(p.targetRows, loc + '.targetRows');
+    let sourceChecksum = null;
+    if (p.sourceChecksum !== undefined && p.sourceChecksum !== null) {
+      check(typeof p.sourceChecksum === 'string' && p.sourceChecksum.trim().length > 0,
+        loc + '.sourceChecksum', 'expected a non-empty checksum string', 'InvalidInput');
+      sourceChecksum = p.sourceChecksum;
+    }
+    let targetChecksum = null;
+    if (p.targetChecksum !== undefined && p.targetChecksum !== null) {
+      check(typeof p.targetChecksum === 'string' && p.targetChecksum.trim().length > 0,
+        loc + '.targetChecksum', 'expected a non-empty checksum string', 'InvalidInput');
+      targetChecksum = p.targetChecksum;
+    }
     parsed.push({
       name: p.name,
       ge,
       lt,
       sourceRows,
       targetRows,
-      sourceChecksum: p.sourceChecksum ?? null,
-      targetChecksum: p.targetChecksum ?? null,
+      sourceChecksum,
+      targetChecksum,
     });
   }
 
@@ -122,21 +134,28 @@ function partitionCutoverAudit(manifest) {
     boundaryIssues.push('DOMAIN_START_OVERFLOW');
   }
 
+  // Sweep with running maximum right endpoint so nested/wide partitions never
+  // create false gaps or hide later overlaps / end-boundary overflows.
+  let maxRight = parsed[0];
   for (let i = 1; i < parsed.length; i++) {
-    const prev = parsed[i - 1];
     const curr = parsed[i];
-    if (curr.ge.num > prev.lt.num) {
-      gaps.push({ after: prev.name, before: curr.name, ge: prev.lt.raw, lt: curr.ge.raw });
-    } else if (curr.ge.num < prev.lt.num) {
-      overlaps.push({ left: prev.name, right: curr.name, ge: curr.ge.raw, lt: prev.lt.num < curr.lt.num ? prev.lt.raw : curr.lt.raw });
+    if (curr.ge.num > maxRight.lt.num) {
+      gaps.push({ after: maxRight.name, before: curr.name, ge: maxRight.lt.raw, lt: curr.ge.raw });
+    } else if (curr.ge.num < maxRight.lt.num) {
+      overlaps.push({
+        left: maxRight.name,
+        right: curr.name,
+        ge: curr.ge.raw,
+        lt: curr.lt.num < maxRight.lt.num ? curr.lt.raw : maxRight.lt.raw,
+      });
     }
+    if (curr.lt.num > maxRight.lt.num) maxRight = curr;
   }
 
-  const last = parsed[parsed.length - 1];
-  if (last.lt.num < domainLt.num) {
-    gaps.push({ after: last.name, before: 'domain.lt', ge: last.lt.raw, lt: domainLt.raw });
+  if (maxRight.lt.num < domainLt.num) {
+    gaps.push({ after: maxRight.name, before: 'domain.lt', ge: maxRight.lt.raw, lt: domainLt.raw });
     boundaryIssues.push('DOMAIN_END_GAP');
-  } else if (last.lt.num > domainLt.num) {
+  } else if (maxRight.lt.num > domainLt.num) {
     boundaryIssues.push('DOMAIN_END_OVERFLOW');
   }
 
@@ -164,15 +183,15 @@ function partitionCutoverAudit(manifest) {
       { defaultPartitionRows }));
   }
 
-  let totalSourceRows = 0;
-  let totalTargetRows = 0;
+  let totalSourceRowsBig = 0n;
+  let totalTargetRowsBig = 0n;
   const rowMismatches = [];
   const checksumMismatches = [];
   let checksumCheckedCount = 0;
 
   for (const p of parsed) {
-    totalSourceRows += p.sourceRows;
-    totalTargetRows += p.targetRows;
+    totalSourceRowsBig += BigInt(p.sourceRows);
+    totalTargetRowsBig += BigInt(p.targetRows);
     if (p.sourceRows !== p.targetRows) {
       rowMismatches.push({
         partition: p.name,
@@ -192,6 +211,12 @@ function partitionCutoverAudit(manifest) {
       }
     }
   }
+
+  const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+  check(totalSourceRowsBig <= MAX_SAFE && totalTargetRowsBig <= MAX_SAFE, 'manifest.partitions',
+    'total row count exceeds safe integer precision', 'TooLarge');
+  const totalSourceRows = Number(totalSourceRowsBig);
+  const totalTargetRows = Number(totalTargetRowsBig);
 
   const rowCountParity = rowMismatches.length === 0 && totalSourceRows === totalTargetRows;
   const checksumParity = checksumMismatches.length === 0;
@@ -214,6 +239,9 @@ function partitionCutoverAudit(manifest) {
   let incrementalDelta = null;
   if (manifest.priorSnapshot !== undefined) {
     object(manifest.priorSnapshot, 'manifest.priorSnapshot');
+    if (manifest.priorSnapshot.asOf !== undefined && manifest.priorSnapshot.asOf !== null) {
+      instant(manifest.priorSnapshot.asOf, 'manifest.priorSnapshot.asOf');
+    }
     const rowsBefore = nonNegInt(manifest.priorSnapshot.totalRows, 'manifest.priorSnapshot.totalRows');
     const rowsAdded = totalTargetRows - rowsBefore;
     incrementalDelta = {
@@ -229,6 +257,7 @@ function partitionCutoverAudit(manifest) {
     }
   }
 
+  const nonNegativeDelta = incrementalDelta === null || incrementalDelta.rowsAdded >= 0;
   const predicates = {
     rangeBoundsValid,
     noDuplicateNames: !duplicateNames,
@@ -236,6 +265,7 @@ function partitionCutoverAudit(manifest) {
     defaultPartitionEmpty,
     rowCountParity,
     checksumParity,
+    ...(incrementalDelta !== null ? { nonNegativeDelta } : {}),
   };
   const failedPredicates = Object.entries(predicates).filter(([, ok]) => !ok).map(([k]) => k);
   const flipOk = failedPredicates.length === 0;

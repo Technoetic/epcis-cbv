@@ -2148,14 +2148,29 @@ function sensorTraceAnomaly(documents, options = {}) {
     const matchedIds = new Set();
     let knownMatched = 0;
     let novelCount = 0;
-    const normKnown = (knownAnomalies || []).map((item, idx) => ({
-      id: typeof item?.id === 'string' && item.id ? item.id : `known-${idx + 1}`,
-      reason: item?.reason ?? null,
-      deviceID: item?.deviceID ?? null,
-      type: item?.type ?? null,
-      start: item?.start ? instant(item.start, `knownAnomalies[${idx}].start`) : null,
-      end: item?.end ? instant(item.end, `knownAnomalies[${idx}].end`) : null,
-    }));
+    const normKnown = (knownAnomalies || []).map((item, idx) => {
+      const p = `knownAnomalies[${idx}]`;
+      check(item !== null && typeof item === 'object' && !Array.isArray(item), p,
+        'expected a known anomaly matcher object', 'InvalidInput');
+      const hasStart = item.start !== undefined && item.start !== null;
+      const hasEnd = item.end !== undefined && item.end !== null;
+      const reason = item.reason !== undefined && item.reason !== null ? item.reason : null;
+      const deviceID = item.deviceID !== undefined && item.deviceID !== null ? item.deviceID : null;
+      const type = item.type !== undefined && item.type !== null ? item.type : null;
+      check(reason !== null || deviceID !== null || type !== null || hasStart || hasEnd, p,
+        'known anomaly entry must specify at least one matcher field (reason, deviceID, type, start or end)', 'InvalidInput');
+      const start = hasStart ? instant(item.start, p + '.start') : null;
+      const end = hasEnd ? instant(item.end, p + '.end') : null;
+      check(start === null || end === null || start <= end, p, 'start must not be after end', 'InvalidInput');
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `known-${idx + 1}`,
+        reason,
+        deviceID,
+        type,
+        start,
+        end,
+      };
+    });
     for (const a of anomalies) {
       const ser = seriesByKey.get(JSON.stringify(a.key));
       const baseMed = ser?.baseline?.median ?? (ser?.points?.length ? median(ser.points.map(p => p.value)) : null);

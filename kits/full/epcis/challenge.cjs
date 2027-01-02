@@ -20,7 +20,7 @@
 //     never proves real-world movement or regulatory/GS1 certification.
 
 const { createHash } = require('node:crypto');
-const { check, ProfileError, object, uri, instant } = require('./profile.cjs');
+const { GS1_CONTEXT, check, ProfileError, object, uri, instant } = require('./profile.cjs');
 const { review } = require('./cbv/review.cjs');
 const { rulesetCommitment, verifyReceipt, digestOf, RULE_FILES } = require('./assurance.cjs');
 const { canonicalJson } = require('./dte.cjs');
@@ -85,8 +85,8 @@ function normalizeCaps(caps) {
   const out = {};
   for (const [k, maxVal] of [['maxClockSkewMs', 86400000], ['maxUnitTolerance', 0.999999], ['maxMassTolerance', 0.5]]) {
     if (caps[k] === undefined) continue;
-    const n = Number(caps[k]);
-    check(Number.isFinite(n) && n >= 0 && n <= maxVal, 'assumptionCaps.' + k,
+    const n = caps[k];
+    check(typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= maxVal, 'assumptionCaps.' + k,
       `expected a finite number in [0, ${maxVal}]`, 'InvalidInput');
     out[k] = n;
   }
@@ -131,8 +131,8 @@ function createChallenge(options = {}) {
   }
   requiredVerifiers.sort(compareText);
 
-  const quorum = options.quorum === undefined ? requiredVerifiers.length : Number(options.quorum);
-  check(Number.isSafeInteger(quorum) && quorum >= 1 && quorum <= requiredVerifiers.length,
+  const quorum = options.quorum === undefined ? requiredVerifiers.length : options.quorum;
+  check(typeof quorum === 'number' && Number.isSafeInteger(quorum) && quorum >= 1 && quorum <= requiredVerifiers.length,
     'quorum', `expected an integer in 1..${requiredVerifiers.length}`, 'InvalidInput');
 
   const pinnedFiles = {};
@@ -209,9 +209,17 @@ function normalizeExternalReport(raw, index) {
     if (!conforms) errors.push(`SHACL diagnostic did not conform (violations=${violations}, shapeErrors=${shapeErrors}, loadErrors=${loadErrors})`);
   } else if (!verifier && Array.isArray(raw.profiles)) {
     verifier = 'postgres-17';
-    const ok = raw.ok === true || raw.profiles.every(p => p.ok === true || (Array.isArray(p.failed) && p.failed.length === 0));
-    passed = Boolean(ok);
-    if (!passed) errors.push('PostgreSQL replay report indicates failure');
+    if (raw.profiles.length === 0) {
+      passed = false;
+      errors.push('PostgreSQL replay report has zero profiles');
+    } else {
+      for (let pi = 0; pi < raw.profiles.length; pi++) {
+        object(raw.profiles[pi], `verifierReports[${index}].profiles[${pi}]`);
+      }
+      const profilesPass = raw.profiles.every(p => p.ok === true && (!Array.isArray(p.failed) || p.failed.length === 0));
+      passed = raw.ok !== false && profilesPass;
+      if (!passed) errors.push('PostgreSQL replay report indicates failure');
+    }
   } else {
     check(typeof verifier === 'string' && verifier.length > 0, `verifierReports[${index}].verifier`,
       'supply a verifier name on custom external reports', 'InvalidInput');
@@ -232,8 +240,7 @@ function collectExtraContexts(documents) {
   const extras = new Set();
   for (const doc of documents || []) {
     for (const item of [].concat(doc?.['@context'] || [])) {
-      if (typeof item === 'string' && !/^https:\/\/(?:ref\.)?gs1\.org\/standards\/epcis\//.test(item) &&
-          !/^https:\/\/gs1\.github\.io\/EPCIS\//.test(item)) {
+      if (typeof item === 'string' && !GS1_CONTEXT.test(item)) {
         extras.add(item);
       }
     }
@@ -276,16 +283,27 @@ function verifyChallenge(challengeSpec, options = {}) {
 
   // 3. Pinned files check (packingRules, shaclShapes, contextAllowlist).
   const pinnedFiles = challengeSpec.pinnedFiles || {};
+  if (options.submittedFiles !== undefined) object(options.submittedFiles, 'submittedFiles');
+  if (options.declaredAssumptions !== undefined) object(options.declaredAssumptions, 'declaredAssumptions');
   const submittedFiles = options.submittedFiles || {};
+  const declared = options.declaredAssumptions || {};
   const fileChecks = {};
   for (const [slot, pin] of Object.entries(pinnedFiles)) {
     if (slot === 'contextAllowlist') {
+      if (options.documents === undefined) {
+        fileChecks[slot] = { status: 'missing', disallowed: [] };
+        fail('PINNED_FILE_MISSING', 'challenge pins contextAllowlist, so original --file documents are required to verify @context URLs');
+        continue;
+      }
       const allowed = new Set(pin.urls || []);
-      const observed = collectExtraContexts(options.documents || []);
+      const observed = [...new Set([
+        ...collectExtraContexts(options.documents),
+        ...(Array.isArray(declared.extraContexts) ? declared.extraContexts : []),
+      ])].sort(compareText);
       const disallowed = observed.filter(u => !allowed.has(u));
       fileChecks[slot] = { status: disallowed.length ? 'mismatch' : 'match', disallowed };
       if (disallowed.length) {
-        fail('UNPERMITTED_CONTEXT', 'document uses @context URL outside pinned contextAllowlist', { disallowed });
+        fail('UNPERMITTED_CONTEXT', 'submission uses @context URL outside pinned contextAllowlist', { disallowed });
       }
       continue;
     }
@@ -303,7 +321,6 @@ function verifyChallenge(challengeSpec, options = {}) {
   // 4. Permitted assumptions & caps check.
   const permitted = new Set(challengeSpec.permittedAssumptions || []);
   const caps = challengeSpec.assumptionCaps || {};
-  const declared = options.declaredAssumptions || {};
   const unpermittedAssumptions = [];
   const capViolations = [];
 
@@ -318,8 +335,9 @@ function verifyChallenge(challengeSpec, options = {}) {
   }
   for (const [declKey, capKey] of [['clockSkewMs', 'maxClockSkewMs'], ['unitTolerance', 'maxUnitTolerance'], ['massTolerance', 'maxMassTolerance']]) {
     if (declared[declKey] === undefined) continue;
-    const val = Number(declared[declKey]);
-    check(Number.isFinite(val) && val >= 0, 'assumptions.' + declKey, 'expected a non-negative finite number', 'InvalidInput');
+    const val = declared[declKey];
+    check(typeof val === 'number' && Number.isFinite(val) && val >= 0, 'assumptions.' + declKey,
+      'expected a non-negative finite number', 'InvalidInput');
     const limit = caps[capKey] ?? 0;
     if (val > limit) {
       capViolations.push({ assumption: declKey, value: val, cap: limit });
@@ -348,6 +366,7 @@ function verifyChallenge(challengeSpec, options = {}) {
   const nativeErrors = [];
   let receiptResult = null;
 
+  const extraAlerts = [];
   if (options.receipt !== undefined) {
     nativeRan = true;
     try {
@@ -357,6 +376,8 @@ function verifyChallenge(challengeSpec, options = {}) {
         ...(options.verifyKey !== undefined ? { verifyKey: options.verifyKey } : {}),
         ...(options.keyOwner !== undefined ? { keyOwner: options.keyOwner } : {}),
         ...(options.at !== undefined ? { at: options.at } : {}),
+        ...(options.expectedVerificationMethod !== undefined ? { expectedVerificationMethod: options.expectedVerificationMethod } : {}),
+        ...(options.expectedProofPurpose !== undefined ? { expectedProofPurpose: options.expectedProofPurpose } : {}),
       });
       const expectedProfile = 'epcis/cbv/2.0/' + challengeSpec.profile;
       const profileMatch = receiptResult.verdict?.profile === expectedProfile;
@@ -372,9 +393,26 @@ function verifyChallenge(challengeSpec, options = {}) {
         nativeErrors.push(`receipt records failed document verdict (errors=${receiptResult.verdict?.errors})`);
         fail('DOCUMENT_VERDICT_FAILED', 'submitted receipt records a failing document validation');
       }
-      if (receiptResult.signature === 'absent' && !permitted.has('allowUnsignedReceipt') && options.documents === undefined) {
-        nativeErrors.push('unsigned receipt without original documents is not permitted');
-        fail('UNSIGNED_RECEIPT_UNCONFIRMED', 'supply original --file documents, a signed receipt with --verify-key, or permit allowUnsignedReceipt');
+      if (receiptResult.verdict?.events === 0) {
+        nativeErrors.push('submitted receipt records zero events');
+        fail('NO_EVENTS', 'submitted receipt records zero events');
+      }
+      if (options.documents === undefined) {
+        if (receiptResult.signature === 'absent') {
+          if (!permitted.has('allowUnsignedReceipt')) {
+            nativeErrors.push('unsigned receipt without original documents is not permitted');
+            fail('UNSIGNED_RECEIPT_UNCONFIRMED', 'supply original --file documents, a signed receipt with --verify-key, or permit allowUnsignedReceipt');
+          }
+        } else if (receiptResult.signature !== 'verified') {
+          nativeErrors.push('receipt signature was not verified without original documents');
+          fail('RECEIPT_SIGNATURE_UNVERIFIED', 'supply --verify-key to verify the receipt signature, or supply original --file documents');
+        }
+      }
+      for (const a of receiptResult.alerts || []) {
+        if (!['RECEIPT_MISMATCH', 'RECORDED_VERDICT_FAILED', 'RECORDED_VERDICT_EMPTY'].includes(a.reason)) {
+          if (a.reason === 'RECEIPT_NOT_CONFIRMED' && permitted.has('allowUnsignedReceipt') && receiptResult.signature === 'absent') continue;
+          extraAlerts.push(a);
+        }
       }
       nativePassed = nativeErrors.length === 0;
     } catch (e) {
@@ -446,11 +484,14 @@ function verifyChallenge(challengeSpec, options = {}) {
   const quorum = challengeSpec.quorum ?? required.length;
   const requiredPassedCount = required.filter(name => passedVerifiers.includes(name)).length;
   const quorumMet = requiredPassedCount >= quorum && failedVerifiers.length === 0;
-  const incomplete = missingVerifiers.length > 0 || !quorumMet;
+  const incomplete = !quorumMet;
 
-  if (missingVerifiers.length > 0) {
-    notices.push(entry('VERIFIER_MISSING', 'required verifier report(s) not supplied: ' + missingVerifiers.join(', '),
+  if (missingVerifiers.length > 0 && !quorumMet) {
+    extraAlerts.push(entry('VERIFIER_MISSING', 'required verifier report(s) not supplied: ' + missingVerifiers.join(', '),
       { missing: missingVerifiers }));
+  } else if (missingVerifiers.length > 0 && quorumMet) {
+    notices.push(entry('VERIFIER_OMITTED_WITH_QUORUM', 'quorum met without optional omitted verifier report(s): ' + missingVerifiers.join(', '),
+      { missing: missingVerifiers, quorum, passed: requiredPassedCount }));
   }
   if (!quorumMet && errors.length === 0) {
     notices.push(entry('QUORUM_NOT_MET', `passed ${requiredPassedCount} of ${quorum} required verifiers`,
@@ -458,7 +499,7 @@ function verifyChallenge(challengeSpec, options = {}) {
   }
 
   const valid = errors.length === 0;
-  const allAlerts = alertsFrom(errors, missingVerifiers.length ? [entry('VERIFIER_MISSING', 'missing required verifier reports', { missing: missingVerifiers })] : []);
+  const allAlerts = alertsFrom(errors, extraAlerts);
 
   return {
     schema: CHALLENGE_RESULT_SCHEMA,

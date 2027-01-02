@@ -202,19 +202,103 @@ test('A1: verifyChallenge rejects tampered seal, drifted ruleset, missing/mismat
     verifierReports: [{ verifier: 'custom-v', passed: 'yes' }],
   }), /boolean passed\/valid\/ok or verdict/);
 
-  // 12. PG report failing profiles is detected
+  // 12. PG report failing profiles is detected (including fail-closed edge cases)
   const pgSpec = createChallenge({
     id: 'https://example.org/challenges/pg-fail',
     profile: 'compatible',
     requiredVerifiers: ['node-native', 'postgres-17'],
     quorum: 2,
   });
-  const rPgFail = verifyChallenge(pgSpec, {
-    documents: [R7],
-    verifierReports: [{ ok: false, profiles: [{ profile: 'full', ok: false, failed: ['full.01'] }] }],
+  for (const badPg of [
+    { ok: false, profiles: [{ profile: 'full', ok: false, failed: ['full.01'] }] },
+    { ok: false, profiles: [] },
+    { ok: true, profiles: [{ profile: 'full', ok: false, failed: ['T01'] }] },
+    { ok: false, profiles: [{ profile: 'full', ok: false, failed: [] }] },
+  ]) {
+    const rPgFail = verifyChallenge(pgSpec, { documents: [R7], verifierReports: [badPg] });
+    assert.equal(rPgFail.valid, false, JSON.stringify(badPg));
+    assert.ok(rPgFail.errors.some(e => e.code === 'EXTERNAL_VERIFIER_FAILED'));
+  }
+  assert.throws(() => verifyChallenge(pgSpec, { documents: [R7], verifierReports: [{ profiles: [null] }] }), /expected an object/);
+
+  // 13. Forged receipt with dummy unverified proof is rejected without documents, and verificationMethod/proofPurpose are enforced
+  const forged = structuredClone(receipt);
+  forged.proof = { type: 'DataIntegrityProof', cryptosuite: 'eddsa-jcs-2022', verificationMethod: 'did:web:example.org#key-1', proofPurpose: 'assertionMethod', proofValue: 'zFAKE' };
+  const rForged = verifyChallenge(simpleSpec, { receipt: forged });
+  assert.equal(rForged.valid, false);
+  assert.ok(rForged.errors.some(e => e.code === 'RECEIPT_SIGNATURE_UNVERIFIED'));
+
+  // Missing keyOwner propagates reviewRequired
+  const rNoOwner = verifyChallenge(simpleSpec, { receipt: signed.receipt, verifyKey: publicKey, at: '2027-01-02T10:05:00Z' });
+  assert.equal(rNoOwner.valid, true);
+  assert.equal(rNoOwner.reviewRequired, true);
+  assert.ok(rNoOwner.alerts.some(a => a.reason === 'KEY_OWNER_NOT_STATED'));
+
+  // Mismatched verificationMethod & proofPurpose rejected
+  const rBadVm = verifyChallenge(simpleSpec, {
+    receipt: signed.receipt, verifyKey: publicKey, keyOwner: 'did:web:example.org',
+    at: '2027-01-02T10:05:00Z', expectedVerificationMethod: 'did:web:example.org#wrong',
   });
-  assert.equal(rPgFail.valid, false);
-  assert.ok(rPgFail.errors.some(e => e.code === 'EXTERNAL_VERIFIER_FAILED'));
+  assert.equal(rBadVm.valid, false);
+  const rBadPurpose = verifyChallenge(simpleSpec, {
+    receipt: signed.receipt, verifyKey: publicKey, keyOwner: 'did:web:example.org',
+    at: '2027-01-02T10:05:00Z', expectedProofPurpose: 'authentication',
+  });
+  assert.equal(rBadPurpose.valid, false);
+
+  // 14. contextAllowlist catches declared.extraContexts, receipt-only omission, and unpinned gs1.org URLs
+  const rDeclCtx = verifyChallenge(spec, {
+    receipt, documents: [R7], submittedFiles: { packingRules },
+    declaredAssumptions: { extraContexts: ['https://example.org/sneaky.jsonld'] },
+    verifierReports: [{ verifier: 'python-shacl', passed: true }],
+  });
+  assert.equal(rDeclCtx.valid, false);
+  assert.ok(rDeclCtx.errors.some(e => e.code === 'UNPERMITTED_CONTEXT'));
+
+  const rNoDocsCtx = verifyChallenge(spec, {
+    receipt: signed.receipt, submittedFiles: { packingRules },
+    verifyKey: publicKey, keyOwner: 'did:web:example.org', at: '2027-01-02T10:05:00Z',
+    verifierReports: [{ verifier: 'python-shacl', passed: true }],
+  });
+  assert.equal(rNoDocsCtx.valid, false);
+  assert.equal(rNoDocsCtx.specIdentity.fileChecks.contextAllowlist.status, 'missing');
+
+  const evilGs1 = structuredClone(R7);
+  evilGs1['@context'] = [...evilGs1['@context'], 'https://ref.gs1.org/standards/epcis/evil-unpinned.jsonld'];
+  const rEvilGs1 = verifyChallenge(spec, {
+    documents: [evilGs1], submittedFiles: { packingRules },
+    verifierReports: [{ verifier: 'python-shacl', passed: true }],
+  });
+  assert.equal(rEvilGs1.valid, false);
+  assert.ok(rEvilGs1.errors.some(e => e.code === 'UNPERMITTED_CONTEXT'));
+
+  // 15. Empty-document compatible receipt rejected with NO_EVENTS
+  const emptyDoc = { ...structuredClone(R7), epcisBody: { eventList: [] } };
+  const emptyRc = validationReceipt([emptyDoc], 'compatible');
+  const rEmptyRc = verifyChallenge(simpleSpec, { receipt: emptyRc.receipt, documents: [emptyDoc] });
+  assert.equal(rEmptyRc.valid, false);
+  assert.ok(rEmptyRc.errors.some(e => e.code === 'NO_EVENTS'));
+
+  // 16. Quorum < requiredVerifiers.length passes with complete: true when quorum is met
+  const qSpec = createChallenge({
+    id: 'https://example.org/challenges/quorum-2-of-3',
+    profile: 'compatible',
+    requiredVerifiers: ['node-native', 'python-shacl', 'postgres-17'],
+    quorum: 2,
+  });
+  const rQ2 = verifyChallenge(qSpec, {
+    documents: [R7],
+    verifierReports: [{ verifier: 'python-shacl', passed: true }],
+  });
+  assert.equal(rQ2.valid, true);
+  assert.equal(rQ2.quorumMet, true);
+  assert.equal(rQ2.complete, true);
+  assert.deepEqual(rQ2.matrix.missing, ['postgres-17']);
+
+  // 17. Boolean coercion refused in createChallenge/resilienceAudit
+  assert.throws(() => createChallenge({ id: 'https://example.org/challenges/bad-q', quorum: true }), /quorum/);
+  assert.throws(() => createChallenge({ id: 'https://example.org/challenges/bad-cap', assumptionCaps: { maxClockSkewMs: true } }), /maxClockSkewMs/);
+  assert.throws(() => resilienceAudit([R7], { root: R7_LOT, topK: true }), /topK/);
 });
 
 test('A1: CLI createChallenge and verifyChallenge round-trip and exit codes', t => {
@@ -268,6 +352,20 @@ test('A2: verifyFutureInvariance proves zero lookahead leakage on eventTime and 
   assert.equal(byRecord.casesTested, 4);
   assert.ok(byRecord.results.some(r => r.case === 'future-error-declaration' && r.invariant === true));
 
+  // Works cleanly even when baseline.effective[0] already has a post-cutoff ErrorDeclaration AND custom @context prefix!
+  const withExtAndPostDecl = structuredClone(R7_REVIEW);
+  withExtAndPostDecl['@context'] = [...withExtAndPostDecl['@context'], { ext: 'https://example.org/ext/' }];
+  withExtAndPostDecl.epcisBody.eventList[0]['ext:line'] = 'L1';
+  const ev0 = withExtAndPostDecl.epcisBody.eventList[0];
+  withExtAndPostDecl.epcisBody.eventList.push({
+    ...structuredClone(ev0),
+    recordTime: '2026-12-16T09:00:00Z',
+    errorDeclaration: { declarationTime: '2026-12-16T09:00:00Z', reason: 'did_not_occur' },
+  });
+  const invExt = verifyFutureInvariance([withExtAndPostDecl], { recordTime: '2026-12-16T06:00:00Z' });
+  assert.equal(invExt.leakFree, true);
+  assert.equal(invExt.reviewRequired, false);
+
   // Fails closed if neither cutoff is supplied
   assert.throws(() => verifyFutureInvariance([R7], {}), /--at or --as-of-record-time/);
 });
@@ -312,6 +410,38 @@ test('A2: resilienceAudit identifies single-point-of-failure events on R7 trace 
   const insp = report.allImpacts.find(b => b.role === 'inspection');
   assert.ok(insp, 'expected inspection event in allImpacts');
   assert.equal(insp.isSinglePointOfFailure, false);
+
+  // Receiving event (receivedLost === 1) must be flagged as SPOF
+  const recvSpof = report.bottlenecks.find(b => b.role === 'receipt');
+  assert.ok(recvSpof, 'expected receipt bottleneck');
+  assert.equal(recvSpof.receivedLost, 1);
+  assert.equal(recvSpof.isSinglePointOfFailure, true);
+
+  // Events without explicit eventID still have their deletion tested accurately (no false-zero SPOFs!)
+  const noIdDoc = structuredClone(R7);
+  for (const ev of noIdDoc.epcisBody.eventList) delete ev.eventID;
+  const noIdReport = resilienceAudit([noIdDoc], { root: R7_LOT });
+  assert.ok(noIdReport.summary.singlePointsOfFailure >= 3);
+  assert.ok(noIdReport.bottlenecks.some(b => b.role === 'transformation'));
+
+  // Omitting an unrelated corrective event does not falsely crash trace as a 100% SPOF
+  const withUnrelatedCorr = structuredClone(R7);
+  const badId = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab709901';
+  const fixId = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab709902';
+  const unrelatedEv = {
+    type: 'ObjectEvent', eventID: badId, eventTime: '2026-12-16T12:00:00+09:00', eventTimeZoneOffset: '+09:00',
+    action: 'OBSERVE', bizStep: 'inspecting', epcList: ['https://id.gs1.org/01/09520123456788/21/OTHER1'],
+  };
+  withUnrelatedCorr.epcisBody.eventList.push(
+    unrelatedEv,
+    { ...unrelatedEv, errorDeclaration: { declarationTime: '2026-12-16T12:05:00+09:00', reason: 'incorrect_data', correctiveEventIDs: [fixId] } },
+    { ...unrelatedEv, eventID: fixId, eventTime: '2026-12-16T12:06:00+09:00' },
+  );
+  const corrReport = resilienceAudit([withUnrelatedCorr], { root: R7_LOT, topK: 20 });
+  const fixImpact = corrReport.allImpacts.find(x => x.eventID === fixId);
+  assert.ok(fixImpact);
+  assert.equal(fixImpact.isSinglePointOfFailure, false);
+  assert.equal(fixImpact.degradationRatio, 0);
 
   // With --at + --verify-leak-free via CLI and --fail-on-review -> exit 2 due to SPOFs
   const cliRes = runCli('contracts', 'resilienceAudit', '--file', R7_FILE, '--root', R7_LOT,
