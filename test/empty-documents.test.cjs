@@ -81,6 +81,7 @@ function calls({ put, key, sdJwt }, doc) {
     queryWindowDisclosure: [['contracts', 'queryWindowDisclosure', ...file], 0, 'NO_EVENTS'], lotCooccurrence: [['contracts', 'lotCooccurrence', ...file], 0, 'NO_EVENTS'],
     sensorTraceAnomaly: [['contracts', 'sensorTraceAnomaly', ...file], 0, 'NO_READINGS'],
     'sensorTraceAnomaly --max': [['contracts', 'sensorTraceAnomaly', ...file, '--max', '8'], 3, 'NO_READINGS'],
+    massBalanceAudit: [['contracts', 'massBalanceAudit', ...file], 0, 'NO_EVENTS'],
     expectedEventCoverage: [['contracts', 'expectedEventCoverage', '--manifest', manifest, ...file], 0, 'NO_EVENTS'],
     signArtifact: [['contracts', 'signArtifact', ...file, ...sign], 0, 'NO_EVENTS'], transparencyLog: [['contracts', 'transparencyLog', ...file], 0, 'NO_EVENTS'],
     'dte wrap': [['dte', 'wrap', ...file, ...WRAP], 1, 'there is no event in the input'],
@@ -185,7 +186,7 @@ test('every command that reads several documents names the empty one, and no oth
     assert.doesNotMatch(complete.err + complete.out, /NO_EVENTS/, call);
     compared++;
   }
-  assert.equal(compared, 33);
+  assert.equal(compared, 34);
   const plan = { schema: 'epcis-coverage-manifest/v1', sources: [{ id: 'a', plant: 'p', documentIndex: 0 }, { id: 'b', plant: 'p', documentIndex: 1 }], expected: [] };
   const coverage = await run(t, ['contracts', 'expectedEventCoverage', '--manifest', dir.put('plan.json', plan), '--file', more, '--file', none]);
   assert.match(coverage.err, /NO_EVENTS \([^()]*none\.json\)$/);

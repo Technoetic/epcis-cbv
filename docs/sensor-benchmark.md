@@ -243,3 +243,18 @@ node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/ep
 `pdrs-linear`의 오경보 6건은 모두 제상입니다. 이 자료의 제상은 모두 정확히 표본 12개마다 한 번이고, 제상과 이탈이 한 출하에 함께 있는 경우가 없습니다. 실제 냉장고에서도 이렇다는 뜻이 아닙니다.
 
 `vusMetrics`는 임계값 하나가 아니라 여러 임계값과 경계의 여유를 함께 보는 지표([Paparrizos 외, PVLDB 2022](https://doi.org/10.14778/3551793.3551830))입니다. 이탈이 있는 4건에서 VUS-ROC와 VUS-PR은 `rolling-median-mad` 0.80과 0.57, `focus-online` 0.84와 0.73, `focus-periodic-defrost` 0.82와 0.71, `pdrs-linear` 0.77과 0.71입니다. 셈이 [논문과 다르므로](references.md#evidence-v0170), 다른 곳에서 낸 VUS 값과 비교할 수 없습니다. 이 4건에는 제상이 없어 `--periodic-defrost`의 효과는 여기서 보이지 않습니다.
+
+<a id="v0200-thermal"></a>
+## v0.20.0 콜드체인 Arrhenius MKT, 기기 교체, 데이터 품질 게이트
+
+모두 옵트인 옵션이며, 생략하면 `sensorTraceAnomaly` 기본 출력은 v0.19.0과 같습니다.
+
+```sh
+# 예제에는 8°C 초과 구간이 있어 종료 코드 2
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --min 2 --max 8 --uom CEL --mkt --dq-gate  # 종료 코드 2
+```
+
+- **Arrhenius MKT와 누적 이탈 예산 (`--mkt`)**: Haynes (1971) 및 USP `<1079.2>` 표준 활성화 에너지(기본 `--ea-kj 83.144` kJ/mol)로 등가중(`equalWeightMkt`)과 시간 가중(`timeWeightedMkt`) 평균 동역학 온도를 계산합니다. `--min`·`--max`와 함께 쓰면 누적 이탈 시간(분)과 도·시간(degree-hours)을 집계하며, `--mkt-max` 또는 `--max-excursion-minutes`를 넘으면 `MKT_LIMIT_EXCEEDED`·`EXCURSION_BUDGET_EXCEEDED`(종료 코드 2)를 반환합니다.
+- **미관측 공백 중도절단 가드 (`MKT_GAP_CENSORED`)**: `timeGapFactor`를 초과하는 미관측 공백은 절대 선형 보간하지 않고 제외하며, 공백이 존재하면 `--mkt-max`를 넘지 않아도 `verdict: "within"` 대신 `incomplete`(종료 코드 3)로 보류합니다. MKT는 만성적 일탈 구간의 허용이나 규제 안정성 인증을 대체하지 않습니다.
+- **기기 교체 불연속·드리프트 발산 감사 (`--device-switch-audit`)**: 동일 측정 유형 내에서 `deviceID`가 바뀌는 전환 경계의 중앙값 단계 불연속(`DEVICE_SWITCH_STEP_DISCONTINUITY`)과 동시 가동 겹침 구간의 Theil-Sen 기울기 발산(`DEVICE_SWITCH_DRIFT_DIVERGENCE`)을 점검합니다. 호환 단위(`CEL`↔`FAH` 등)는 `unit-convert.cjs`로 자동 환산해 단위 전환에 따른 오경보를 줄입니다.
+- **보조 데이터 품질 스트림 게이트 (`--dq-gate`)**: `sensorReport.exception`(`ALARM_CONDITION`, `ERROR_CONDITION`)과 교정 메타데이터 누락 건수를 집계해 `dqGate`와 `SENSOR_DQ_FLAGGED_EPOCHS` 경고로 분리합니다. 근거 문헌은 [참고문헌](references.md#evidence-v0200)에 있습니다.

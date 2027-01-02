@@ -28,6 +28,128 @@ const { canConvert, convertUnit } = require('./cbv/unit-convert.cjs');
 const RECONCILE_CAVEAT =
   'Reconciliation compares supplied EPCIS JSON records offline using structural, identifier, clock-skew, and unit-conversion tolerances; explained differences do not certify physical agreement, and unexplained conflicts require human review. recordTime is not compared.';
 
+const RECONCILE_NOT_ANSWERED = Object.freeze([
+  'Whether physical goods on the shop floor match either partner or snapshot export; reconciliation compares supplied JSON records only.',
+  'Events omitted identically by both sides or absent from the exported windows.',
+  'Cryptographic authenticity or revocation status of the supplied documents (verify separately with dte verify or contracts verifyArtifact).',
+]);
+
+function idNamespaceOf(raw) {
+  if (typeof raw !== 'string') return 'other';
+  if (/^urn:epc:/i.test(raw)) return 'epc-urn';
+  if (/^https?:\/\//i.test(raw)) return 'digital-link';
+  if (/^urn:uuid:/i.test(raw)) return 'uuid-urn';
+  if (/^ni:\/\/\/sha-256;/i.test(raw)) return 'ni-hash';
+  return 'other';
+}
+
+function collectIdentifiersFromEvents(events) {
+  const seen = [];
+  const push = v => { if (typeof v === 'string' && v.length > 0) seen.push(v); };
+  for (const ev of events || []) {
+    push(ev.eventID);
+    push(ev.parentID);
+    push(ev.transformationID);
+    for (const f of UNITS) for (const v of ev[f] || []) push(v);
+    for (const f of AMOUNTS) for (const q of ev[f] || []) push(q?.epcClass);
+    push(ev.readPoint?.id);
+    push(ev.bizLocation?.id);
+    for (const t of ev.bizTransactionList || []) push(t?.bizTransaction);
+  }
+  return seen;
+}
+
+// Opt-in self-verifying resolution audit (NR-2026.3554 conservation identity,
+// NR-2026.3628 / BioQ /pubchem N:1 cardinality ambiguity check, and BioQ /civic
+// 4-way evidence decomposition + explicit notAnswered boundary).
+function buildResolutionAudit({ left, right, sides, ids, matched, withdrawnOnBoth, appeared, vanished, unexplainedConflicts, retracted, half }) {
+  const sideStats = {};
+  const namespaces = {};
+  const keyMap = new Map(); // canonical key -> { formats: Map<ns, Set<raw>>, qualifiers: Set<string>, sides: Set<string> }
+
+  [left, right].forEach(({ state, rows }, idx) => {
+    const side = sides[idx];
+    const rawOriginals = state.raw.filter(e => !e.errorDeclaration).length;
+    const rawDeclarations = state.raw.filter(e => !!e.errorDeclaration).length;
+    const rowOriginals = [...rows.values()].filter(r => r.event && !r.event.errorDeclaration).length;
+    const rowDeclarations = [...rows.values()].filter(r => !!r.declaration).length;
+    const droppedCount = Math.max(0, (rawOriginals - rowOriginals) + (rawDeclarations - rowDeclarations));
+    sideStats[side] = {
+      rawInputEvents: state.raw.length + (state.replayed || 0),
+      replayedDuplicates: state.replayed || 0,
+      distinctRawRecords: state.raw.length,
+      rawOriginals,
+      rawDeclarations,
+      resolvedUniqueEvents: rows.size,
+      pairedDeclarations: state.raw.length - rows.size,
+      droppedCount,
+      conservationHolds: droppedCount === 0 && (state.raw.length === rowOriginals + rowDeclarations),
+    };
+
+    for (const raw of collectIdentifiersFromEvents(state.raw)) {
+      const ns = idNamespaceOf(raw);
+      namespaces[ns] = (namespaces[ns] || 0) + 1;
+      const k = keyOf(raw);
+      if (!keyMap.has(k)) keyMap.set(k, { key: k, formats: new Map(), rawBySide: new Map(), qualifiers: new Set() });
+      const slot = keyMap.get(k);
+      if (!slot.formats.has(ns)) slot.formats.set(ns, new Set());
+      slot.formats.get(ns).add(raw);
+      if (!slot.rawBySide.has(side)) slot.rawBySide.set(side, new Set());
+      slot.rawBySide.get(side).add(raw);
+      const q = JSON.stringify(beside(raw));
+      slot.qualifiers.add(q);
+    }
+  });
+
+  let crossFormatEquivalentKeys = 0;
+  const cardinalityAmbiguities = [];
+  for (const slot of keyMap.values()) {
+    if (slot.formats.size > 1) crossFormatEquivalentKeys++;
+    const sameFormatCollisions = [];
+    for (const [ns, set] of slot.formats.entries()) {
+      if (set.size > 1) sameFormatCollisions.push({ namespace: ns, rawSpellings: [...set].sort() });
+    }
+    const qualifierConflict = slot.qualifiers.size > 1;
+    if (sameFormatCollisions.length > 0 || qualifierConflict) {
+      cardinalityAmbiguities.push({
+        canonicalKey: slot.key,
+        reason: qualifierConflict ? 'QUALIFIER_COLLISION' : 'SAME_NAMESPACE_MANY_TO_ONE',
+        sameFormatCollisions,
+        distinctQualifierSets: slot.qualifiers.size,
+      });
+    }
+  }
+  cardinalityAmbiguities.sort((a, b) => compareText(a.canonicalKey, b.canonicalKey));
+
+  const conflictIds = new Set(unexplainedConflicts.map(c => c.eventID));
+  const halfSet = new Set(half);
+  const supported = matched.length + withdrawnOnBoth.length;
+  const conflict = conflictIds.size;
+  const refuted = retracted - [...conflictIds].filter(id => halfSet.has(id)).length;
+  const inconclusive = [...appeared, ...vanished].filter(x => !conflictIds.has(x.eventID)).length;
+  const totalClassified = supported + refuted + inconclusive + conflict;
+
+  return {
+    schema: 'epcis/resolution-audit/1.0',
+    conservation: {
+      sides: sideStats,
+      unionEventCount: ids.length,
+      partitionTotal: totalClassified,
+      partitionComplete: totalClassified === ids.length,
+      allSidesConserved: Object.values(sideStats).every(s => s.conservationHolds),
+    },
+    identifiers: {
+      canonicalKeysObserved: keyMap.size,
+      crossFormatEquivalentKeys,
+      namespaceCounts: namespaces,
+      cardinalityAmbiguityCount: cardinalityAmbiguities.length,
+      cardinalityAmbiguities: cardinalityAmbiguities.slice(0, 20),
+    },
+    evidenceSummary: { supported, refuted, inconclusive, conflict },
+    notAnswered: [...RECONCILE_NOT_ANSWERED],
+  };
+}
+
 const SIDES = { partner: ['left', 'right'], revisit: ['before', 'after'] };
 const WHERE = { left: 'on the left', right: 'on the right', before: 'before', after: 'after' };
 const UNITS = ['epcList', 'childEPCs', 'inputEPCList', 'outputEPCList'];
@@ -411,7 +533,8 @@ function catalogRelation(leftIds, rightIds) {
 
 function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
   const mode = options.mode === 'revisit' ? 'revisit' : 'partner', sides = SIDES[mode], [here, there] = sides.map(x => WHERE[x]);
-  const { clockSkewSec = 60, unitTolerance = 0.001 } = options;
+  const { clockSkewSec = 60, unitTolerance = 0.001, auditResolution = false } = options;
+  check(typeof auditResolution === 'boolean', 'auditResolution', 'expected a boolean', 'InvalidInput');
   [leftDocs, rightDocs].forEach((docs, i) => check(Array.isArray(docs) && docs.length > 0, sides[i], 'supply at least one EPCIS document', 'InvalidInput'));
   check(Number.isFinite(clockSkewSec) && clockSkewSec >= 0, 'clockSkewSec', 'expected a non-negative number', 'InvalidInput');
   // With 1, every amount would be as good as any other.
@@ -531,6 +654,15 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
       detail: `${payload} shared event(s) with conflicts in fields other than time, amounts and sensors` },
   ];
 
+  const resolutionAudit = auditResolution
+    ? buildResolutionAudit({ left, right, sides, ids, matched, withdrawnOnBoth, appeared, vanished, unexplainedConflicts, retracted, half })
+    : null;
+  if (resolutionAudit && resolutionAudit.identifiers.cardinalityAmbiguityCount > 0) {
+    alert('IDENTIFIER_CARDINALITY_AMBIGUOUS',
+      `${resolutionAudit.identifiers.cardinalityAmbiguityCount} canonical identifier(s) collided from multiple distinct spellings or qualifiers (N:1 mapping); review before trusting equivalence`,
+      resolutionAudit.identifiers.cardinalityAmbiguities.map(x => x.canonicalKey));
+  }
+
   return {
     schema: mode === 'revisit' ? 'epcis/snapshot-revisit/1.0' : 'epcis/partner-reconcile/1.0',
     mode,
@@ -555,6 +687,7 @@ function reconcileDocumentSets(leftDocs, rightDocs, options = {}) {
     vanished,
     explainedDifferences,
     unexplainedConflicts,
+    ...(resolutionAudit ? { resolutionAudit } : {}),
     alerts,
     notices,
     caveat: RECONCILE_CAVEAT,

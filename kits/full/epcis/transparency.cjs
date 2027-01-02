@@ -6,9 +6,9 @@
 // Zero external dependencies; completely offline (no transparency service call).
 
 const crypto = require('node:crypto');
-const { check, instant } = require('./profile.cjs');
+const { check, ProfileError, instant } = require('./profile.cjs');
 const {
-  jcsCanonicalize, jcsSha256Hex, signDataIntegrity, verifyDataIntegrity, loadPrivateKey, assessTrust, alertsFrom, entry: entryOf,
+  jcsCanonicalize, jcsSha256Hex, signDataIntegrity, verifyDataIntegrity, loadPrivateKey, loadPublicKey, assessTrust, alertsFrom, entry: entryOf, multikeyOf,
 } = require('./signing.cjs');
 
 const LEAF_PREFIX = Buffer.from([0x00]);
@@ -210,7 +210,7 @@ const limitsOf = version => [...(version === LOG_V1 || version === RECEIPT_V1 ? 
 const fits = (ok, at, reason) => check(ok, at, reason, 'LOG_MISMATCH');
 // No hash covers a field that this tool does not write, and the next signed
 // log would carry it on as if its owner had said it.
-const LOG_FIELDS = ['schema', 'hashAlgorithm', 'domainSeparation', 'treeSize', 'rootHash', 'entries', 'signedTreeHead', 'reviewRequired', 'alerts', 'limits'];
+const LOG_FIELDS = ['schema', 'hashAlgorithm', 'domainSeparation', 'treeSize', 'rootHash', 'entries', 'signedTreeHead', 'relayedFrom', 'reviewRequired', 'alerts', 'notices', 'limits'];
 const ENTRY_FIELDS = ['index', 'recordedAt', 'artifactSchema', 'artifactDigest', 'leafHash', 'statement'];
 function onlyKnown(value, known, at) {
   const other = Object.keys(value).find(k => !known.includes(k));
@@ -248,7 +248,7 @@ function entryLeafHashes(log) {
 // Anybody who can write the file can recompute the hashes of a changed log,
 // but not the signature. So a log that differs from its signed tree head was
 // changed after it was signed, and nothing may be made from it.
-const LOG_REFUSALS = Object.freeze(['LOG_MISMATCH', 'TREE_HEAD_MISMATCH', 'INVALID_TREE_HEAD_SIGNATURE', 'MISSING_SIGNED_TREE_HEAD']);
+const LOG_REFUSALS = Object.freeze(['LOG_MISMATCH', 'TREE_HEAD_MISMATCH', 'INVALID_TREE_HEAD_SIGNATURE', 'MISSING_SIGNED_TREE_HEAD', 'SPLIT_VIEW_EQUIVOCATION']);
 function checkTreeHead({ schema, entries, signedTreeHead: head }, rootHash) {
   if (head === undefined) return;
   check(head !== null && typeof head === 'object' && head.schema === headSchemaOf(schema), 'log.signedTreeHead',
@@ -322,13 +322,22 @@ function createTransparencyLog(artifacts = [], options = {}) {
       proofPurpose: options.proofPurpose,
     });
   }
-  const wasSigned = options.existingLog?.signedTreeHead !== undefined, alerts = [];
+  const wasSigned = options.existingLog?.signedTreeHead !== undefined, alerts = [], notices = [];
   if (!signedTreeHead && wasSigned) {
     alerts.push(entryOf('TREE_HEAD_NOT_SIGNED', 'the log had a signed tree head and the new one is not signed; add --sign-key, or its receipts have no trust anchor'));
   }
   if (signedTreeHead && !wasSigned && baseEntries.length) {
     alerts.push(entryOf('EXISTING_LOG_NOT_SIGNED', 'the existing log has no signed tree head, so nothing shows whether its entries were changed or its signature was taken out; ' +
       'compare its rootHash with one you noted, because your signature now covers these entries', { count: baseEntries.length, rootHash: options.existingLog.rootHash }));
+  }
+  const relayedFrom = options.relayedFrom !== undefined ? options.relayedFrom
+    : (options.relayed === true ? 'unspecified-origin' : options.existingLog?.relayedFrom);
+  if (relayedFrom !== undefined) {
+    check(typeof relayedFrom === 'string' && relayedFrom.trim().length > 0 && relayedFrom.length <= 300,
+      'relayedFrom', 'expected a non-empty origin label or URI', 'InvalidInput');
+    notices.push(entryOf('RELAYED_ORIGIN_UNPROVEN',
+      `this log relays records from ${relayedFrom}; recordedAt reflects relay ingestion time, not first-capture time at the originating repository`,
+      { relayedFrom }));
   }
   return {
     schema: version,
@@ -338,7 +347,9 @@ function createTransparencyLog(artifacts = [], options = {}) {
     rootHash,
     entries,
     ...(signedTreeHead ? { signedTreeHead } : {}),
+    ...(relayedFrom !== undefined ? { relayedFrom } : {}),
     ...(alerts.length ? { reviewRequired: true, alerts } : {}),
+    ...(notices.length ? { notices } : {}),
     limits: limitsOf(version),
   };
 }
@@ -518,15 +529,334 @@ function verifyTransparencyReceipt(artifact, receipt, options = {}) {
   if (v2 && anchors.length && !anchors.includes('signed-tree-head')) {
     notices.push(entryOf('RECORDED_TIME_RESTS_ON_ROOT', 'a root does not say in which format its log is written, so recordedAt is only as good as the source that gave you the root; a signed tree head checked with --verify-key settles it'));
   }
-  const trusted = anchors.length > 0 && errors.length === before;
-  if (inclusion && !anchors.length && errors.length === before) {
-    fail('UNANCHORED_ROOT', 'the entry is in the tree of this receipt, but nothing says that the tree is the log you trust; ' +
-      'supply --verify-key for a signed tree head, or --root <hash> --tree-size <n> from the log operator');
-  }
   if (!v2) {
     notices.push(entryOf('RECORDED_TIME_NOT_PROTECTED', 'this log format does not cover the recorded time of an entry; only the timestamp of a signed tree head is protected'));
   }
-  return done(inclusion, trusted, anchors);
+  // Opt-in v0.20.0 multi-witness quorum & split-view checkpoint verification
+  let witnessVerification = null;
+  if (options.checkpoint !== undefined || options.compareCheckpoint !== undefined ||
+      (Array.isArray(options.witnessKeys) && options.witnessKeys.length > 0) || options.quorum !== undefined) {
+    check(options.checkpoint !== undefined, 'checkpoint',
+      'supply --checkpoint <checkpoint.json> when verifying witness cosignatures or comparing checkpoints', 'InvalidInput');
+    const cp = options.checkpoint;
+    if (!cp || typeof cp !== 'object' || cp.schema !== CHECKPOINT_SCHEMA) {
+      fail('INVALID_CHECKPOINT', 'expected an ' + CHECKPOINT_SCHEMA + ' object');
+    } else {
+      if (cp.treeSize !== receipt?.treeSize || cp.rootHash !== receipt?.rootHash) {
+        fail('CHECKPOINT_MISMATCH', 'supplied witness checkpoint treeSize or rootHash disagrees with receipt');
+      }
+      if (Array.isArray(options.witnessKeys) && options.witnessKeys.length > 0) {
+        witnessVerification = verifyWitnessQuorum(cp, {
+          witnessKeys: options.witnessKeys,
+          quorum: options.quorum ?? 1,
+          operatorKey: options.verifyKey ?? options.publicKey,
+          operatorVerificationMethod: head?.proof?.verificationMethod,
+        });
+        for (const e of witnessVerification.errors) fail(e.code, e.detail);
+        const wErrCodes = new Set(witnessVerification.errors.map(e => e.code));
+        alerts.push(...witnessVerification.alerts.filter(a => !wErrCodes.has(a.reason)));
+        notices.push(...witnessVerification.notices);
+        if (witnessVerification.quorumMet && errors.length === before) anchors.push('witness-quorum');
+      } else if (options.quorum !== undefined) {
+        fail('MISSING_WITNESS_KEYS', '--quorum requires at least one --witness-key');
+      }
+      if (options.compareCheckpoint !== undefined) {
+        const cmp = compareCheckpoints(cp, options.compareCheckpoint, {
+          consistencyProof: options.compareConsistency,
+        });
+        witnessVerification = { ...(witnessVerification || {}), comparison: cmp };
+        for (const e of cmp.errors) fail(e.code, e.detail);
+        const cErrCodes = new Set(cmp.errors.map(e => e.code));
+        alerts.push(...cmp.alerts.filter(a => !cErrCodes.has(a.reason)));
+        notices.push(...cmp.notices);
+      }
+    }
+  }
+  const finalTrusted = anchors.length > 0 && errors.length === before;
+  if (inclusion && !anchors.length && errors.length === before) {
+    fail('UNANCHORED_ROOT', 'the entry is in the tree of this receipt, but nothing says that the tree is the log you trust; ' +
+      'supply --verify-key for a signed tree head, --checkpoint with --witness-key, or --root <hash> --tree-size <n> from the log operator');
+  }
+  const out = done(inclusion, finalTrusted, anchors);
+  return witnessVerification ? { ...out, witness: witnessVerification } : out;
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in C2SP-inspired Witness Checkpoints, Cosignatures & Split-View Audit (v0.20.0)
+// Patterns from c2sp.org/tlog-checkpoint, c2sp.org/tlog-witness,
+// transparency-dev/witness, transparency-dev/tessera, and NextRxiv /reproductions.
+// ---------------------------------------------------------------------------
+
+const CHECKPOINT_SCHEMA = 'epcis/transparency-checkpoint/1.0';
+const WITNESS_LIMITS = Object.freeze([
+  'Offline witness cosignatures verify Ed25519 signatures over C2SP-formatted checkpoint notes and append-only consistency proofs against caller-supplied public keys.',
+  'An operator key that re-signs its own log as a witness is excluded from independent quorum counts (WITNESS_EQUALS_OPERATOR).',
+  'Split-view equivocation is proven whenever two checkpoints for the same origin diverge at the same treeSize or fail consistency across sizes; absence of a conflicting checkpoint does not prove none exists elsewhere.',
+]);
+
+function formatCheckpointNote(origin, treeSize, rootHash) {
+  check(typeof origin === 'string' && origin.trim().length > 0 && !/[\r\n]/.test(origin) && origin.length <= 256,
+    'origin', 'expected a single-line non-empty origin string (1..256 chars)', 'InvalidInput');
+  check(Number.isSafeInteger(treeSize) && treeSize >= 0, 'treeSize', 'expected a non-negative integer', 'InvalidInput');
+  const rootBuf = parsePrefixedDigest(rootHash, 'rootHash');
+  return `${origin.trim()}\n${treeSize}\n${rootBuf.toString('base64')}\n`;
+}
+
+function witnessCosignatureMessage(timestampSec, checkpointNote) {
+  check(Number.isSafeInteger(timestampSec) && timestampSec >= 0, 'timestampSec', 'expected a non-negative integer unix timestamp', 'InvalidInput');
+  return `cosignature/v1\ntime ${timestampSec}\n${checkpointNote}`;
+}
+
+function cosignCheckpoint(logOrCheckpoint, options = {}) {
+  const privKey = loadPrivateKey(options.privateKey ?? options.signKey);
+  const pubKey = crypto.createPublicKey(privKey);
+  const witnessMultikey = multikeyOf(pubKey);
+  const witnessName = options.witnessName ?? options.verificationMethod;
+  check(typeof witnessName === 'string' && witnessName.trim().length > 0 && witnessName.length <= 200,
+    'witnessName', 'supply --witness-name or --verification-method', 'InvalidInput');
+  const verificationMethod = options.verificationMethod ?? witnessName;
+
+  let origin, treeSize, rootHash, operatorTreeHead = null, existingCosignatures = [], relayedFrom;
+  if (logOrCheckpoint && typeof logOrCheckpoint === 'object' && logOrCheckpoint.schema === CHECKPOINT_SCHEMA) {
+    origin = options.origin ?? logOrCheckpoint.origin;
+    treeSize = logOrCheckpoint.treeSize;
+    rootHash = logOrCheckpoint.rootHash;
+    operatorTreeHead = logOrCheckpoint.signedTreeHead ?? null;
+    relayedFrom = logOrCheckpoint.relayedFrom;
+    const expectedNote = formatCheckpointNote(origin, treeSize, rootHash);
+    check(logOrCheckpoint.note === expectedNote, 'checkpoint.note', 'checkpoint note does not match origin, treeSize and rootHash', 'LOG_MISMATCH');
+    existingCosignatures = Array.isArray(logOrCheckpoint.cosignatures) ? logOrCheckpoint.cosignatures.map(c => structuredClone(c)) : [];
+  } else {
+    entryLeafHashes(logOrCheckpoint);
+    origin = options.origin;
+    check(typeof origin === 'string' && origin.trim().length > 0, 'origin', 'supply --origin <URI or log name> when creating a checkpoint from a log', 'InvalidInput');
+    treeSize = logOrCheckpoint.treeSize;
+    rootHash = logOrCheckpoint.rootHash;
+    operatorTreeHead = logOrCheckpoint.signedTreeHead ? structuredClone(logOrCheckpoint.signedTreeHead) : null;
+    relayedFrom = logOrCheckpoint.relayedFrom;
+  }
+
+  // Enforce append-only monotonicity against a witness's prior checkpoint (split-view prevention)
+  if (options.previousCheckpoint !== undefined) {
+    if (options.previousCheckpoint && typeof options.previousCheckpoint === 'object' &&
+        Number.isSafeInteger(options.previousCheckpoint.treeSize) && treeSize < options.previousCheckpoint.treeSize) {
+      throw new ProfileError('previousCheckpoint',
+        `rollback detected: new treeSize (${treeSize}) is smaller than witnessed treeSize (${options.previousCheckpoint.treeSize})`,
+        'SPLIT_VIEW_EQUIVOCATION');
+    }
+    const cmp = compareCheckpoints(options.previousCheckpoint, {
+      schema: CHECKPOINT_SCHEMA,
+      origin: origin.trim(),
+      treeSize,
+      rootHash,
+      note: formatCheckpointNote(origin, treeSize, rootHash),
+    }, { consistencyProof: options.consistencyProof });
+    if (!cmp.consistent) {
+      const code = cmp.equivocation ? 'SPLIT_VIEW_EQUIVOCATION' : (cmp.errors[0]?.code || 'CONSISTENCY_PROOF_INVALID');
+      throw new ProfileError('previousCheckpoint', cmp.errors.map(e => e.detail).join('; '), code);
+    }
+  }
+
+  const timestamp = options.timestamp === undefined
+    ? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+    : options.timestamp;
+  const timestampSec = Math.floor(Number(instant(timestamp, 'timestamp')) / 1e6);
+  const note = formatCheckpointNote(origin, treeSize, rootHash);
+  const payload = witnessCosignatureMessage(timestampSec, note);
+  const signature = crypto.sign(null, Buffer.from(payload, 'utf8'), privKey).toString('base64url');
+
+  const alerts = [];
+  if (operatorTreeHead?.proof?.verificationMethod && operatorTreeHead.proof.verificationMethod === verificationMethod) {
+    alerts.push(entryOf('WITNESS_EQUALS_OPERATOR',
+      'witness verificationMethod matches the log operator signedTreeHead; an operator cosigning its own log is not an independent witness'));
+  }
+
+  // Replace any previous signature by the same witness key, preserving distinct witnesses
+  const filtered = existingCosignatures.filter(c => c.keyFingerprint !== witnessMultikey && c.verificationMethod !== verificationMethod);
+  filtered.push({
+    witnessName: witnessName.trim(),
+    verificationMethod,
+    keyFingerprint: witnessMultikey,
+    timestamp,
+    timestampSec,
+    algorithm: 'Ed25519',
+    signature,
+  });
+
+  return {
+    schema: CHECKPOINT_SCHEMA,
+    origin: origin.trim(),
+    treeSize,
+    rootHash,
+    note,
+    ...(operatorTreeHead ? { signedTreeHead: operatorTreeHead } : {}),
+    ...(relayedFrom !== undefined ? { relayedFrom } : {}),
+    cosignatures: filtered,
+    ...(alerts.length ? { reviewRequired: true, alerts } : {}),
+    limits: [...WITNESS_LIMITS],
+  };
+}
+
+function verifyWitnessQuorum(checkpoint, options = {}) {
+  const errors = [], alerts = [], notices = [];
+  const fail = (code, detail) => errors.push({ code, detail });
+  const quorum = options.quorum === undefined ? 1 : Number(options.quorum);
+  check(Number.isSafeInteger(quorum) && quorum >= 1, 'quorum', 'expected a positive integer', 'InvalidInput');
+  const rawKeys = Array.isArray(options.witnessKeys) ? options.witnessKeys : [];
+  check(rawKeys.length > 0, 'witnessKeys', 'supply at least one witness public key', 'InvalidInput');
+
+  const trustedKeys = new Map();
+  for (const k of rawKeys) {
+    const pub = loadPublicKey(k);
+    trustedKeys.set(multikeyOf(pub), pub);
+  }
+  const operatorVm = options.operatorVerificationMethod ?? checkpoint?.signedTreeHead?.proof?.verificationMethod ?? null;
+  let operatorFp = options.operatorKey !== undefined ? multikeyOf(loadPublicKey(options.operatorKey)) : null;
+  if (operatorFp === null && typeof operatorVm === 'string' && operatorVm.startsWith('did:key:')) {
+    operatorFp = operatorVm.slice('did:key:'.length).split('#', 1)[0] || null;
+  }
+
+  if (!checkpoint || typeof checkpoint !== 'object' || checkpoint.schema !== CHECKPOINT_SCHEMA) {
+    fail('INVALID_CHECKPOINT', 'expected an ' + CHECKPOINT_SCHEMA + ' object');
+    return { valid: false, quorumMet: false, quorumRequired: quorum, verifiedIndependentCount: 0, verifiedWitnesses: [], errors, alerts: alertsFrom(errors), notices, limits: [...WITNESS_LIMITS] };
+  }
+
+  let expectedNote = null;
+  try {
+    expectedNote = formatCheckpointNote(checkpoint.origin, checkpoint.treeSize, checkpoint.rootHash);
+    if (checkpoint.note !== expectedNote) {
+      fail('CHECKPOINT_NOTE_MISMATCH', 'checkpoint.note does not match origin, treeSize and rootHash');
+    }
+  } catch (e) {
+    fail('INVALID_CHECKPOINT', e.reason || e.message);
+  }
+
+  const cosigs = Array.isArray(checkpoint.cosignatures) ? checkpoint.cosignatures : [];
+  const verifiedWitnesses = [];
+  const seenKeys = new Set();
+
+  if (expectedNote && errors.length === 0) {
+    for (let i = 0; i < cosigs.length; i++) {
+      const c = cosigs[i];
+      if (!c || typeof c !== 'object' || typeof c.signature !== 'string' || !/^[A-Za-z0-9_-]+$/.test(c.signature) ||
+          !Number.isSafeInteger(c.timestampSec) || c.timestampSec < 0) {
+        alerts.push(entryOf('INVALID_COSIGNATURE_FORMAT', `cosignatures[${i}] is malformed`));
+        continue;
+      }
+      const msgBuf = Buffer.from(witnessCosignatureMessage(c.timestampSec, expectedNote), 'utf8');
+      let sigBuf;
+      try {
+        sigBuf = Buffer.from(c.signature, 'base64url');
+        if (sigBuf.length !== 64) continue;
+      } catch {
+        continue;
+      }
+      let matchedFp = null;
+      for (const [fp, pub] of trustedKeys.entries()) {
+        if (crypto.verify(null, msgBuf, pub, sigBuf)) {
+          matchedFp = fp;
+          break;
+        }
+      }
+      if (!matchedFp) continue;
+      if (seenKeys.has(matchedFp)) continue;
+      seenKeys.add(matchedFp);
+      // Exclude operator self-cosignature from independent quorum count (NextRxiv /reproductions principle)
+      const isOperator = (operatorFp && matchedFp === operatorFp) || (operatorVm && c.verificationMethod === operatorVm);
+      if (isOperator) {
+        alerts.push(entryOf('WITNESS_EQUALS_OPERATOR',
+          `cosignature by ${c.witnessName || c.verificationMethod} uses the log operator's own key and is excluded from independent quorum`));
+        continue;
+      }
+      verifiedWitnesses.push({
+        witnessName: c.witnessName ?? null,
+        verificationMethod: c.verificationMethod ?? null,
+        keyFingerprint: matchedFp,
+        timestamp: c.timestamp ?? null,
+        timestampSec: c.timestampSec,
+      });
+    }
+  }
+
+  const quorumMet = errors.length === 0 && verifiedWitnesses.length >= quorum;
+  if (errors.length === 0 && !quorumMet) {
+    fail('WITNESS_QUORUM_NOT_MET',
+      `verified ${verifiedWitnesses.length} independent witness(es), but quorum requires ${quorum}`);
+  }
+  if (checkpoint.relayedFrom) {
+    notices.push(entryOf('RELAYED_ORIGIN_UNPROVEN',
+      `checkpoint originates from relayed log (${checkpoint.relayedFrom}); witness cosignatures bind relay state, not origin first-capture time`));
+  }
+  return {
+    valid: errors.length === 0,
+    quorumMet,
+    quorumRequired: quorum,
+    verifiedIndependentCount: verifiedWitnesses.length,
+    verifiedWitnesses,
+    errors,
+    alerts: alertsFrom(errors, alerts),
+    notices,
+    limits: [...WITNESS_LIMITS],
+  };
+}
+
+function compareCheckpoints(cpA, cpB, options = {}) {
+  const errors = [], alerts = [], notices = [];
+  const fail = (code, detail) => errors.push({ code, detail });
+  const readCp = (cp, label) => {
+    if (!cp || typeof cp !== 'object') { fail('INVALID_CHECKPOINT', `${label} must be an object`); return null; }
+    const origin = typeof cp.origin === 'string' ? cp.origin.trim() : null;
+    const size = cp.treeSize;
+    const root = cp.rootHash;
+    if (!Number.isSafeInteger(size) || size < 0 || typeof root !== 'string') {
+      fail('INVALID_CHECKPOINT', `${label} requires integer treeSize and sha256 rootHash`);
+      return null;
+    }
+    try { parsePrefixedDigest(root, `${label}.rootHash`); } catch (e) { fail('INVALID_CHECKPOINT', e.reason); return null; }
+    return { origin, treeSize: size, rootHash: root };
+  };
+  const a = readCp(cpA, 'checkpointA');
+  const b = readCp(cpB, 'checkpointB');
+  let consistent = false, equivocation = false;
+  if (a && b) {
+    if (a.origin && b.origin && a.origin !== b.origin) {
+      fail('CHECKPOINT_ORIGIN_MISMATCH', `checkpoint origins differ: "${a.origin}" vs "${b.origin}"`);
+    } else if (a.treeSize === b.treeSize) {
+      if (a.rootHash === b.rootHash) {
+        consistent = true;
+      } else {
+        equivocation = true;
+        fail('SPLIT_VIEW_EQUIVOCATION',
+          `split-view detected at treeSize=${a.treeSize}: rootHash "${a.rootHash}" conflicts with "${b.rootHash}"`);
+      }
+    } else {
+      const older = a.treeSize < b.treeSize ? a : b;
+      const newer = a.treeSize < b.treeSize ? b : a;
+      if (options.consistencyProof) {
+        const res = verifyTransparencyConsistency(older.treeSize, older.rootHash, newer.treeSize, newer.rootHash, options.consistencyProof);
+        if (res.valid && res.consistent) {
+          consistent = true;
+        } else {
+          equivocation = true;
+          fail('SPLIT_VIEW_EQUIVOCATION',
+            `consistency proof from treeSize=${older.treeSize} to ${newer.treeSize} failed (${res.errors.map(e => e.code).join(', ')})`);
+        }
+      } else {
+        fail('CONSISTENCY_PROOF_REQUIRED',
+          `checkpoints have different treeSize (${older.treeSize} vs ${newer.treeSize}); supply a consistency proof to rule out split-view`);
+      }
+    }
+  }
+  return {
+    schema: 'epcis/checkpoint-comparison/1.0',
+    valid: errors.length === 0,
+    consistent,
+    equivocation,
+    errors,
+    alerts: alertsFrom(errors, alerts),
+    notices,
+    limits: [...WITNESS_LIMITS],
+  };
 }
 
 function transparencyConsistencyProof(log, oldSize) {
@@ -590,6 +920,13 @@ module.exports = {
   buildConsistencyPath,
   verifyConsistencyPath,
   LOG_REFUSALS,
+  CHECKPOINT_SCHEMA,
+  WITNESS_LIMITS,
+  formatCheckpointNote,
+  witnessCosignatureMessage,
+  cosignCheckpoint,
+  verifyWitnessQuorum,
+  compareCheckpoints,
   createTransparencyLog,
   transparencyReceipt,
   verifyTransparencyReceipt,

@@ -25,10 +25,12 @@ const { withdrawalImpact } = require('./withdrawal.cjs');
 const { evidenceCoverage, tableReport } = require('./evidence.cjs');
 const { weightedBlastRadius, judge, checkJudgment } = require('./lineage.cjs');
 const { readKeyFile, signDataIntegrity, assessTrust, verifyArtifact, trustExitCode } = require('./signing.cjs');
+const { createBitstringStatusList } = require('./statuslist.cjs');
 const {
   LOG_REFUSALS, createTransparencyLog, transparencyReceipt, verifyTransparencyReceipt,
-  transparencyConsistencyProof, verifyTransparencyConsistency,
+  transparencyConsistencyProof, verifyTransparencyConsistency, cosignCheckpoint,
 } = require('./transparency.cjs');
+const { massBalanceAudit } = require('./mass-balance.cjs');
 const { auditUnitCodes, auditDocumentUnits, convertUnit } = require('./cbv/unit-convert.cjs');
 const { validate, reviewEmpty, documentsOf } = require('./cbv/cli.cjs');
 const { statusBasis } = require('./basis.cjs');
@@ -266,6 +268,23 @@ function maskOptions(opts) {
   };
 }
 
+function buildStatusListOptions(listFiles, listKeyFile, maxAgeRaw) {
+  const hasLists = Array.isArray(listFiles) && listFiles.length > 0;
+  if (!hasLists) {
+    check(listKeyFile === undefined && maxAgeRaw === undefined, 'status-list',
+      '--status-list-key and --max-status-age-hours require --status-list', 'InvalidInput');
+    return {};
+  }
+  const maxStatusAgeHours = maxAgeRaw === undefined ? undefined : Number(maxAgeRaw);
+  check(maxStatusAgeHours === undefined || (Number.isFinite(maxStatusAgeHours) && maxStatusAgeHours > 0),
+    'max-status-age-hours', 'expected a positive number of hours', 'InvalidInput');
+  return {
+    statusLists: listFiles.map(readReceipt),
+    ...(listKeyFile !== undefined ? { statusListKey: readKeyFile(listKeyFile, 'public') } : {}),
+    ...(maxStatusAgeHours !== undefined ? { maxStatusAgeHours } : {}),
+  };
+}
+
 function runDte(args) {
   check(args.length > 0, 'dte', names('dte'), 'InvalidInput');
   const sub = args[0];
@@ -281,6 +300,7 @@ function runDte(args) {
       id: opts.id, issuer: opts.issuer, issuerName: opts['issuer-name'],
       name: opts.name, validFrom: opts['valid-from'], validUntil: opts['valid-until'],
       untpContext: opts['untp-context'],
+      ...(opts['credential-status'] !== undefined ? { credentialStatus: readJSON(opts['credential-status']) } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       ...signingOptions(opts),
     });
@@ -301,6 +321,7 @@ function runDte(args) {
       ...(opts.envelope ? { envelope: 'source-advisory' } : {}),
       ...(opts['budget-milestones'] ? { budgetMilestones: true } : {}),
       ...(opts['status-checked'] ? { statusChecked: true } : {}),
+      ...buildStatusListOptions(reps['status-list'], opts['status-list-key'], opts['max-status-age-hours']),
       ...verifyKeyOptions(opts) });
     output(report);
     reviewLine(report.advisory || report);
@@ -359,10 +380,13 @@ function runDte(args) {
       validFrom: opts['valid-from'],
       validUntil: opts['valid-until'],
       untpContext: opts['untp-context'],
+      ...(opts['credential-status'] !== undefined ? { credentialStatus: readJSON(opts['credential-status']) } : {}),
+      ...(opts['holder-key'] !== undefined ? { holderPublicKey: readKeyFile(opts['holder-key'], 'public') } : {}),
       signKey: readKeyFile(opts['sign-key'], 'private'),
       verificationMethod: opts['verification-method'],
       ...(opts.created !== undefined ? { created: opts.created } : {}),
       ...(reps['disclose-field'] && reps['disclose-field'].length ? { discloseFields: reps['disclose-field'] } : {}),
+      ...(reps['disclose-array-field'] && reps['disclose-array-field'].length ? { discloseArrayFields: reps['disclose-array-field'] } : {}),
       ...(opts['disclose-all'] ? { discloseAll: true } : {}),
       ...(decoys !== undefined ? { decoys } : {}),
     });
@@ -378,6 +402,9 @@ function runDte(args) {
     const report = presentSdJwt(input, {
       ...(reps.reveal && reps.reveal.length ? { reveal: reps.reveal } : {}),
       ...(reps.hide && reps.hide.length ? { hide: reps.hide } : {}),
+      ...(opts['kb-sign-key'] !== undefined ? { kbSignKey: readKeyFile(opts['kb-sign-key'], 'private') } : {}),
+      ...(opts.nonce !== undefined ? { nonce: opts.nonce } : {}),
+      ...(opts.audience !== undefined ? { audience: opts.audience } : {}),
     });
     outputFile(report.file, 'sd-jwt');
     // The file is for the partner, so what is hidden is said here only. A name
@@ -402,7 +429,11 @@ function runDte(args) {
       ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
       ...(opts['key-owner'] !== undefined ? { keyOwner: opts['key-owner'] } : {}),
       ...(opts['verification-method'] !== undefined ? { expectedVerificationMethod: opts['verification-method'] } : {}),
+      ...(opts['expected-nonce'] !== undefined ? { expectedNonce: opts['expected-nonce'] } : {}),
+      ...(opts['expected-audience'] !== undefined ? { expectedAudience: opts['expected-audience'] } : {}),
+      ...(opts['require-key-binding'] ? { requireKeyBinding: true } : {}),
       ...(opts['status-checked'] ? { statusChecked: true } : {}),
+      ...buildStatusListOptions(reps['status-list'], opts['status-list-key'], opts['max-status-age-hours']),
     });
     output(report);
     reviewLine(report);
@@ -492,14 +523,45 @@ function runContracts(args) {
     return;
   }
   if (name === 'verifyArtifact') {
-    const { opts } = parseArgs(rest, accepted('contracts', name));
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     check(opts.file, 'file', 'supply --file <signed.json>', 'InvalidInput');
     check(opts['verify-key'], 'verify-key', 'supply --verify-key <pub.pem|jwk>', 'InvalidInput');
     const artifact = readReceipt(opts.file);
-    const result = verifyArtifact(artifact, { ...verifyKeyOptions(opts), ...(opts['status-checked'] ? { statusChecked: true } : {}) });
+    const result = verifyArtifact(artifact, {
+      ...verifyKeyOptions(opts),
+      ...(opts['status-checked'] ? { statusChecked: true } : {}),
+      ...buildStatusListOptions(reps['status-list'], opts['status-list-key'], opts['max-status-age-hours']),
+    });
     output(result);
     reviewLine(result);
     process.exitCode = trustExitCode(result, opts['require-authenticated']);
+    return;
+  }
+  if (name === 'createStatusList') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.id, 'id', 'supply --id <URI>', 'InvalidInput');
+    check(opts.issuer, 'issuer', 'supply --issuer <DID>', 'InvalidInput');
+    const size = numberOpt(opts, 'size');
+    const statusSize = numberOpt(opts, 'status-size');
+    const ttl = numberOpt(opts, 'ttl');
+    const revokedIndices = (reps.revoked || []).map(v => {
+      check(/^(0|[1-9]\d*)$/.test(v), 'revoked', 'expected a non-negative integer bit index', 'InvalidInput');
+      return Number(v);
+    });
+    const listDoc = createBitstringStatusList({
+      id: opts.id,
+      issuer: opts.issuer,
+      ...(opts['issuer-name'] !== undefined ? { issuerName: opts['issuer-name'] } : {}),
+      ...(opts.purpose !== undefined ? { statusPurpose: opts.purpose } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(statusSize !== undefined ? { statusSize } : {}),
+      ...(ttl !== undefined ? { ttl } : {}),
+      revokedIndices,
+      ...(opts['valid-from'] !== undefined ? { validFrom: opts['valid-from'] } : {}),
+      ...(opts['valid-until'] !== undefined ? { validUntil: opts['valid-until'] } : {}),
+      ...signingOptions(opts),
+    });
+    outputFile(listDoc, 'status list');
     return;
   }
   if (name === 'transparencyLog') {
@@ -515,12 +577,32 @@ function runContracts(args) {
         ...(existingLog !== undefined ? { existingLog } : {}),
         ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
         ...(opts['verify-key'] !== undefined ? { verifyKey: readKeyFile(opts['verify-key'], 'public') } : {}),
+        ...(opts['relayed-from'] !== undefined ? { relayedFrom: opts['relayed-from'] } : {}),
         ...signingOptions(opts),
       });
       return !empty.length ? log : { ...log, reviewRequired: true, alerts: [...(log.alerts || []),
         { reason: 'NO_EVENTS', detail: 'these entries are EPCIS documents without an event; the log holds them, and they say nothing', count: empty.length,
           examples: empty.slice(0, 5).map(i => ({ index: log.treeSize - artifacts.length + i })) }] };
     });
+    return;
+  }
+  if (name === 'witnessCheckpoint') {
+    const { opts } = parseArgs(rest, accepted('contracts', name));
+    const hasLog = opts.log !== undefined;
+    const hasCp = opts.checkpoint !== undefined;
+    check(hasLog !== hasCp, 'witnessCheckpoint', 'supply either --log or --checkpoint, not both', 'InvalidInput');
+    check(opts['witness-key'], 'witness-key', 'supply --witness-key <key.pem|jwk>', 'InvalidInput');
+    check(opts['verification-method'], 'verification-method', 'supply --verification-method <URI>', 'InvalidInput');
+    const inputDoc = hasLog ? readLog(opts.log) : readReceipt(opts.checkpoint);
+    outputLog(() => cosignCheckpoint(inputDoc, {
+      signKey: readKeyFile(opts['witness-key'], 'private'),
+      verificationMethod: opts['verification-method'],
+      ...(opts['witness-name'] !== undefined ? { witnessName: opts['witness-name'] } : {}),
+      ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
+      ...(opts.timestamp !== undefined ? { timestamp: opts.timestamp } : {}),
+      ...(opts['previous-checkpoint'] !== undefined ? { previousCheckpoint: readReceipt(opts['previous-checkpoint']) } : {}),
+      ...(opts.consistency !== undefined ? { consistencyProof: readReceipt(opts.consistency) } : {}),
+    }));
     return;
   }
   if (name === 'transparencyReceipt') {
@@ -540,7 +622,7 @@ function runContracts(args) {
     return;
   }
   if (name === 'verifyTransparency') {
-    const { opts } = parseArgs(rest, accepted('contracts', name));
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
     const inclusionMode = opts.entry !== undefined || opts.receipt !== undefined;
     const consistencyMode = opts.consistency !== undefined;
     check(inclusionMode !== consistencyMode, 'verifyTransparency',
@@ -551,16 +633,24 @@ function runContracts(args) {
         'verifyTransparency', '--old-size/--old-root/--new-size/--new-root require --consistency', 'InvalidInput');
       check(opts.entry && opts.receipt, 'verifyTransparency', 'supply both --entry and --receipt', 'InvalidInput');
       const treeSize = numberOpt(opts, 'tree-size');
+      const quorum = numberOpt(opts, 'quorum');
+      const witnessKeys = reps['witness-key'] ? reps['witness-key'].map(k => readKeyFile(k, 'public')) : undefined;
       const result = verifyTransparencyReceipt(readReceipt(opts.entry), readReceipt(opts.receipt),
         { ...(opts.root !== undefined ? { rootHash: opts.root } : {}), ...(treeSize !== undefined ? { treeSize } : {}),
+          ...(opts.checkpoint !== undefined ? { checkpoint: readReceipt(opts.checkpoint) } : {}),
+          ...(witnessKeys ? { witnessKeys } : {}),
+          ...(quorum !== undefined ? { quorum } : {}),
+          ...(opts['compare-checkpoint'] !== undefined ? { compareCheckpoint: readReceipt(opts['compare-checkpoint']) } : {}),
+          ...(opts['compare-consistency'] !== undefined ? { compareConsistency: readReceipt(opts['compare-consistency']) } : {}),
           ...verifyKeyOptions(opts) });
       output(result);
       reviewLine(result);
       process.exitCode = trustExitCode(result, opts['require-authenticated']);
       return;
     }
-    check(['verify-key', 'key-owner', 'at', 'verification-method', 'proof-purpose', 'root', 'tree-size', 'require-authenticated'].every(k => opts[k] === undefined),
-      'verifyTransparency', '--root, --tree-size, --require-authenticated and the options for a signature are only valid with --entry + --receipt', 'InvalidInput');
+    check(['verify-key', 'key-owner', 'at', 'verification-method', 'proof-purpose', 'root', 'tree-size', 'require-authenticated',
+      'checkpoint', 'quorum', 'compare-checkpoint', 'compare-consistency'].every(k => opts[k] === undefined) && !(reps['witness-key']?.length),
+      'verifyTransparency', '--root, --tree-size, --checkpoint, --witness-key, --require-authenticated and the options for a signature are only valid with --entry + --receipt', 'InvalidInput');
     const oldSize = numberOpt(opts, 'old-size');
     const newSize = numberOpt(opts, 'new-size');
     check(oldSize !== undefined && newSize !== undefined && opts['old-root'] && opts['new-root'],
@@ -624,7 +714,7 @@ function runContracts(args) {
       ...(opts['input-amount'] !== undefined ? { inputAmount: opts['input-amount'] } : {}),
       packingAmount: opts['packing-amount'],
       packingRules: opts['packing-rules'] === undefined ? undefined : readJSON(opts['packing-rules']),
-      handover: opts.handover === true, clockSkewMs: clockSkew(opts['clock-skew-ms']),
+      handover: opts.handover === true, allowSplitHandover: opts['allow-split-handover'] === true, clockSkewMs: clockSkew(opts['clock-skew-ms']),
       ...(opts['no-retracted'] ? { includeRetracted: false } : {}),
     }), opts);
     return;
@@ -804,7 +894,8 @@ function runContracts(args) {
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
     const numeric = {};
     for (const key of ['window-size', 'step', 'k', 'min-points', 'threshold', 'time-gap-factor',
-      'warmup', 'min-shift', 'scale-floor', 'target', 'defrost-fap', 'drift-threshold']) {
+      'warmup', 'min-shift', 'scale-floor', 'target', 'defrost-fap', 'drift-threshold',
+      'ea-kj', 'mkt-max', 'max-excursion-minutes']) {
       const v = numberOpt(opts, key);
       if (v !== undefined) numeric[key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v;
     }
@@ -825,6 +916,9 @@ function runContracts(args) {
       ...(opts['interval-weighted'] ? { intervalWeighted: true } : {}),
       ...(opts['periodic-defrost'] ? { periodicDefrost: true } : {}),
       ...(opts['cross-sensor-drift'] ? { crossSensorDrift: true } : {}),
+      ...(opts.mkt ? { mkt: true } : {}),
+      ...(opts['device-switch-audit'] ? { deviceSwitchAudit: true } : {}),
+      ...(opts['dq-gate'] ? { dqGate: true } : {}),
       ...(scoreBands !== undefined ? { scoreBands } : {}),
       ...(calibration !== undefined ? { calibration } : {}),
       ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
@@ -834,12 +928,31 @@ function runContracts(args) {
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
     output(result);
-    const { limitCheck, reviewRequired } = result.advisory || result;
+    const { limitCheck, thermalAudit, reviewRequired } = result.advisory || result;
     reviewLine(result.advisory || result);
     // Stated limits give a verdict; the statistical signals alone do not.
     if (limitCheck) process.exitCode = { within: 0, exceeded: 2 }[limitCheck.verdict] ?? 3;
+    if (thermalAudit && (opts['mkt-max'] !== undefined || opts['max-excursion-minutes'] !== undefined)) {
+      if (thermalAudit.verdict === 'exceeded') process.exitCode = 2;
+      else if (thermalAudit.verdict === 'incomplete' && !process.exitCode) process.exitCode = 3;
+    }
     // 2 and 3 of a verdict say already that somebody has to look.
     if (reviewRequired && opts['fail-on-review'] && !process.exitCode) process.exitCode = 2;
+    return;
+  }
+  if (name === 'massBalanceAudit') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const docs = documentsOf(readFiles(reps.file || []));
+    const tolerance = numberOpt(opts, 'tolerance');
+    const minYield = numberOpt(opts, 'min-yield');
+    const report = massBalanceAudit(docs, {
+      ...(tolerance !== undefined ? { tolerance } : {}),
+      ...(minYield !== undefined ? { minYield } : {}),
+      ...(opts['convert-units'] ? { convertUnits: true } : {}),
+      ...(opts.at !== undefined ? { at: opts.at } : {}),
+      ...(opts['as-of-record-time'] !== undefined ? { recordTime: opts['as-of-record-time'] } : {}),
+    });
+    outputReview(report, opts);
     return;
   }
   if (name === 'partnerReconcile') {
@@ -852,6 +965,7 @@ function runContracts(args) {
     const report = partnerReconcile(leftDocs, rightDocs, {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
+      ...(opts['audit-resolution'] ? { auditResolution: true } : {}),
     });
     outputReview(report, opts, x => format(x, { left: leftDocs, right: rightDocs }));
     // Without an event on both sides there was nothing to compare.
@@ -868,6 +982,7 @@ function runContracts(args) {
     const report = snapshotRevisit(beforeDocs, afterDocs, {
       ...(clockSkewSec !== undefined ? { clockSkewSec } : {}),
       ...(unitTolerance !== undefined ? { unitTolerance } : {}),
+      ...(opts['audit-resolution'] ? { auditResolution: true } : {}),
     });
     outputReview(report, opts, x => format(x, { before: beforeDocs, after: afterDocs }));
     if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;

@@ -23,5 +23,5 @@
 <text x="340" y="165.64" font-size="18" fill="#9198a1">CBV 2.0 표준 어휘</text>
 <text x="340" y="203.36" font-size="32" fill="#f0f6fc" font-weight="600">180</text>
 <text x="340" y="227.64" font-size="18" fill="#9198a1">8개 어휘군 · npm 0개</text>
-<text x="20" y="273.64" font-size="18" fill="#9198a1">v0.19.0 기준 · Node.js 22.16+ · 외부 npm 의존성 0개</text>
+<text x="20" y="273.64" font-size="18" fill="#9198a1">v0.20.0 기준 · Node.js 22.16+ · 외부 npm 의존성 0개</text>
 </svg>

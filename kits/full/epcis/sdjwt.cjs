@@ -105,6 +105,26 @@ function encodeDisclosure(salt, claimName, claimValue) {
   return toBase64Url(JSON.stringify([salt, claimName, claimValue]));
 }
 
+function encodeArrayDisclosure(salt, claimValue) {
+  check(typeof salt === 'string' && salt.length >= 16, 'salt', 'disclosure salt must be at least 16 characters', 'InvalidInput');
+  check(claimValue !== undefined, 'claimValue', 'disclosable array element value cannot be undefined', 'InvalidInput');
+  return toBase64Url(JSON.stringify([salt, claimValue]));
+}
+
+function computeSdHash(compactWithoutKb) {
+  check(typeof compactWithoutKb === 'string' && compactWithoutKb.endsWith('~'),
+    'sdJwt', 'SD-JWT input for sd_hash must end with "~" (RFC 9901 §4.3.1)', 'InvalidInput');
+  return crypto.createHash('sha256').update(compactWithoutKb, 'ascii').digest('base64url');
+}
+
+function publicKeyToEd25519Jwk(key) {
+  const pub = loadPublicKey(key);
+  const jwk = pub.export({ format: 'jwk' });
+  check(jwk && jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && typeof jwk.x === 'string',
+    'holderKey', 'expected an Ed25519 public key for cnf.jwk', 'InvalidInput');
+  return { kty: 'OKP', crv: 'Ed25519', x: jwk.x };
+}
+
 function hashDisclosure(encoded) {
   check(typeof encoded === 'string' && encoded.length > 0 && BASE64URL_RE.test(encoded),
     'disclosure', 'expected a base64url-encoded disclosure', 'InvalidInput');
@@ -122,10 +142,14 @@ function decodeDisclosure(encoded) {
     return { error: e instanceof ProfileError ? e.reason : 'disclosure is not valid strict UTF-8 JSON' };
   }
   if (Array.isArray(parsed) && parsed.length === 2) {
-    return { code: 'UNSUPPORTED_ARRAY_DISCLOSURE', error: 'a disclosure of one element of a list. RFC 9901 allows it, this tool reads disclosures of whole fields only' };
+    const [salt, claimValue] = parsed;
+    if (typeof salt !== 'string' || salt.length === 0) {
+      return { error: 'array disclosure salt must be a non-empty string' };
+    }
+    return { isArrayElement: true, salt, claimName: null, claimValue, digest: hashDisclosure(encoded), encoded };
   }
   if (!Array.isArray(parsed) || parsed.length !== 3) {
-    return { error: 'RFC 9901 object disclosure must be a 3-element array [salt, claim_name, claim_value]' };
+    return { error: 'RFC 9901 disclosure must be a 3-element object array [salt, claim_name, claim_value] or 2-element array element [salt, value]' };
   }
   const [salt, claimName, claimValue] = parsed;
   if (typeof salt !== 'string' || salt.length === 0) {
@@ -137,7 +161,7 @@ function decodeDisclosure(encoded) {
   if (FORBIDDEN_CLAIM_NAMES.has(claimName)) {
     return { error: `disclosure claim name "${claimName}" is forbidden` };
   }
-  return { salt, claimName, claimValue, digest: hashDisclosure(encoded), encoded };
+  return { isArrayElement: false, salt, claimName, claimValue, digest: hashDisclosure(encoded), encoded };
 }
 
 function checkAbsoluteUri(value, field) {
@@ -187,8 +211,18 @@ function issueSdJwt(documents, options = {}) {
       'discloseFields', 'expected valid non-forbidden field names', 'InvalidInput');
     check(!STRUCTURAL_EVENT_FIELDS.has(f), 'discloseFields', f + ' can never be hidden, so it cannot be made so. These fields are always signed in the clear: ' + ALWAYS_SHOWN, 'InvalidInput');
   }
+  const askedArrays = options.discloseArrayFields ?? [];
+  check(Array.isArray(askedArrays), 'discloseArrayFields', 'expected a list of array field names', 'InvalidInput');
+  for (const f of askedArrays) {
+    check(typeof f === 'string' && f.length > 0 && !FORBIDDEN_CLAIM_NAMES.has(f) && f !== '*' && f !== '*ext',
+      'discloseArrayFields', 'expected concrete array field names (such as epcList or quantityList)', 'InvalidInput');
+    check(!STRUCTURAL_EVENT_FIELDS.has(f), 'discloseArrayFields', f + ' can never be hidden', 'InvalidInput');
+    check(!asked.includes(f), 'discloseArrayFields', `${f} cannot be named in both --disclose-field and --disclose-array-field`, 'Conflict');
+  }
+  const arraySet = new Set(askedArrays);
   const names = options.discloseAll === true ? ['*'] : asked.length ? asked : [...DEFAULT_DISCLOSABLE_EVENT_FIELDS, '*ext'];
-  const canBeHidden = key => !STRUCTURAL_EVENT_FIELDS.has(key) && names.some(name => namesField(name, key));
+  const canBeHidden = key => !STRUCTURAL_EVENT_FIELDS.has(key) && !arraySet.has(key) && names.some(name => namesField(name, key));
+  const holderJwk = options.holderPublicKey !== undefined ? publicKeyToEd25519Jwk(options.holderPublicKey) : undefined;
 
   const decoysPerEvent = options.decoys === undefined ? 0 : Number(options.decoys);
   check(Number.isSafeInteger(decoysPerEvent) && decoysPerEvent >= 0 && decoysPerEvent <= 16,
@@ -197,6 +231,7 @@ function issueSdJwt(documents, options = {}) {
   const { credentialSubject: events, ...credential } = wrapDte(documents, {
     id: options.id, issuer: options.issuer, issuerName: options.issuerName, name: options.name,
     validFrom: options.validFrom, validUntil: options.validUntil, untpContext: options.untpContext,
+    ...(options.credentialStatus !== undefined ? { credentialStatus: options.credentialStatus } : {}),
   });
   events.forEach((ev, i) => {
     const name = RESERVED_KEY.exec(JSON.stringify(ev))?.[1];
@@ -225,7 +260,15 @@ function issueSdJwt(documents, options = {}) {
     const out = {};
     const sdDigests = [];
     for (const [key, val] of Object.entries(ev)) {
-      if (canBeHidden(key)) {
+      if (arraySet.has(key) && Array.isArray(val)) {
+        const elems = val.map((elem, arrayIndex) => {
+          const encoded = encodeArrayDisclosure(nextSalt(), elem);
+          const digest = hashDisclosure(encoded);
+          disclosures.push({ eventIndex, eventID: ev.eventID ?? null, claim: `${key}[${arrayIndex}]`, arrayField: key, arrayIndex, isArrayElement: true, digest, encoded });
+          return { '...': digest };
+        });
+        setSafeProp(out, key, elems);
+      } else if (canBeHidden(key)) {
         const encoded = encodeDisclosure(nextSalt(), key, val);
         const digest = hashDisclosure(encoded);
         sdDigests.push(digest);
@@ -260,6 +303,7 @@ function issueSdJwt(documents, options = {}) {
     iat,
     ...(nbf !== undefined ? { nbf } : {}),
     ...(exp !== undefined ? { exp } : {}),
+    ...(holderJwk !== undefined ? { cnf: { jwk: holderJwk } } : {}),
     _sd_alg: 'sha-256',
     dte: { ...credential, credentialSubject: subjectWithSd },
   };
@@ -274,13 +318,15 @@ function issueSdJwt(documents, options = {}) {
   // Never hand out what sd-verify refuses. A period that has run out can be
   // meant that way, so the signer is told, as with dte wrap. One that starts
   // later needs no word.
-  const { errors } = sdVerifyDte(compact, { publicKey: crypto.createPublicKey(privateKey), documents });
+  const { errors } = sdVerifyDte(compact, { publicKey: crypto.createPublicKey(privateKey), documents, ...(options.credentialStatus !== undefined ? { statusChecked: true } : {}) });
   const refused = errors.find(e => !['EXPIRED', 'NOT_YET_VALID', 'PROOF_FROM_FUTURE'].includes(e.code));
   if (refused) throw new ProfileError(refused.path, refused.message + '. sd-verify refuses such an SD-JWT, so none was made');
   const alerts = alertsFrom(errors.filter(e => e.code !== 'NOT_YET_VALID'));
   const idle = [...new Set(asked)].filter(name => !events.some(ev => Object.keys(ev).some(key => namesField(name, key))));
-  if (idle.length) {
-    alerts.push(entry('FIELD_IN_NO_EVENT', 'no event has these fields, so there is nothing of them to hide later. Check the spelling and the case', { count: idle.length, examples: idle.slice(0, 5) }));
+  const idleArrays = [...new Set(askedArrays)].filter(name => !events.some(ev => Array.isArray(ev[name]) && ev[name].length > 0));
+  if (idle.length || idleArrays.length) {
+    alerts.push(entry('FIELD_IN_NO_EVENT', 'no event has these fields, so there is nothing of them to hide later. Check the spelling and the case',
+      { count: idle.length + idleArrays.length, examples: [...idle, ...idleArrays].slice(0, 5) }));
   }
 
   const file = {
@@ -293,6 +339,7 @@ function issueSdJwt(documents, options = {}) {
     id: credential.id,
     issuer: credential.issuer,
     created,
+    ...(holderJwk !== undefined ? { holderJwk } : {}),
     ...(options.validFrom !== undefined ? { validFrom: options.validFrom } : {}),
     ...(options.validUntil !== undefined ? { validUntil: options.validUntil } : {}),
     compact,
@@ -328,8 +375,8 @@ function splitCompact(compact) {
   return { jws, rawDisclosures, kbJwt };
 }
 
-// Puts every disclosed field where its digest stands, as RFC 9901 section 7.1
-// describes. places has one entry for each digest: the object it stands in, the
+// Puts every disclosed field or array element where its digest stands, as RFC 9901 section 7.1
+// describes. places has one entry for each digest: the object/array it stands in, the
 // number of the event around it, and the disclosure that it lies inside of.
 function restore(payload, byDigest, err) {
   const places = new Map();
@@ -339,7 +386,35 @@ function restore(payload, byDigest, err) {
       return null;
     }
     if (Array.isArray(node)) {
-      return node.map((item, i) => visit(item, `${path}[${i}]`, path === 'dte.credentialSubject' ? i : event, inside, depth + 1));
+      const outArr = [];
+      for (let i = 0; i < node.length; i++) {
+        const item = node[i];
+        const elemPath = `${path}[${i}]`;
+        if (isPlainObject(item) && Object.hasOwn(item, '...')) {
+          const keys = Object.keys(item);
+          const digest = item['...'];
+          if (keys.length !== 1 || typeof digest !== 'string' || !BASE64URL_RE.test(digest)) {
+            err('INVALID_ARRAY_DISCLOSURE', elemPath, 'array element placeholder must be {"...": "<base64url-digest>"} with no sibling keys (RFC 9901 §4.2.4)');
+            continue;
+          }
+          if (places.has(digest)) {
+            err('DUPLICATE_SD_DIGEST', elemPath, 'the same digest stands in the payload more than once');
+            continue;
+          }
+          const found = byDigest.get(digest);
+          const fieldName = path.split('.').at(-1) || '';
+          places.set(digest, { path, arrayField: fieldName, arrayIndex: i, event, inside, isArrayElement: true, disclosed: found !== undefined });
+          if (!found) continue;
+          if (!found.isArrayElement) {
+            err('INVALID_ARRAY_DISCLOSURE', elemPath, 'array placeholder "..." cannot reference a 3-element object disclosure (RFC 9901 §7.1)');
+            continue;
+          }
+          outArr.push(visit(structuredClone(found.claimValue), elemPath, path === 'dte.credentialSubject' ? i : event, digest, depth + 1));
+        } else {
+          outArr.push(visit(item, elemPath, path === 'dte.credentialSubject' ? i : event, inside, depth + 1));
+        }
+      }
+      return outArr;
     }
     if (!isPlainObject(node)) return node;
     const at = key => (path ? `${path}.${key}` : key);
@@ -347,7 +422,7 @@ function restore(payload, byDigest, err) {
     for (const [key, value] of Object.entries(node)) {
       if (key === '_sd' || (key === '_sd_alg' && !path)) continue;
       if (key === '...') {
-        err('UNSUPPORTED_ARRAY_DISCLOSURE', path, 'one element of a list was made hideable. RFC 9901 allows it, this tool reads disclosures of whole fields only, so it cannot say what the list holds');
+        err('INVALID_ARRAY_DISCLOSURE', path, '"..." is only valid inside a JSON array element placeholder (RFC 9901 §4.2.4)');
       } else if (key === '_sd_alg' || PROTO_KEYS.has(key)) {
         err('FORBIDDEN_CLAIM_KEY', at(key), `forbidden key "${key}" in SD-JWT object`);
       } else {
@@ -370,8 +445,12 @@ function restore(payload, byDigest, err) {
         return;
       }
       const found = byDigest.get(digest);
-      places.set(digest, { path, event, inside, disclosed: found !== undefined });
+      places.set(digest, { path, event, inside, isArrayElement: false, disclosed: found !== undefined });
       if (!found) return;
+      if (found.isArrayElement) {
+        err('INVALID_DISCLOSURE', where, 'object _sd array cannot reference a 2-element array disclosure (RFC 9901 §7.1)');
+        return;
+      }
       if (Object.hasOwn(out, found.claimName)) {
         err('CLAIM_COLLISION', at(found.claimName),
           `disclosed claim "${found.claimName}" collides with an existing claim (RFC 9901 §7.1)`);
@@ -408,8 +487,8 @@ const EVENT_HASH = /^ni:\/\/\/sha-256;/i, NOT_HASHED = ['recordTime', 'certifica
  * and declared those of the hidden ones that @context names all the same.
  */
 function presentSdJwt(sdJwtInput, options = {}) {
-  const { jws, rawDisclosures, kbJwt } = splitCompact(extractCompact(sdJwtInput));
-  check(kbJwt === '', 'sdJwt', 'key-binding JWT presentations cannot be re-redacted', 'InvalidInput');
+  const { jws, rawDisclosures, kbJwt: existingKbJwt } = splitCompact(extractCompact(sdJwtInput));
+  check(existingKbJwt === '', 'sdJwt', 'key-binding JWT presentations cannot be re-redacted', 'InvalidInput');
   const jwsParts = jws.split('.');
   check(jwsParts.length === 3, 'sdJwt', 'malformed issuer JWS in SD-JWT', 'InvalidInput');
   const header = decodeStrictJsonSegment(jwsParts[0], 'header');
@@ -437,14 +516,23 @@ function presentSdJwt(sdJwtInput, options = {}) {
   const { places } = restore(payload, byDigest, (code, path, message) => { throw new ProfileError(path, message); });
   const events = Array.isArray(payload.dte?.credentialSubject) ? payload.dte.credentialSubject : [];
   for (const d of decoded) {
-    check(places.has(d.digest), 'disclosure', `the disclosure of "${d.claimName}" belongs to no signed digest, and sd-verify refuses that`, 'InvalidInput');
-    const { event, inside } = places.get(d.digest);
-    Object.assign(d, { eventIndex: event ?? null, eventID: idOf(events[event]), claim: d.claimName, parent: byDigest.get(inside) });
+    check(places.has(d.digest), 'disclosure', `the disclosure of "${d.claimName ?? 'array element'}" belongs to no signed digest, and sd-verify refuses that`, 'InvalidInput');
+    const place = places.get(d.digest);
+    const { event, inside } = place;
+    const claimLabel = d.isArrayElement ? `${place.arrayField}[${place.arrayIndex}]` : d.claimName;
+    Object.assign(d, {
+      eventIndex: event ?? null,
+      eventID: idOf(events[event]),
+      claim: claimLabel,
+      ...(d.isArrayElement ? { arrayField: place.arrayField, arrayIndex: place.arrayIndex } : {}),
+      parent: byDigest.get(inside),
+    });
   }
 
-  const matches = (selector, { eventIndex, eventID, claim }) => {
-    const after = start => selector.startsWith(start) && namesField(selector.slice(start.length), claim);
-    return namesField(selector, claim) || after(`event[${eventIndex}].`) || (!!eventID && after(eventID + '#'));
+  const matches = (selector, { eventIndex, eventID, claim, arrayField }) => {
+    const matchName = sel => namesField(sel, claim) || (arrayField !== undefined && (sel === arrayField || sel === `${arrayField}[*]`));
+    const after = start => selector.startsWith(start) && matchName(selector.slice(start.length));
+    return matchName(selector) || after(`event[${eventIndex}].`) || (!!eventID && after(eventID + '#'));
   };
   // A disclosure that lies inside of another one goes with it.
   const around = d => (d ? [d, ...around(d.parent)] : []);
@@ -454,12 +542,13 @@ function presentSdJwt(sdJwtInput, options = {}) {
   const stays = d => chosen.has(d) === hasReveal || (STRUCTURAL_EVENT_FIELDS.has(d.claim) && places.get(d.digest).path === `dte.credentialSubject[${d.eventIndex}]`);
   const kept = decoded.filter(stays), hidden = decoded.filter(d => !stays(d));
 
+  const isDisclosableArray = value => Array.isArray(value) && value.length > 0 && value.every(x => isPlainObject(x) && Object.hasOwn(x, '...'));
   // A selector that finds nothing is a typing error or a wrong belief about
   // the file. With --hide the value would leave in the clear.
   const idle = [];
   for (const selector of selectors) {
     const clear = events.flatMap((ev, i) => (!isPlainObject(ev) ? [] : Object.keys(ev)
-      .filter(key => key !== '_sd' && matches(selector, { eventIndex: i, eventID: idOf(ev), claim: key })).map(claim => ({ i, claim }))));
+      .filter(key => key !== '_sd' && !isDisclosableArray(ev[key]) && matches(selector, { eventIndex: i, eventID: idOf(ev), claim: key })).map(claim => ({ i, claim }))));
     const named = decoded.filter(d => matches(selector, d)), all = /(?:^|[.#])\*$/.test(selector);
     if (hasReveal) {
       if (!named.length && !clear.length) idle.push(selector);
@@ -503,16 +592,44 @@ function presentSdJwt(sdJwtInput, options = {}) {
   }
 
   const item = ({ eventIndex, eventID, claim, digest }) => ({ eventIndex, eventID, claim, digest });
+  const compactBase = [jws, ...kept.map(d => d.encoded), ''].join('~');
+
+  // Optional RFC 9901 §4.3 Holder Key Binding JWT (kb+jwt)
+  let kbJwt = '';
+  let keyBinding = null;
+  const wantsKb = options.kbSignKey !== undefined || options.holderKey !== undefined || options.nonce !== undefined || options.audience !== undefined;
+  if (wantsKb) {
+    const kbPriv = loadPrivateKey(options.kbSignKey ?? options.holderKey);
+    check(typeof options.nonce === 'string' && options.nonce.length > 0 && options.nonce.length <= 256,
+      'nonce', 'supply a non-empty --nonce string for kb+jwt key binding', 'InvalidInput');
+    check(typeof options.audience === 'string' && options.audience.length > 0 && options.audience.length <= 512,
+      'audience', 'supply a non-empty --audience string/URI for kb+jwt key binding', 'InvalidInput');
+    const holderPubJwk = publicKeyToEd25519Jwk(crypto.createPublicKey(kbPriv));
+    check(isPlainObject(payload.cnf?.jwk) && payload.cnf.jwk.kty === 'OKP' && payload.cnf.jwk.crv === 'Ed25519' &&
+      payload.cnf.jwk.x === holderPubJwk.x,
+      'kbSignKey', 'holder key does not match payload cnf.jwk signed by the issuer', 'InvalidInput');
+    const kbIatIso = options.kbIat === undefined ? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') : options.kbIat;
+    const kbIatSec = instantToEpochSeconds(kbIatIso, 'kbIat');
+    const sdHash = computeSdHash(compactBase);
+    const kbHeader = { alg: 'EdDSA', typ: 'kb+jwt' };
+    const kbPayload = { iat: kbIatSec, aud: options.audience, nonce: options.nonce, sd_hash: sdHash };
+    const kbInput = toBase64Url(JSON.stringify(kbHeader)) + '.' + toBase64Url(JSON.stringify(kbPayload));
+    const kbSig = crypto.sign(null, Buffer.from(kbInput, 'ascii'), kbPriv).toString('base64url');
+    kbJwt = kbInput + '.' + kbSig;
+    keyBinding = { typ: 'kb+jwt', alg: 'EdDSA', aud: options.audience, nonce: options.nonce, iat: kbIatSec, sdHash };
+  }
+
   const file = {
     schema: SD_JWT_SCHEMA,
-    format: 'rfc9901-compact',
+    format: kbJwt ? 'rfc9901-compact+kb' : 'rfc9901-compact',
     typ: header.typ,
     alg: header.alg,
     sdAlg: payload._sd_alg || 'sha-256',
     kid: typeof header.kid === 'string' ? header.kid : null,
     id: payload.jti ?? payload.dte?.id ?? null,
     issuer: payload.dte?.issuer ?? null,
-    compact: [jws, ...kept.map(d => d.encoded), ''].join('~'),
+    compact: compactBase + kbJwt,
+    ...(keyBinding ? { keyBinding } : {}),
     disclosedClaims: kept.map(item),
     summary: { retainedCount: kept.length },
     limits: [...SD_JWT_LIMITS],
@@ -543,22 +660,41 @@ const STAND_INS = {
  * digests is the number of its digests without a field. Returns the event to
  * check, and as missing what the rules ask for and nobody can see.
  */
-function withStandIns(event, digests, ext) {
+function withStandIns(event, digests, ext, redactedArrays) {
   const refusal = ev => {
     try { validateEvent(ev, ext); return null; } catch (e) {
       if (!(e instanceof ProfileError)) throw e;
       return e.reason;
     }
   };
-  const missing = digests ? refusal(event) : null;
+  const arrTotal = redactedArrays ? [...redactedArrays.values()].reduce((a, b) => a + b, 0) : 0;
+  const missing = (digests || arrTotal) ? refusal(event) : null;
   if (missing === null || !isPlainObject(event) || !Object.hasOwn(STAND_INS, event.type)) return { event };
+  // Array stand-ins may only fill fields that actually carried redacted array elements
+  const arrStandIns = Object.entries(STAND_INS[event.type]).filter(([key]) =>
+    Array.isArray(event[key]) && event[key].length === 0 && (redactedArrays?.get(key) || 0) > 0);
+  const withArrays = arrStandIns.length ? { ...event, ...Object.fromEntries(arrStandIns) } : event;
+  if (arrStandIns.length && refusal(withArrays) === null) return { event: withArrays, missing };
+  // Object stand-ins may only fill absent top-level fields when object _sd digests exist
+  if (!digests) return { event: withArrays };
   const spare = Object.entries(STAND_INS[event.type]).filter(([key]) => !Object.hasOwn(event, key));
-  const add = fields => ({ ...event, ...Object.fromEntries(fields) });
-  // One digest is one field at most, so one stand-in has to be enough for it.
+  const add = fields => ({ ...withArrays, ...Object.fromEntries(fields) });
+  // One object _sd digest is one absent field at most, so one stand-in has to be enough for it.
   const whole = (digests === 1 ? spare.map(x => add([x])) : [add(spare)]).find(ev => refusal(ev) === null);
   if (whole) return { event: whole, missing };
   // With all of them in place, dte verify names what is really wrong.
-  return { event: refusal(add(spare)) === null ? event : add(spare) };
+  return { event: refusal(add(spare)) === null ? withArrays : add(spare) };
+}
+
+function isOrderedSubsequence(sub, full) {
+  let j = 0;
+  for (let i = 0; i < sub.length; i++) {
+    const needle = canonicalJson(sub[i]);
+    while (j < full.length && canonicalJson(full[j]) !== needle) j++;
+    if (j >= full.length) return false;
+    j++;
+  }
+  return true;
 }
 
 /**
@@ -566,7 +702,7 @@ function withStandIns(event, digests, ext) {
  * event can lack as many fields of its source as it has digests without a field.
  * More than that was never signed. The fields that are always shown have to agree.
  */
-function compareDisclosedAgainstSources(dte, digests, sources, err) {
+function compareDisclosedAgainstSources(dte, digests, arrayDigests, sources, err) {
   let list;
   try {
     check(Array.isArray(sources), 'documents', 'expected a list of documents', 'InvalidInput');
@@ -581,9 +717,18 @@ function compareDisclosedAgainstSources(dte, digests, sources, err) {
   const shown = events.map(texts), whole = list.map(x => texts(x.event));
   const head = fields => JSON.stringify([...STRUCTURAL_EVENT_FIELDS].map(k => fields.get(k) ?? null));
   const alike = Map.groupBy(list.keys(), j => head(whole[j]));
+  const fieldFits = (i, j, k, text) => {
+    if (whole[j].get(k) === text) return true;
+    const arrHidden = arrayDigests[i]?.get(k) || 0;
+    if (!arrHidden) return false;
+    const sub = events[i]?.[k], full = list[j].event?.[k];
+    return Array.isArray(sub) && Array.isArray(full) &&
+      full.length >= sub.length && (full.length - sub.length) <= arrHidden &&
+      isOrderedSubsequence(sub, full);
+  };
   const fits = shown.map((fields, i) => {
     const said = [...fields];
-    return (alike.get(head(fields)) || []).filter(j => whole[j].size - fields.size <= digests[i] && said.every(([k, text]) => whole[j].get(k) === text))
+    return (alike.get(head(fields)) || []).filter(j => whole[j].size - fields.size <= digests[i] && said.every(([k, text]) => fieldFits(i, j, k, text)))
       .sort((a, b) => whole[a].size - whole[b].size);
   });
   // Events without an ID can look the same once a field is hidden. The first
@@ -596,7 +741,26 @@ function compareDisclosedAgainstSources(dte, digests, sources, err) {
     return true;
   };
   const found = events.map((_, i) => assign(i, new Set()));
-  const pairs = [...taken].sort((a, b) => a[1] - b[1]).map(([j, i]) => ({ i, ...list[j], missing: [...whole[j].keys()].filter(k => !shown[i].has(k)).sort() }));
+  const pairs = [...taken].sort((a, b) => a[1] - b[1]).map(([j, i]) => {
+    const missingFields = [...whole[j].keys()].filter(k => !shown[i].has(k)).sort();
+    let redactedArrElems = 0;
+    const redactedArrLabels = [];
+    for (const [k, arrHidden] of (arrayDigests[i] || new Map()).entries()) {
+      const sub = events[i]?.[k], full = list[j].event?.[k];
+      if (Array.isArray(sub) && Array.isArray(full) && full.length > sub.length) {
+        const diff = full.length - sub.length;
+        redactedArrElems += diff;
+        redactedArrLabels.push(`${k}[${diff} redacted]`);
+      }
+    }
+    const arrDigestTotal = [...(arrayDigests[i] || new Map()).values()].reduce((a, b) => a + b, 0);
+    return {
+      i, ...list[j],
+      missing: [...missingFields, ...redactedArrLabels],
+      missingTotal: missingFields.length + redactedArrElems,
+      digestTotal: digests[i] + arrDigestTotal,
+    };
+  });
 
   const left = new Set(list.filter((_, j) => !taken.has(j)).map(x => x.event.eventID));
   let mismatchedEvents = 0, extraEvents = 0;
@@ -631,14 +795,108 @@ function compareDisclosedAgainstSources(dte, digests, sources, err) {
     mismatchedEvents,
     extraEvents,
     omittedEvents: list.length - pairs.length,
-    redactedFieldCount: pairs.reduce((n, x) => n + x.missing.length, 0),
-    digestsBeyondSource: pairs.reduce((n, x) => n + digests[x.i] - x.missing.length, 0),
+    redactedFieldCount: pairs.reduce((n, x) => n + x.missingTotal, 0),
+    digestsBeyondSource: pairs.reduce((n, x) => n + x.digestTotal - x.missingTotal, 0),
     redactedByEvent: pairs.filter(x => x.missing.length).map(x => ({ eventIndex: x.i, eventID: x.event.eventID ?? null, redactedFields: x.missing })),
   };
 }
 
 // The claims that are read here. Others are named, because somebody signed them.
-const READ_CLAIMS = ['iss', 'jti', 'vct', 'iat', 'nbf', 'exp', 'status', 'dte'];
+const READ_CLAIMS = ['iss', 'jti', 'vct', 'iat', 'nbf', 'exp', 'cnf', 'status', 'dte'];
+
+// Verify RFC 9901 §4.3 Holder Key Binding JWT (kb+jwt) offline against claims.cnf.jwk
+function verifyKbJwt(kbJwt, compactWithoutKb, claims, now, options, err, alerts) {
+  const segs = kbJwt.split('.');
+  if (segs.length !== 3) {
+    err('INVALID_KB_JWT', 'kbJwt', 'kb+jwt must have exactly 3 dot-separated base64url segments');
+    return { status: 'invalid', nonce: null, aud: null, iat: null };
+  }
+  let kbHeader, kbPayload, kbSig;
+  try {
+    kbHeader = decodeStrictJsonSegment(segs[0], 'kbJwt.header');
+    check(isPlainObject(kbHeader), 'kbJwt.header', 'kb+jwt header must be a JSON object');
+    kbPayload = decodeStrictJsonSegment(segs[1], 'kbJwt.payload');
+    check(isPlainObject(kbPayload), 'kbJwt.payload', 'kb+jwt payload must be a JSON object');
+    kbSig = fromBase64Url(segs[2], 'kbJwt.signature');
+    check(kbSig.length === 64, 'kbJwt.signature', 'expected a 64-byte Ed25519 signature in kb+jwt');
+  } catch (e) {
+    err('INVALID_KB_JWT', 'kbJwt', e.reason || e.message);
+    return { status: 'invalid', nonce: null, aud: null, iat: null };
+  }
+
+  let ok = true;
+  if (kbHeader.alg !== 'EdDSA') { err('INVALID_KB_JWT', 'kbJwt.header.alg', `expected EdDSA, got ${said(kbHeader.alg)}`); ok = false; }
+  if (kbHeader.typ !== 'kb+jwt') { err('INVALID_KB_JWT', 'kbJwt.header.typ', `expected kb+jwt, got ${said(kbHeader.typ)}`); ok = false; }
+  if (kbHeader.crit !== undefined) { err('UNSUPPORTED_CRIT', 'kbJwt.header.crit', 'critical JWS header extensions (crit) in kb+jwt are not supported offline'); ok = false; }
+
+  // Verify holder confirmation key cnf.jwk
+  const cnfJwk = claims?.cnf?.jwk;
+  let holderKey = null;
+  if (!isPlainObject(cnfJwk) || cnfJwk.kty !== 'OKP' || cnfJwk.crv !== 'Ed25519' || typeof cnfJwk.x !== 'string') {
+    err('MISSING_HOLDER_CNF', 'cnf.jwk', 'kb+jwt requires a valid Ed25519 OKP public key in payload.cnf.jwk');
+    ok = false;
+  } else {
+    try {
+      holderKey = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: cnfJwk.x }, format: 'jwk' });
+    } catch (e) {
+      err('INVALID_HOLDER_CNF', 'cnf.jwk', 'cannot import Ed25519 key from cnf.jwk: ' + e.message);
+      ok = false;
+    }
+  }
+
+  if (holderKey) {
+    const signingInput = segs[0] + '.' + segs[1];
+    if (!crypto.verify(null, Buffer.from(signingInput, 'ascii'), holderKey, kbSig)) {
+      err('INVALID_KB_JWT_SIGNATURE', 'kbJwt.signature', 'kb+jwt Ed25519 signature does not match cnf.jwk');
+      ok = false;
+    }
+  }
+
+  // Verify sd_hash (RFC 9901 §4.3.1)
+  const expectedSdHash = computeSdHash(compactWithoutKb);
+  if (typeof kbPayload.sd_hash !== 'string' || !BASE64URL_RE.test(kbPayload.sd_hash) ||
+      kbPayload.sd_hash.length !== expectedSdHash.length ||
+      !crypto.timingSafeEqual(Buffer.from(kbPayload.sd_hash, 'ascii'), Buffer.from(expectedSdHash, 'ascii'))) {
+    err('KB_SD_HASH_MISMATCH', 'kbJwt.payload.sd_hash', 'kb+jwt sd_hash does not match the presented SD-JWT and disclosures');
+    ok = false;
+  }
+
+  // Verify iat, nonce, aud
+  if (typeof kbPayload.iat !== 'number' || !Number.isFinite(kbPayload.iat) || Math.abs(kbPayload.iat) > LAST_SECOND) {
+    err('INVALID_KB_IAT', 'kbJwt.payload.iat', 'kb+jwt requires a numeric iat claim');
+    ok = false;
+  } else if (kbPayload.iat > now + CLOCK_SKEW_SECONDS) {
+    err('KB_FROM_FUTURE', 'kbJwt.payload.iat', `kb+jwt iat is more than ${CLOCK_SKEW_SECONDS}s in the future`);
+    ok = false;
+  }
+  if (typeof kbPayload.nonce !== 'string' || !kbPayload.nonce.length) {
+    err('INVALID_KB_NONCE', 'kbJwt.payload.nonce', 'kb+jwt requires a non-empty nonce');
+    ok = false;
+  } else if (options.expectedNonce !== undefined && kbPayload.nonce !== options.expectedNonce) {
+    err('KB_NONCE_MISMATCH', 'kbJwt.payload.nonce', 'kb+jwt nonce does not match --expected-nonce');
+    ok = false;
+  }
+  if (typeof kbPayload.aud !== 'string' || !kbPayload.aud.length) {
+    err('INVALID_KB_AUD', 'kbJwt.payload.aud', 'kb+jwt requires a non-empty aud');
+    ok = false;
+  } else if (options.expectedAudience !== undefined && kbPayload.aud !== options.expectedAudience) {
+    err('KB_AUDIENCE_MISMATCH', 'kbJwt.payload.aud', 'kb+jwt aud does not match --expected-audience');
+    ok = false;
+  }
+
+  const bindingChecked = options.expectedNonce !== undefined || options.expectedAudience !== undefined;
+  if (ok && !bindingChecked) {
+    alerts.push(entry('KB_BINDING_NOT_CHECKED',
+      'kb+jwt signature and sd_hash verified, but neither --expected-nonce nor --expected-audience was checked against a fresh verifier challenge'));
+  }
+  return {
+    status: ok ? 'verified' : 'invalid',
+    bindingChecked,
+    nonce: typeof kbPayload.nonce === 'string' ? kbPayload.nonce : null,
+    aud: typeof kbPayload.aud === 'string' ? kbPayload.aud : null,
+    iat: typeof kbPayload.iat === 'number' ? kbPayload.iat : null,
+  };
+}
 
 // SD-JWT VC names its status list in another way than a W3C credential.
 const statusClaim = status => (isPlainObject(status?.status_list)
@@ -658,6 +916,9 @@ function sdVerifyDte(sdJwtInput, options = {}) {
   check(withKey || keyOwner === undefined, 'keyOwner',
     'the owner of a key can only be stated together with the key (--verify-key)', 'InvalidInput');
   if (keyOwner !== undefined) checkAbsoluteUri(keyOwner, 'keyOwner');
+  const hasStatusLists = Array.isArray(options.statusLists) && options.statusLists.length > 0;
+  check(!(hasStatusLists && options.statusChecked === true), 'statusList',
+    'supply either --status-list or --status-checked, not both', 'InvalidInput');
 
   const checkedAt = options.at === undefined ? new Date().toISOString() : options.at;
   const now = Number(moment(checkedAt, 'at')) / 1e6;
@@ -706,8 +967,10 @@ function sdVerifyDte(sdJwtInput, options = {}) {
 
   const parts = attempt(null, 'sdJwt', () => splitCompact(extractCompact(sdJwtInput)));
   if (!parts) return done();
-  if (parts.kbJwt !== '') {
-    err('UNSUPPORTED_KB_JWT', 'sdJwt', 'key-binding JWT (kb+jwt) verification is not supported offline');
+  const compactWithoutKb = [parts.jws, ...parts.rawDisclosures, ''].join('~');
+  const wantsKbCheck = options.requireKeyBinding === true || options.expectedNonce !== undefined || options.expectedAudience !== undefined;
+  if (parts.kbJwt === '' && wantsKbCheck) {
+    err('MISSING_KB_JWT', 'kbJwt', 'verifier requested key-binding verification, but SD-JWT carries no kb+jwt');
   }
 
   const jwsParts = parts.jws.split('.');
@@ -788,7 +1051,8 @@ function sdVerifyDte(sdJwtInput, options = {}) {
   if (payload) {
     for (const [digest, disc] of byDigest) {
       if (!places.has(digest)) {
-        err('UNUSED_DISCLOSURE', 'disclosures', `disclosure for claim "${disc.claimName}" does not match any _sd digest in the signed payload`);
+        const label = disc.isArrayElement ? 'array element' : `claim "${disc.claimName}"`;
+        err('UNUSED_DISCLOSURE', 'disclosures', `disclosure for ${label} does not match any _sd digest in the signed payload`);
       }
     }
     if (claims.vct !== VCT_UNTP_DTE) {
@@ -801,7 +1065,22 @@ function sdVerifyDte(sdJwtInput, options = {}) {
   const hidden = [...places.values()].filter(x => !x.disclosed);
   const outside = hidden.filter(x => x.event === undefined).length;
   const digestsIn = new Map();
-  for (const { path } of hidden) digestsIn.set(path, (digestsIn.get(path) || 0) + 1);
+  const arrayDigestsByEvent = [];
+  for (const h of hidden) {
+    if (h.isArrayElement && h.event !== undefined) {
+      if (!arrayDigestsByEvent[h.event]) arrayDigestsByEvent[h.event] = new Map();
+      const m = arrayDigestsByEvent[h.event];
+      m.set(h.arrayField, (m.get(h.arrayField) || 0) + 1);
+    } else {
+      digestsIn.set(h.path, (digestsIn.get(h.path) || 0) + 1);
+    }
+  }
+
+  // Optional RFC 9901 §4.3 kb+jwt verification
+  let keyBinding = null;
+  if (parts.kbJwt !== '') {
+    keyBinding = verifyKbJwt(parts.kbJwt, compactWithoutKb, claims, now, options, err, alerts);
+  }
 
   // The dates of the token itself. The credential states its own, and the
   // stricter one counts.
@@ -840,18 +1119,18 @@ function sdVerifyDte(sdJwtInput, options = {}) {
     try { ext = credentialContext(dte).ext; } catch (e) { if (!(e instanceof ProfileError)) throw e; /* dte verify says it below */ }
     if (events.length) {
       credential.credentialSubject = events.map((ev, i) => {
-        const { event, missing } = ext ? withStandIns(ev, digests[i], ext) : { event: ev };
+        const { event, missing } = ext ? withStandIns(ev, digests[i], ext, arrayDigestsByEvent[i]) : { event: ev };
         if (missing) unchecked.push({ path: `dte.credentialSubject[${i}]`, rule: missing });
         return event;
       });
     }
     if (statuses.length) credential.credentialStatus = statuses;
-    const seen = verifyDte(credential, { at: checkedAt, ...(options.statusChecked === true ? { statusChecked: true } : {}) });
+    const seen = verifyDte(credential, { at: checkedAt, ...(options.statusChecked === true || hasStatusLists ? { statusChecked: true } : {}) });
     validity = seen.validity;
     for (const { code, path, message } of seen.errors) err(code, path.startsWith('dte.') ? path : 'dte.' + path, message);
     alerts.push(...seen.alerts.filter(a => !seen.errors.some(e => e.code === a.reason)));
     // It takes the credential for an unsigned one, because the signature is here.
-    notices.push(...seen.notices.filter(n => !['UNSIGNED_ENVELOPE', 'FIELDS_NOT_EVALUATED'].includes(n.reason)));
+    notices.push(...seen.notices.filter(n => !['UNSIGNED_ENVELOPE', 'FIELDS_NOT_EVALUATED', ...(hasStatusLists ? ['CREDENTIAL_STATUS_STATED_BY_CALLER'] : [])].includes(n.reason)));
     const { count = 0, fields = [] } = seen.notices.find(n => n.reason === 'FIELDS_NOT_EVALUATED') || {};
     const own = [...Object.keys(claims).filter(k => !READ_CLAIMS.includes(k)).map(k => k.slice(0, 60)), ...(proof === undefined ? [] : ['dte.proof'])];
     if (own.length + count) {
@@ -901,11 +1180,30 @@ function sdVerifyDte(sdJwtInput, options = {}) {
       { count: hidden.length - outside }));
   }
 
+  // Offline W3C Bitstring Status List v1.0 evaluation (when --status-list is supplied)
+  let statusCheck = null;
+  if (statuses.length > 0 && hasStatusLists) {
+    const { verifyStatusListEntries } = require('./statuslist.cjs');
+    statusCheck = verifyStatusListEntries(statuses, options.statusLists, {
+      at: checkedAt,
+      verifyKey: options.statusListKey ?? options.verifyKey ?? options.publicKey,
+      keyOwner: options.statusListKeyOwner ?? keyOwner,
+      credentialIssuer: claims?.iss ?? dte?.issuer?.id ?? null,
+      maxStatusAgeHours: options.maxStatusAgeHours,
+      allowDifferentStatusIssuer: options.allowDifferentStatusIssuer,
+    });
+    for (const e of statusCheck.errors) err(e.code, 'credentialStatus', e.detail);
+    alerts.push(...statusCheck.alerts);
+    notices.push(...statusCheck.notices);
+  } else if (hasStatusLists && !statuses.length) {
+    notices.push(entry('STATUS_LIST_UNUSED', 'a status list was supplied, but this SD-JWT declares no credentialStatus or status claim'));
+  }
+
   // Optional source document comparison
   const sources = options.documents ?? options.sourceDocuments;
   let comparison;
   if (sources !== undefined && dte) {
-    comparison = compareDisclosedAgainstSources(dte, digests, sources, err);
+    comparison = compareDisclosedAgainstSources(dte, digests, arrayDigestsByEvent, sources, err);
   }
   const content = comparison === undefined ? 'not-checked'
     : (comparison === null || comparison.mismatchedEvents || comparison.extraEvents) ? 'differs'
@@ -923,9 +1221,11 @@ function sdVerifyDte(sdJwtInput, options = {}) {
     alerts.push(entry('SOURCE_SUBSET', 'source events that are not included in the credential', { count: comparison.omittedEvents }));
   }
 
+  const statusAuthenticated = !statuses.length || options.statusChecked === true || (statusCheck !== null && statusCheck.authenticated === true);
+  const kbAuthenticated = keyBinding === null || (keyBinding.status === 'verified' && keyBinding.bindingChecked === true);
   const valid = errors.length === 0;
   return done({
-    authenticated: valid && signature === 'verified' && !outside && (!statuses.length || options.statusChecked === true) &&
+    authenticated: valid && signature === 'verified' && !outside && statusAuthenticated && kbAuthenticated &&
       ['current', 'not-stated'].includes(validity.status) &&
       signer === 'matches-issuer',
     signature,
@@ -938,6 +1238,8 @@ function sdVerifyDte(sdJwtInput, options = {}) {
     disclosedCount: places.size - hidden.length,
     redactedCount: hidden.length,
     reconstructed: valid ? dte : null,
+    ...(keyBinding ? { keyBinding } : {}),
+    ...(statusCheck ? { statusCheck } : {}),
     ...(comparison ? { sourceComparison: comparison } : {}),
   });
 }
@@ -950,6 +1252,8 @@ module.exports = {
   DEFAULT_DISCLOSABLE_EVENT_FIELDS,
   SD_JWT_LIMITS,
   encodeDisclosure,
+  encodeArrayDisclosure,
+  computeSdHash,
   hashDisclosure,
   decodeDisclosure,
   issueSdJwt,
