@@ -298,6 +298,42 @@ test('B2: verifyUntp validates signed DPP and DCC offline with Ed25519, status l
   assert.equal(retDppRes.crossCheck.productMatched, false);
   assert.ok(retDppRes.errors.some(e => e.code === 'DTE_PRODUCT_NOT_FOUND'));
 
+  // Wrapped DTE with custom @context extension prefix still cross-checks cleanly against DPP & fails closed in auditLinkset when mismatched or retracted
+  const r7Ext = structuredClone(R7);
+  r7Ext['@context'] = [...r7Ext['@context'], { ext: 'https://example.org/ext/' }];
+  r7Ext.epcisBody.eventList[0]['ext:batch'] = 'B-42';
+  const dteWithExt = wrapDte([r7Ext], {
+    id: 'https://example.org/credentials/dte-ext',
+    issuer: 'did:web:example.org',
+    issuerName: 'Example Issuer',
+  });
+  const dppExtRes = verifyUntp(unsignedNoStatus, { dteDocuments: [dteWithExt] });
+  assert.equal(dppExtRes.valid, true);
+  assert.equal(dppExtRes.crossCheck.productMatched, true);
+
+  const lsWithDte = auditLinkset({
+    linkset: [{
+      anchor: 'https://id.gs1.org/01/09520123456788/21/7777',
+      'https://ref.gs1.org/voc/traceability': [{ href: dteWithExt.id }],
+    }],
+  }, { credentials: [dteWithExt] });
+  assert.equal(lsWithDte.valid, false);
+  assert.ok(lsWithDte.findings.some(f => f.code === 'LINKED_CREDENTIAL_ANCHOR_MISMATCH'));
+
+  const retractedDte = wrapDte([retractedDoc], {
+    id: 'https://example.org/credentials/dte-retracted',
+    issuer: 'did:web:example.org',
+    issuerName: 'Example Issuer',
+  });
+  const lsRetractedDte = auditLinkset({
+    linkset: [{
+      anchor: PROD_1001,
+      'https://ref.gs1.org/voc/traceability': [{ href: retractedDte.id }],
+    }],
+  }, { credentials: [retractedDte] });
+  assert.equal(lsRetractedDte.valid, false);
+  assert.ok(lsRetractedDte.findings.some(f => f.code === 'LINKED_CREDENTIAL_ANCHOR_MISMATCH'));
+
   // DCC cross-checked against DPP
   const rawDcc = {
     '@context': [
@@ -463,6 +499,15 @@ test('B2: CBV 2.1 (draft) Event Hash comparison leaves CBV 2.0 untouched and det
   assert.equal(cmpCurie.cbv20.unsupported, true);
   assert.ok(cmpCurie.differences.includes('expanded_curie'));
   assert.ok(cmpCurie.differences.includes('cbv20_unsupported'));
+
+  // quantityList[].epcClass CURIE also expands in CBV 2.1
+  const qtyCurieEv = {
+    type: 'ObjectEvent', eventTime: '2026-12-16T13:00:00.000Z', eventTimeZoneOffset: '+00:00',
+    action: 'OBSERVE', bizStep: 'shipping',
+    quantityList: [{ epcClass: 'ext:lot-1', quantity: 5, uom: 'KGM' }],
+  };
+  const h21Qty = eventHashCbv21(qtyCurieEv, ext);
+  assert.ok(h21Qty.cbv21BehaviorsTriggered.includes('expanded_curie'));
 
   // CLI hash default (2.0) vs --cbv-version 2.1 vs --cbv-version compare
   const hDefault = runCli('hash', '--file', R7_FILE, '--index', '5');

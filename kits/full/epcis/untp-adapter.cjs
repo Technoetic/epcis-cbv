@@ -94,8 +94,10 @@ function collectDteIdsAndGoods(dteDocs) {
     if (doc?.id) credentialIds.add(doc.id);
     if (doc?.credentialSubject) {
       const evs = extractEvents(doc);
+      const ctxArr = Array.isArray(doc['@context']) ? doc['@context'] : [];
+      const extObj = ctxArr.find(item => item !== null && typeof item === 'object' && !Array.isArray(item));
       epcisDocs.push({
-        '@context': [CANONICAL],
+        '@context': extObj ? [CANONICAL, structuredClone(extObj)] : [CANONICAL],
         type: 'EPCISDocument',
         schemaVersion: '2.0',
         creationDate: '2026-01-01T00:00:00Z',
@@ -401,13 +403,18 @@ function buildLinkset(entries) {
 
 function credentialSubjectKeys(cred) {
   const keys = new Set();
-  if (!cred || typeof cred !== 'object') return keys;
+  let recognized = false;
+  if (!cred || typeof cred !== 'object') return { recognized, keys };
   const types = [].concat(cred.type || []);
   const sub = cred.credentialSubject;
   if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
-    if (typeof sub.product?.id === 'string') keys.add(keyOf(sub.product.id));
-    if (Array.isArray(sub.assessment)) {
-      for (const a of sub.assessment) {
+    if (sub.product !== undefined || types.includes('DigitalProductPassport')) {
+      recognized = true;
+      if (typeof sub.product?.id === 'string') keys.add(keyOf(sub.product.id));
+    }
+    if (Array.isArray(sub.assessment) || types.includes('DigitalConformityCredential')) {
+      recognized = true;
+      for (const a of Array.isArray(sub.assessment) ? sub.assessment : []) {
         for (const prod of Array.isArray(a?.assessedProduct) ? a.assessedProduct : []) {
           const pid = typeof prod === 'string' ? prod : prod?.id;
           if (typeof pid === 'string') keys.add(keyOf(pid));
@@ -415,12 +422,13 @@ function credentialSubjectKeys(cred) {
       }
     }
   } else if (types.includes('DigitalTraceabilityEvent') && Array.isArray(sub)) {
+    recognized = true;
     try {
       const { goodsKeys } = collectDteIdsAndGoods([cred]);
       for (const k of goodsKeys) keys.add(k);
-    } catch { /* invalid DTE subject reported separately if verified via dte verify */ }
+    } catch { /* recognized DTE with unreadable subject fails closed via empty keys */ }
   }
-  return keys;
+  return { recognized, keys };
 }
 
 function validAbsoluteUri(value, path) {
@@ -517,8 +525,8 @@ function auditLinkset(doc, options = {}) {
         if (credentials.length > 0 && credById.has(t.href)) {
           matchedCredentials++;
           const c = credById.get(t.href);
-          const keys = credentialSubjectKeys(c);
-          if (anchorValid && keys.size > 0 && !keys.has(keyOf(ctxObj.anchor))) {
+          const info = credentialSubjectKeys(c);
+          if (anchorValid && info.recognized && !info.keys.has(keyOf(ctxObj.anchor))) {
             addFinding('error', 'LINKED_CREDENTIAL_ANCHOR_MISMATCH', tp + '.href',
               `linked credential subjects do not match linkset anchor (${ctxObj.anchor})`);
           }
@@ -577,7 +585,7 @@ const HIDDEN21 = /[\ufeff\u0085\u001c-\u001f]/, BLANK21 = /[\s\u0085\u001c-\u001
 const KEY_SHAPE21 = /\/(?:00\/\d{18}|01\/(?:\d{8}|\d{12,14})|(?:253|255)\/\d{13}[^/]*|402\/\d{17}|41[47]\/\d{13}|8003\/\d{14}[^/]*|8006\/\d{18}|801[78]\/\d{18})(?:\/|$)/;
 const LITERAL21 = /%(?:21|2[789ABC]|3[ABD])/;
 const IRI_FIELDS21 = new Set([
-  'id', 'deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules',
+  'id', 'epcClass', 'deviceID', 'deviceMetadata', 'rawData', 'dataProcessingMethod', 'bizRules',
   'microorganism', 'chemicalSubstance', 'uriValue', 'coordinateReferenceSystem',
 ]);
 

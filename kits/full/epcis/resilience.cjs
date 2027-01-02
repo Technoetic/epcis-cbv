@@ -17,7 +17,7 @@ const { check, ProfileError, uri, instant, CANONICAL } = require('./profile.cjs'
 const { history } = require('./history.cjs');
 const { foldState } = require('./fold.cjs');
 const { trace } = require('./trace.cjs');
-const { assertions, withID } = require('./eventid.cjs');
+const { assertions, withID, oneSpelling } = require('./eventid.cjs');
 const { entry } = require('./signing.cjs');
 
 const FUTURE_INVARIANCE_SCHEMA = 'epcis/future-invariance/1.0';
@@ -216,7 +216,8 @@ function omitEventById(documents, targetId, idIndex) {
       const resolvedId = meta ? meta.eventID : withID(ev).eventID;
       if (!ev.errorDeclaration && resolvedId === targetId) continue;
       if (ev.errorDeclaration && Array.isArray(ev.errorDeclaration.correctiveEventIDs)) {
-        const remaining = ev.errorDeclaration.correctiveEventIDs.filter(id => id !== targetId);
+        const targetCanonical = oneSpelling(targetId);
+        const remaining = ev.errorDeclaration.correctiveEventIDs.filter(id => oneSpelling(id) !== targetCanonical);
         if (remaining.length !== ev.errorDeclaration.correctiveEventIDs.length) {
           if (remaining.length > 0) ev.errorDeclaration.correctiveEventIDs = remaining;
           else delete ev.errorDeclaration.correctiveEventIDs;

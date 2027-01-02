@@ -424,21 +424,22 @@ test('A2: resilienceAudit identifies single-point-of-failure events on R7 trace 
   assert.ok(noIdReport.summary.singlePointsOfFailure >= 3);
   assert.ok(noIdReport.bottlenecks.some(b => b.role === 'transformation'));
 
-  // Omitting an unrelated corrective event does not falsely crash trace as a 100% SPOF
+  // Omitting an unrelated corrective event (including uppercase NI: spelling in correctiveEventIDs) does not falsely crash trace
   const withUnrelatedCorr = structuredClone(R7);
   const badId = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab709901';
-  const fixId = 'urn:uuid:1324bc58-04d9-4a70-8e21-b198ab709902';
+  const fixId = 'ni:///sha-256;' + 'a'.repeat(64) + '?ver=CBV2.0';
+  const fixIdUpper = 'NI:///SHA-256;' + 'A'.repeat(64) + '?ver=CBV2.0';
   const unrelatedEv = {
     type: 'ObjectEvent', eventID: badId, eventTime: '2026-12-16T12:00:00+09:00', eventTimeZoneOffset: '+09:00',
     action: 'OBSERVE', bizStep: 'inspecting', epcList: ['https://id.gs1.org/01/09520123456788/21/OTHER1'],
   };
   withUnrelatedCorr.epcisBody.eventList.push(
     unrelatedEv,
-    { ...unrelatedEv, errorDeclaration: { declarationTime: '2026-12-16T12:05:00+09:00', reason: 'incorrect_data', correctiveEventIDs: [fixId] } },
+    { ...unrelatedEv, errorDeclaration: { declarationTime: '2026-12-16T12:05:00+09:00', reason: 'incorrect_data', correctiveEventIDs: [fixIdUpper] } },
     { ...unrelatedEv, eventID: fixId, eventTime: '2026-12-16T12:06:00+09:00' },
   );
   const corrReport = resilienceAudit([withUnrelatedCorr], { root: R7_LOT, topK: 20 });
-  const fixImpact = corrReport.allImpacts.find(x => x.eventID === fixId);
+  const fixImpact = corrReport.allImpacts.find(x => x.eventID.toLowerCase() === fixId.toLowerCase());
   assert.ok(fixImpact);
   assert.equal(fixImpact.isSinglePointOfFailure, false);
   assert.equal(fixImpact.degradationRatio, 0);
