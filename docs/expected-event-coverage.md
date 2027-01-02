@@ -94,5 +94,6 @@ node scripts/epcis.cjs contracts expectedEventCoverage --manifest coverage.json 
 - 오류 선언은 원래 기록으로 세지 않습니다. 정정까지 적용한 상태를 보려면 `fold`를 쓰세요.
 - `coverage`는 기대 건수에 대한 비율이고 1을 넘지 않습니다. 확인하지 못한 것이 있거나 기대 건수가 0이나 `null`이면 `null`입니다.
 - 결과에 사건의 내용은 싣지 않습니다.
+- **완전성 센서스와 증분 델타 (`--completeness-census`, `--prior-report`, v0.21.0)**: `--completeness-census`를 붙이면 `completenessCensus` 블록이 추가되어 6개 상태(`present`, `missing`, `ambiguous`, `not_expected`, `unread`, `not_known`)별 비율(`statusDistribution`)과 공장별(`byPlant`)·업무 단계별(`byBizStep`) 집계 요약을 함께 보고합니다. 이전 실행 결과를 `--prior-report prev.json`으로 넘기면 `incrementalDelta`(`recordsBefore`, `recordsAfter`, `recordsAdded`, `scopesResolved`, `scopesRegressed`)를 계산합니다. 옵션을 생략하면 기존 출력과 같습니다.
 
 기대한 것과 본 것을 따로 두는 생각은 천문학의 [선택 함수와 완전성 연구](https://arxiv.org/abs/2111.04127)와 [ANTARES 사건 중계기](https://arxiv.org/abs/2011.12385)에서 얻었습니다. 방법을 옮겨 쓴 것은 아니며 EPCIS 적합성의 근거도 아닙니다.

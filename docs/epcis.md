@@ -609,3 +609,58 @@ node scripts/epcis.cjs contracts validationReceipt --file kits/full/examples/epc
 - 결과 전체는 결과 엔티티의 `prov:value`에 글자로 들어 있습니다. 읽어서 `JSON.parse`하면 옵션 없이 낸 결과와 같습니다. `tool:digest`는 그 결과의 해시입니다.
 - 같은 문서는 어느 기록에서나 이름이 같습니다. 여러 기록을 합치면 같은 문서에서 나온 결과가 한 문서로 이어집니다.
 - PROV-JSON은 2013년에 W3C에 제출된 형식이고 W3C 권고안은 아닙니다. 필드의 뜻은 권고안인 [PROV-DM](https://www.w3.org/TR/prov-dm/)에 있습니다. 확인한 것은 [참고문헌](references.md#evidence-v0170)에 적었습니다.
+- v0.21.0부터 `sensorTraceAnomaly --format prov-json`도 지원하며, `sensorMetadata`/`sensorReport`의 기기(`deviceID`)와 교정·처리 메타데이터를 `prov:Agent`/`prov:Entity`로 함께 기록합니다.
+
+<a id="challenge"></a>
+### 비신뢰 내보내기 챌린지 검증과 다중 검증기 교차 행렬 (v0.21.0)
+
+거래처가 보낸 검증 기록(receipt)과 문서를 검증자 측이 먼저 고정한 규칙·파일·가정 허용 목록과 대조하고, 독립 검증기 보고서(Python SHACL, PostgreSQL 17 재현 등)의 합의와 쿼럼을 점검합니다.
+
+```sh
+node scripts/epcis.cjs contracts createChallenge --id https://example.org/challenges/r7-check --profile compatible > challenge.json
+node scripts/epcis.cjs contracts validationReceipt --file kits/full/examples/epcis/r7.json --profile compatible > receipt-r7.json
+node scripts/epcis.cjs contracts verifyChallenge --challenge challenge.json --receipt receipt-r7.json --file kits/full/examples/epcis/r7.json
+```
+
+- **`createChallenge`**: 현재 `RULE_FILES` 해시(`pinnedRuleset`), 선택적 `--packing-rules`·`--shacl-shapes`·`--context-allowlist` 해시, 명시적 `--permit-assumption` 허용 목록과 허용오차 상한(`--max-clock-skew-ms`, `--max-unit-tolerance`, `--max-mass-tolerance`), 필수 검증기 목록(`--require-verifier`, `--quorum`)을 봉인(`specDigest`)합니다.
+- **`verifyChallenge`**: 챌린지 봉인 위조(`CHALLENGE_SEAL_MISMATCH`), 규칙 드리프트(`RULESET_DRIFT`), 핀 파일 불일치(`PINNED_FILE_MISMATCH`), 미허용 완화(`UNPERMITTED_ASSUMPTION`), 상한 초과(`ASSUMPTION_CAP_EXCEEDED`), 검증기 불일치(`VERIFIER_DISAGREEMENT`)를 종료 코드 `2`로 차단하고, 필수 외부 보고서 누락 시 미완료(`complete: false`, 종료 코드 `3`)로 보고합니다. 결과에는 항상 `semanticBoundary.notAnswered`(실물 이동·규제 인증·교정 진위·원장 외 누락은 답하지 않음)가 포함됩니다.
+
+<a id="resilience"></a>
+### 이중시점 미래 섭동 누수 검증과 단일 사건 삭제 회복력 감사 (v0.21.0)
+
+기준 시점 이후에 들어온 사건이나 오류 선언이 과거 시점 상태(`foldState`)에 누수되지 않는지 증명하고, 개별 사건 하나가 누락될 때 추적 결과가 무너지는 단일 장애점(`SINGLE_POINT_OF_FAILURE`)을 찾습니다.
+
+```sh
+node scripts/epcis.cjs fold --file kits/full/examples/epcis/r7.json --at 2026-12-16T13:10:00+09:00 --verify-leak-free
+node scripts/epcis.cjs contracts resilienceAudit --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7
+```
+
+- **`fold --verify-leak-free`**: `--at` 또는 `--as-of-record-time` 기준 이후 시각의 합성 `ObjectEvent`, `TransformationEvent`, `ErrorDeclaration`을 주입해 다시 접었을 때 `stateDigest`와 `effectiveEventIDs`가 바이트 단위로 불변인지(`leakFree: true`) 확인합니다. 누수가 발견되면 종료 코드 `2`로 끝납니다.
+- **`contracts resilienceAudit`**: 유효 사건을 하나씩 제거(leave-one-out)하며 `shippedLost`, `producedLost`, `degradationRatio`, `resilienceScore`를 산출하고 병목 사건을 순위화합니다. `--at`/`--as-of-record-time`과 `--verify-leak-free`를 함께 주면 미래 섭동 누수 검증도 같이 실행합니다.
+
+<a id="ocel2"></a>
+### OCEL 2.0 JSON 내보내기와 구조 건강 린터 (v0.21.0)
+
+로컬 EPCIS 2.0 이력을 표준 [OCEL 2.0](https://www.ocel-standard.org/) JSON으로 결정론적 투영하고, OCEL 2.0 로그 파일의 구조 무결성을 오프라인 점검합니다.
+
+```sh
+node scripts/epcis.cjs contracts exportOcel2 --file kits/full/examples/epcis/r7.json > r7.ocel.json
+node scripts/epcis.cjs contracts auditOcel2 --file r7.ocel.json
+```
+
+- **`exportOcel2`**: `objectTypes`, `eventTypes`, `objects`(시계열 속성 스냅샷 및 `AggregationEvent`/`AssociationEvent`/`TransformationEvent`에서 파생한 O2O 관계), `events`(의미 한정자 포함 E2O 관계)를 생성합니다. `--at`, `--as-of-record-time`, `--include-retracted`를 지원합니다.
+- **`auditOcel2`**: 중복 ID·유형, 미선언 유형·속성, 고아 E2O/O2O 참조, O2O 자기 참조 및 방향성 순환(`O2O_CYCLE`), 잘못되거나 비단조적인 타임스탬프, 빈 E2O 관계를 검사합니다. 구조 오류 시 종료 코드 `2`, 빈 로그 시 `3`입니다.
+
+<a id="partition-cutover"></a>
+### PostgreSQL 17 파티션 타일링 컷오버 증명·CBV 2.1 해시 대조·완전성 센서스 (v0.21.0)
+
+- **`contracts partitionCutoverAudit --manifest partitions.json`**: 라이브 DB 접속이나 스키마 변경 없이 파티션 인벤토리 JSON(`epcis/partition-inventory/1.0`)에서 구간 무공백·무중복 타일링(`chunkRangesTileDomain`), `DEFAULT` 파티션 0행(`defaultPartitionEmpty`), 파티션별 `sourceRows === targetRows` 및 선택적 체크섬 일치, `flipOk`·`flipBasis`, 그리고 선택적 `priorSnapshot` 증분 델타를 오프라인 검증합니다. 조건을 하나라도 어기면 종료 코드 `2`입니다.
+- **`hash --cbv-version 2.0|2.1|compare`**: 기본 CBV 2.0 해시(`hash.cjs`)를 바꾸지 않고 `--cbv-version 2.1` 또는 `--cbv-version compare`로 `openepcis-event-hash-generator` `CbvBehavior` 기준 CBV 2.1 초안 정규화 차이(`inline_user_extensions`, `sensor_element_list_wrapper`, `expanded_curie`)를 비교합니다.
+- **`statusBasis --completeness-census` & `expectedEventCoverage --completeness-census`**: 6단계 근거 층위 비율(`basisShares`), 직접/추론 운영 상태 분해, 상태별 비율 및 공장·업무 단계 롤업과 `--prior-report` 증분 델타를 옵트인으로 추가합니다.
+
+```sh
+node scripts/epcis.cjs hash --file kits/full/examples/epcis/r7.json --index 5 --cbv-version compare
+node scripts/epcis.cjs contracts statusBasis --file kits/full/examples/epcis/r7.json --root https://id.gs1.org/01/09520123456795/10/R7 --completeness-census
+```
+
+상세 출처와 한계는 [참고문헌](references.md#evidence-v0210)에 있습니다.

@@ -1,9 +1,10 @@
 'use strict';
 
+const fs = require('node:fs');
 const { clockSkew } = require('./packing.cjs');
 const path = require('node:path');
 const { check, ProfileError } = require('./profile.cjs');
-const { MAX_RECEIPT_BYTES, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine } = require('./input.cjs');
+const { MAX_BYTES, MAX_RECEIPT_BYTES, readJSON, readReceipt, readSdJwtInput, receiptText, reviewLine } = require('./input.cjs');
 const { history } = require('./history.cjs');
 const { queryInFull, withID } = require('./eventid.cjs');
 const { foldState } = require('./fold.cjs');
@@ -31,6 +32,11 @@ const {
   transparencyConsistencyProof, verifyTransparencyConsistency, cosignCheckpoint,
 } = require('./transparency.cjs');
 const { massBalanceAudit } = require('./mass-balance.cjs');
+const { createChallenge, verifyChallenge } = require('./challenge.cjs');
+const { verifyFutureInvariance, resilienceAudit } = require('./resilience.cjs');
+const { exportOcel2, auditOcel2 } = require('./ocel.cjs');
+const { verifyUntp, auditLinkset } = require('./untp-adapter.cjs');
+const { partitionCutoverAudit } = require('./partition-audit.cjs');
 const { auditUnitCodes, auditDocumentUnits, convertUnit } = require('./cbv/unit-convert.cjs');
 const { validate, reviewEmpty, documentsOf } = require('./cbv/cli.cjs');
 const { statusBasis } = require('./basis.cjs');
@@ -89,6 +95,21 @@ function readLog(file) {
     if (e.code !== 'TooLarge') throw e;
     throw new ProfileError(e.path, path.basename(file) + ' is larger than ' + MAX_RECEIPT_BYTES / 1024 / 1024 + ' MiB, so this tool cannot read this log. ' + NEXT_LOG, 'TooLarge');
   }
+}
+
+function readBoundedText(file) {
+  check(typeof file === 'string' && file.length > 0, 'file', 'supply a local file path', 'InvalidInput');
+  let stat;
+  try { stat = fs.lstatSync(file); } catch {
+    throw new ProfileError(file, 'file not found', 'InvalidInput');
+  }
+  check(stat.isFile(), 'file', 'expected a regular file', 'InvalidInput');
+  check(stat.size <= MAX_BYTES, 'file',
+    path.basename(file) + ' exceeds ' + (MAX_BYTES / 1024 / 1024) + ' MiB limit', 'TooLarge');
+  const bytes = fs.readFileSync(file);
+  check(bytes.length <= MAX_BYTES, 'file', 'file exceeds size limit', 'TooLarge');
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new ProfileError('file', 'invalid UTF-8', 'InvalidInput'); }
 }
 
 function readFiles(files, min = 1, max = 16, read = readJSON) {
@@ -222,6 +243,19 @@ function runFold(args) {
     unresolvedDetails: folded.bitemporal.unresolvedDetails,
     absentOriginalDetails: folded.bitemporal.absentOriginalDetails,
   };
+  if (opts['verify-leak-free']) {
+    const invariance = verifyFutureInvariance(docs, {
+      eventTime: opts.at,
+      recordTime: opts['as-of-record-time'],
+      ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}),
+    });
+    report.futureInvariance = invariance;
+    if (!invariance.leakFree) {
+      report.reviewRequired = true;
+      report.alerts.push(...invariance.alerts);
+      process.exitCode = 2;
+    }
+  }
   output(report);
   reviewLine(report);
   if (folded.unresolved.length || folded.absentOriginals.length) process.exitCode = 2;
@@ -466,7 +500,10 @@ function runContracts(args) {
         throw error;
       }
     });
-    const report = require('./coverage.cjs').expectedEventCoverage(manifest, files.map(x => x.doc));
+    const report = require('./coverage.cjs').expectedEventCoverage(manifest, files.map(x => x.doc), {
+      ...(opts['completeness-census'] ? { completenessCensus: true } : {}),
+      ...(opts['prior-report'] !== undefined ? { priorReport: readReceipt(opts['prior-report']) } : {}),
+    });
     output(report);
     reviewEmpty(files);
     if (report.findings.length) process.exitCode = 2;
@@ -716,6 +753,7 @@ function runContracts(args) {
       packingRules: opts['packing-rules'] === undefined ? undefined : readJSON(opts['packing-rules']),
       handover: opts.handover === true, allowSplitHandover: opts['allow-split-handover'] === true, clockSkewMs: clockSkew(opts['clock-skew-ms']),
       ...(opts['no-retracted'] ? { includeRetracted: false } : {}),
+      ...(opts['completeness-census'] ? { completenessCensus: true } : {}),
     }), opts);
     return;
   }
@@ -889,6 +927,7 @@ function runContracts(args) {
   }
   if (name === 'sensorTraceAnomaly') {
     const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const format = formatOf(opts, 'sensorTraceAnomaly');
     const docs = documentsOf(readFiles(reps.file || []));
     const window = (opts['ge-event-time'] || opts['lt-event-time'])
       ? { ge: opts['ge-event-time'], lt: opts['lt-event-time'] } : undefined;
@@ -904,11 +943,15 @@ function runContracts(args) {
       scoreBands = { high: numberOpt(opts, 'score-band-high'), medium: numberOpt(opts, 'score-band-medium') };
     }
     const calibration = opts.calibration ? readJSON(opts.calibration) : undefined;
+    const knownAnomalies = opts['known-anomalies'] ? readJSON(opts['known-anomalies']) : undefined;
     const limits = { min: numberOpt(opts, 'min'), max: numberOpt(opts, 'max') };
     const result = sensorTraceAnomaly(docs, {
       root: opts.root, window,
       distance: opts.distance, normalize: opts.normalize,
       ...(opts.method !== undefined ? { method: opts.method } : {}),
+      ...(opts.objective !== undefined ? { objective: opts.objective } : {}),
+      ...(opts['evidence-attribution'] ? { evidenceAttribution: true } : {}),
+      ...(knownAnomalies !== undefined ? { knownAnomalies } : {}),
       ...numeric, limits, measurement: opts.measurement, component: opts.component, uom: opts.uom,
       ...(reps['baseline-from'] ? { baselineFrom: documentsOf(readFiles(reps['baseline-from'])) } : {}),
       ...(opts.classify ? { classify: true } : {}),
@@ -927,7 +970,9 @@ function runContracts(args) {
         ? { fold: { eventTime: opts.at, recordTime: opts['as-of-record-time'],
           ...(opts['content-key-order'] ? { contentKeyOrder: true } : {}) } } : {}),
     });
-    output(result);
+    output(opts.format === 'prov-json'
+      ? toProvJson(result, { kind: 'sensorTraceAnomaly', documents: { input: docs }, includeInstrumentProvenance: true, sensorDocuments: docs })
+      : format(result));
     const { limitCheck, thermalAudit, reviewRequired } = result.advisory || result;
     reviewLine(result.advisory || result);
     // Stated limits give a verdict; the statistical signals alone do not.
@@ -986,6 +1031,129 @@ function runContracts(args) {
     });
     outputReview(report, opts, x => format(x, { before: beforeDocs, after: afterDocs }));
     if (report.alerts.some(x => x.reason === 'NO_EVENTS')) process.exitCode = 3;
+    return;
+  }
+  if (name === 'createChallenge') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.id, 'id', 'supply --id <URI>', 'InvalidInput');
+    const pinnedFiles = {};
+    if (opts['packing-rules'] !== undefined) pinnedFiles.packingRules = readJSON(opts['packing-rules']);
+    if (opts['shacl-shapes'] !== undefined) pinnedFiles.shaclShapes = readBoundedText(opts['shacl-shapes']);
+    if (opts['context-allowlist'] !== undefined) pinnedFiles.contextAllowlist = readJSON(opts['context-allowlist']);
+    const assumptionCaps = {};
+    for (const [flag, key] of [['max-clock-skew-ms', 'maxClockSkewMs'], ['max-unit-tolerance', 'maxUnitTolerance'], ['max-mass-tolerance', 'maxMassTolerance']]) {
+      const v = numberOpt(opts, flag);
+      if (v !== undefined) assumptionCaps[key] = v;
+    }
+    const quorum = numberOpt(opts, 'quorum');
+    const spec = createChallenge({
+      id: opts.id,
+      ...(opts.profile !== undefined ? { profile: opts.profile } : {}),
+      ...(opts.created !== undefined ? { created: opts.created } : {}),
+      ...(Object.keys(pinnedFiles).length ? { pinnedFiles } : {}),
+      ...(reps['permit-assumption'] ? { permittedAssumptions: reps['permit-assumption'] } : {}),
+      ...(Object.keys(assumptionCaps).length ? { assumptionCaps } : {}),
+      ...(reps['require-verifier'] ? { requiredVerifiers: reps['require-verifier'] } : {}),
+      ...(quorum !== undefined ? { quorum } : {}),
+    });
+    outputFile(spec, 'challenge spec');
+    return;
+  }
+  if (name === 'verifyChallenge') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.challenge, 'challenge', 'supply --challenge <challenge.json>', 'InvalidInput');
+    const spec = readReceipt(opts.challenge);
+    const submittedFiles = {};
+    if (opts['packing-rules'] !== undefined) submittedFiles.packingRules = readJSON(opts['packing-rules']);
+    if (opts['shacl-shapes'] !== undefined) submittedFiles.shaclShapes = readBoundedText(opts['shacl-shapes']);
+    const documents = reps.file ? documentsOf(readFiles(reps.file)) : undefined;
+    const verifierReports = reps['verifier-report'] ? reps['verifier-report'].map(readReceipt) : [];
+    const result = verifyChallenge(spec, {
+      ...(opts.receipt !== undefined ? { receipt: readReceipt(opts.receipt) } : {}),
+      ...(documents !== undefined ? { documents } : {}),
+      ...(Object.keys(submittedFiles).length ? { submittedFiles } : {}),
+      ...(opts.assumptions !== undefined ? { declaredAssumptions: readJSON(opts.assumptions) } : {}),
+      verifierReports,
+      ...verifyKeyOptions(opts),
+    });
+    outputReview(result, opts);
+    if (!result.valid) process.exitCode = 2;
+    else if (!result.complete) process.exitCode = 3;
+    return;
+  }
+  if (name === 'resilienceAudit') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.root, 'root', 'supply --root <URI>', 'InvalidInput');
+    const docs = documentsOf(readFiles(reps.file || []));
+    const topK = numberOpt(opts, 'top-k');
+    const report = resilienceAudit(docs, {
+      root: opts.root,
+      ...(opts.at !== undefined ? { at: opts.at } : {}),
+      ...(opts['as-of-record-time'] !== undefined ? { recordTime: opts['as-of-record-time'] } : {}),
+      ...(opts['verify-leak-free'] ? { verifyLeakFree: true } : {}),
+      ...(topK !== undefined ? { topK } : {}),
+    });
+    outputReview(report, opts);
+    if (report.futureInvariance && !report.futureInvariance.leakFree) process.exitCode = 2;
+    return;
+  }
+  if (name === 'exportOcel2') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    const files = readFiles(reps.file || []);
+    const ocel = exportOcel2(files.map(x => x.doc), {
+      ...(opts.at !== undefined ? { at: opts.at } : {}),
+      ...(opts['as-of-record-time'] !== undefined ? { recordTime: opts['as-of-record-time'] } : {}),
+      ...(opts['include-retracted'] ? { includeRetracted: true } : {}),
+    });
+    output(ocel);
+    reviewEmpty(files);
+    return;
+  }
+  if (name === 'auditOcel2') {
+    const { opts } = parseArgs(rest, accepted('contracts', name));
+    check(opts.file, 'file', 'supply --file <log.ocel.json>', 'InvalidInput');
+    const report = auditOcel2(readReceipt(opts.file));
+    outputReview(report, opts);
+    if (!report.valid) process.exitCode = 2;
+    else if (report.summary.events === 0) process.exitCode = 3;
+    return;
+  }
+  if (name === 'verifyUntp') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.file, 'file', 'supply --file <credential.json>', 'InvalidInput');
+    const cred = readReceipt(opts.file);
+    const dteDocuments = reps.dte && reps.dte.length ? reps.dte.map(readDocumentOrEnvelope) : undefined;
+    const dpp = opts.dpp !== undefined ? readReceipt(opts.dpp) : undefined;
+    const report = verifyUntp(cred, {
+      ...(dteDocuments !== undefined ? { dteDocuments } : {}),
+      ...(dpp !== undefined ? { dpp } : {}),
+      ...(opts['status-checked'] ? { statusChecked: true } : {}),
+      ...buildStatusListOptions(reps['status-list'], opts['status-list-key'], opts['max-status-age-hours']),
+      ...verifyKeyOptions(opts),
+    });
+    outputReview(report, opts);
+    const trustCode = trustExitCode(report, opts['require-authenticated']);
+    if (trustCode) process.exitCode = trustCode;
+    return;
+  }
+  if (name === 'auditLinkset') {
+    const { opts, reps } = parseArgs(rest, accepted('contracts', name));
+    check(opts.file, 'file', 'supply --file <linkset.json>', 'InvalidInput');
+    const credentials = reps.credential && reps.credential.length ? reps.credential.map(readReceipt) : [];
+    const report = auditLinkset(readReceipt(opts.file), {
+      credentials,
+      ...(opts['allow-http'] ? { allowHttp: true } : {}),
+    });
+    outputReview(report, opts);
+    if (!report.valid) process.exitCode = 2;
+    return;
+  }
+  if (name === 'partitionCutoverAudit') {
+    const { opts } = parseArgs(rest, accepted('contracts', name));
+    check(opts.manifest, 'manifest', 'supply --manifest <partitions.json>', 'InvalidInput');
+    const report = partitionCutoverAudit(readJSON(opts.manifest));
+    outputReview(report, opts);
+    if (!report.flipOk) process.exitCode = 2;
     return;
   }
   throw new ProfileError('contracts', 'unknown contract: ' + name + ' (see: epcis contracts --help)', 'InvalidInput');

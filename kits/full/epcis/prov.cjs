@@ -73,7 +73,53 @@ function summary(artifact) {
       ...reasonsOf(artifact.alerts),
     } };
   }
+  if (schema === 'epcis/sensor-trace-anomaly/1.0' || schema === 'epcis/sensor-trace-anomaly/2.0-source-advisory') {
+    const body = artifact.advisory || artifact;
+    return { says: {
+      'tool:method': body.parameters?.method,
+      'tool:seriesCount': Array.isArray(body.series) ? body.series.length : 0,
+      'tool:anomalyCount': Array.isArray(body.anomalies) ? body.anomalies.length : 0,
+      'tool:limitVerdict': body.limitCheck?.verdict,
+      'tool:thermalVerdict': body.thermalAudit?.verdict,
+      'tool:reviewRequired': Boolean(body.reviewRequired),
+      ...reasonsOf(body.alerts),
+    } };
+  }
   return { says: {} };
+}
+
+function collectSensorInstruments(documents) {
+  const instruments = new Map();
+  for (const doc of documents || []) {
+    const list = doc?.epcisBody?.eventList ?? doc?.epcisBody?.queryResults?.resultsBody?.eventList ?? [];
+    for (const ev of list) {
+      for (const se of ev?.sensorElementList || []) {
+        const meta = se?.sensorMetadata || {};
+        const add = (deviceID, rec) => {
+          if (!deviceID) return;
+          const prev = instruments.get(deviceID) || { deviceID };
+          instruments.set(deviceID, {
+            deviceID,
+            deviceMetadata: rec.deviceMetadata ?? prev.deviceMetadata ?? null,
+            dataProcessingMethod: rec.dataProcessingMethod ?? prev.dataProcessingMethod ?? null,
+            bizRules: rec.bizRules ?? prev.bizRules ?? null,
+          });
+        };
+        if (meta.deviceID) add(meta.deviceID, meta);
+        for (const sr of se?.sensorReport || []) {
+          const did = sr.deviceID || meta.deviceID;
+          if (did) {
+            add(did, {
+              deviceMetadata: sr.deviceMetadata ?? meta.deviceMetadata,
+              dataProcessingMethod: sr.dataProcessingMethod ?? meta.dataProcessingMethod,
+              bizRules: sr.bizRules ?? meta.bizRules,
+            });
+          }
+        }
+      }
+    }
+  }
+  return [...instruments.values()].sort((a, b) => (a.deviceID < b.deviceID ? -1 : a.deviceID > b.deviceID ? 1 : 0));
 }
 
 /**
@@ -120,6 +166,33 @@ function toProvJson(artifact, options = {}) {
     const signer = 'tool:signer_' + part(digestOf(proof.verificationMethod));
     record.agent[signer] = { 'tool:verificationMethod': proof.verificationMethod };
     record.wasAssociatedWith['_:signed'] = stated({ 'prov:activity': activity, 'prov:agent': signer, 'prov:role': 'signer', 'tool:cryptosuite': proof.cryptosuite });
+  }
+
+  if (options.includeInstrumentProvenance === true || Array.isArray(options.sensorDocuments)) {
+    const srcDocs = Array.isArray(options.sensorDocuments)
+      ? options.sensorDocuments
+      : Object.values(options.documents || {}).flat();
+    const instruments = collectSensorInstruments(srcDocs);
+    instruments.forEach((inst, idx) => {
+      const idKey = 'tool:instrument_' + part(digestOf(inst.deviceID));
+      record.agent[idKey] = stated({
+        'prov:type': { $: 'prov:Agent', type: 'xsd:QName' },
+        'tool:deviceID': inst.deviceID,
+        'tool:deviceMetadata': inst.deviceMetadata,
+        'tool:dataProcessingMethod': inst.dataProcessingMethod,
+        'tool:bizRules': inst.bizRules,
+      });
+      record.wasAssociatedWith['_:instrument_' + idx] = {
+        'prov:activity': activity,
+        'prov:agent': idKey,
+        'prov:role': 'sensor-instrument',
+      };
+      if (inst.deviceMetadata) {
+        const calKey = 'tool:calibration_' + part(digestOf(inst.deviceMetadata));
+        record.entity[calKey] = { 'prov:label': 'Sensor calibration or device metadata', 'tool:uri': inst.deviceMetadata };
+        record.used['_:cal_' + idx] = { 'prov:activity': activity, 'prov:entity': calKey, 'prov:role': 'calibration-metadata' };
+      }
+    });
   }
 
   record.entity[result] = stated({ 'prov:type': kind, 'tool:schema': artifact.schema, 'tool:digest': digest, ...says, 'prov:value': JSON.stringify(artifact) });

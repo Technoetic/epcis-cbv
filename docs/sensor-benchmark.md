@@ -258,3 +258,17 @@ node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/ep
 - **미관측 공백 중도절단 가드 (`MKT_GAP_CENSORED`)**: `timeGapFactor`를 초과하는 미관측 공백은 절대 선형 보간하지 않고 제외하며, 공백이 존재하면 `--mkt-max`를 넘지 않아도 `verdict: "within"` 대신 `incomplete`(종료 코드 3)로 보류합니다. MKT는 만성적 일탈 구간의 허용이나 규제 안정성 인증을 대체하지 않습니다.
 - **기기 교체 불연속·드리프트 발산 감사 (`--device-switch-audit`)**: 동일 측정 유형 내에서 `deviceID`가 바뀌는 전환 경계의 중앙값 단계 불연속(`DEVICE_SWITCH_STEP_DISCONTINUITY`)과 동시 가동 겹침 구간의 Theil-Sen 기울기 발산(`DEVICE_SWITCH_DRIFT_DIVERGENCE`)을 점검합니다. 호환 단위(`CEL`↔`FAH` 등)는 `unit-convert.cjs`로 자동 환산해 단위 전환에 따른 오경보를 줄입니다.
 - **보조 데이터 품질 스트림 게이트 (`--dq-gate`)**: `sensorReport.exception`(`ALARM_CONDITION`, `ERROR_CONDITION`)과 교정 메타데이터 누락 건수를 집계해 `dqGate`와 `SENSOR_DQ_FLAGGED_EPOCHS` 경고로 분리합니다. 근거 문헌은 [참고문헌](references.md#evidence-v0200)에 있습니다.
+
+<a id="v0210-attribution"></a>
+## v0.21.0 의사결정 목적 프리셋, 이상 근거 귀속, 계측기 출처 PROV-JSON
+
+모두 옵트인 옵션이며, 생략하면 `sensorTraceAnomaly` 기본 출력은 v0.20.0과 같습니다.
+
+```sh
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --method focus-online --objective alert --evidence-attribution
+node scripts/epcis.cjs contracts sensorTraceAnomaly --file kits/full/examples/epcis/cold-chain-series.json --format prov-json
+```
+
+- **의사결정 목적 프리셋 (`--objective alert|segment|score`)**: `alert`(조기 경보 우선), `segment`(구간 경계 국소화 우선), `score`(연속 심각도 순위화 우선)에 따라 `--threshold`를 생략했을 때만 보수적 프리셋 임계값을 적용하고 `decisionObjective` 블록에 선택 근거를 기록합니다. `--threshold`를 직접 주면 사용자가 지정한 값이 우선합니다.
+- **규칙별 근거 귀속·기지 이상 대조 (`--evidence-attribution`, `--known-anomalies`)**: 모든 탐지 이상 항목에 `evidenceAttribution` (`rule`, `value`, `threshold`, `baseline`, `score`, `unit`, `events`)과 최상위 `attributionSummary`를 첨부합니다. `--known-anomalies known.json`을 넘기면 이미 검토한 이상(`knownMatched`)과 신규 이상(`novelCount`)을 구분합니다.
+- **계측기·교정 출처 PROV-JSON (`--format prov-json`)**: `sensorTraceAnomaly` 결과를 W3C PROV-JSON으로 내보내면서 `sensorMetadata`/`sensorReport`의 `deviceID`, `deviceMetadata`, `dataProcessingMethod`, `bizRules`를 `prov:Agent`(`tool:instrument_*`)와 `prov:Entity`(`tool:calibration_*`) 노드로 연결합니다. 근거 문헌은 [참고문헌](references.md#evidence-v0210)에 있습니다.

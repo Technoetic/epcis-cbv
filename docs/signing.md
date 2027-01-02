@@ -305,3 +305,19 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 - v0.17.0에서 `sd-disclose`로 만든 파일을 이미 보냈다면 [v0.18.0 안내](releases/v0.18.0.md#v0170-options)를 읽으세요. 가린 필드의 이름과 개수가 파일에 적혀 있었습니다.
 
 쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0200)에 있습니다.
+
+<a id="untp-dpp-dcc"></a>
+## 오프라인 UNTP DPP/DCC 및 RFC 9264 Linkset 점검 (v0.21.0)
+
+DTE뿐 아니라 UNTP `DigitalProductPassport`(DPP), `DigitalConformityCredential`(DCC), 그리고 UNTP Identity Resolver / GS1 Digital Link용 RFC 9264 `application/linkset+json` 문서도 네트워크 호출 없이 오프라인에서 구조·서명·교차 연결을 검증할 수 있습니다.
+
+<!-- verify-docs: skip needs your own DPP, DCC or linkset JSON files -->
+```sh
+node scripts/epcis.cjs contracts verifyUntp --file dpp.json --dte credential.json --verify-key ../my-keys/signing-key.pub.pem --key-owner did:web:example.org --require-authenticated
+node scripts/epcis.cjs contracts verifyUntp --file dcc.json --dpp dpp.json --status-list status-list.json --verify-key ../my-keys/signing-key.pub.pem --key-owner did:web:example.org
+node scripts/epcis.cjs contracts auditLinkset --file linkset.json --credential dpp.json --fail-on-review
+```
+
+- **`contracts verifyUntp`**: W3C VC v2·UNTP 컨텍스트, `issuer` DID, 유효 기간, `eddsa-jcs-2022` 서명 및 오프라인 `--status-list`를 검사합니다. DPP에서는 `product.id`(GS1 Digital Link 검사숫자 포함), `granularityLevel`(`item|batch|model`), `materialsProvenance[].massFraction` 합계(1.0 초과 거부), `conformityClaim`, 그리고 `--dte`로 넘긴 오프라인 DTE/EPCIS 사건과의 제품·추적 링크 일치를 확인합니다. DCC에서는 `assessment[]` 구조와 `--dpp` 제품 일치를 점검합니다.
+- **`contracts auditLinkset`**: RFC 9264 `{ linkset: [...] }` 구조, 앵커 URI 프래그먼트 금지, GS1 Digital Link 앵커 검증, 비암호화 `http://` 경고(`--allow-http`로 완화 가능), 중복 `href` 및 `--credential` 교차 일치를 오프라인 감사합니다.
+- **한계**: 원격 DID 문서, 외부 리졸버 엔드포인트, 공인 적합성 인증기관(CAB) 조회를 수행하지 않으며, 법적 제품 적합성 인증이 아닙니다. 근거 문헌은 [참고문헌](references.md#evidence-v0210)에 있습니다.

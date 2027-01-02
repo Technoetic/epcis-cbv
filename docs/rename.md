@@ -1,6 +1,6 @@
 # EPCIS & CBV 설치와 이전
 
-이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.20.0](releases/v0.20.0.md)입니다.
+이 문서는 플러그인을 설치하고, 새 버전으로 올리고, 지우는 방법과 옛 이름 `pg-traceability`에서 옮기는 방법을 설명합니다. 현재 버전은 [v0.21.0](releases/v0.21.0.md)입니다.
 
 | 지금 상태 | 볼 곳 |
 |---|---|
@@ -31,7 +31,7 @@ claude plugin list
 ### Codex
 
 ```text
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.20.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.21.0
 codex plugin add epcis@epcis-local
 codex plugin list
 ```
@@ -40,7 +40,7 @@ codex plugin list
 
 ### Antigravity CLI
 
-[epcis-0.20.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.20.0/epcis-0.20.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
+[epcis-0.21.0.zip](https://github.com/Technoetic/EPCIS-CBV/releases/download/v0.21.0/epcis-0.21.0.zip)을 풀고 그 폴더에서 실행합니다. 저장소를 복제한 폴더도 됩니다.
 
 ```text
 agy plugin install .
@@ -64,7 +64,7 @@ claude plugin update epcis@epcis-local
 
 ```text
 codex plugin marketplace remove epcis-local
-codex plugin marketplace add Technoetic/EPCIS-CBV@v0.20.0
+codex plugin marketplace add Technoetic/EPCIS-CBV@v0.21.0
 codex plugin add epcis@epcis-local
 ```
 
@@ -74,10 +74,12 @@ codex plugin add epcis@epcis-local
 
 ```text
 git fetch origin --tags
-git checkout v0.20.0
+git checkout v0.21.0
 ```
 
 ### 옛 버전에서 올릴 때 달라지는 결과
+
+**v0.20.0**에서 v0.21.0으로 올리면 기본 출력, 기존 검증 기록 규칙 해시(`RULE_FILES`), PostgreSQL 17 스키마는 달라지지 않습니다. 새 기능은 모두 옵트인이며 자세한 내용은 [v0.21.0 안내](releases/v0.21.0.md#exit-codes)에 있습니다.
 
 **v0.19.0**에서 v0.20.0으로 올리면 기본 출력과 PostgreSQL 17 스키마는 달라지지 않습니다. 새 기능은 모두 옵트인입니다. RFC 9901 SD-JWT 배열 원소 공개와 보유자 `kb+jwt`를 미지원 오류 코드로 다루던 자동화만 [v0.20.0 안내](releases/v0.20.0.md#exit-codes)를 확인하세요.
 
