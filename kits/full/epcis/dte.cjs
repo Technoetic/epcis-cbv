@@ -157,6 +157,12 @@ function wrapDte(documents, options = {}) {
     check(from === null || until >= from, 'validUntil', 'validUntil precedes validFrom', 'InvalidInput');
     credential.validUntil = options.validUntil;
   }
+  if (options.credentialStatus !== undefined) {
+    const items = Array.isArray(options.credentialStatus) ? options.credentialStatus : [options.credentialStatus];
+    check(items.length > 0 && items.every(x => x !== null && typeof x === 'object' && !Array.isArray(x)),
+      'credentialStatus', 'expected a credentialStatus object or non-empty array of objects', 'InvalidInput');
+    credential.credentialStatus = structuredClone(options.credentialStatus);
+  }
   if (options.proof !== undefined) {
     check(options.proof !== null && typeof options.proof === 'object' && !Array.isArray(options.proof),
       'proof', 'expected a proof object', 'InvalidInput');
@@ -385,8 +391,14 @@ function verifyDte(credential, options = {}) {
   } else if (signature === 'not-checked') {
     warn('PROOF_NOT_VERIFIED', 'proof', 'a signature is present and was not checked; check it with --verify-key');
   }
-  const places = { EXPIRED: 'validUntil', NOT_YET_VALID: 'validFrom', SIGNER_NOT_ISSUER: 'issuer.id' };
-  for (const e of trust.errors) if (!proofErrors.includes(e)) err(e.code, places[e.code] || 'proof', e.detail);
+  const places = { EXPIRED: 'validUntil', NOT_YET_VALID: 'validFrom', SIGNER_NOT_ISSUER: 'issuer.id',
+    CREDENTIAL_REVOKED: 'credentialStatus', CREDENTIAL_SUSPENDED: 'credentialStatus' };
+  for (const e of trust.errors) {
+    if (!proofErrors.includes(e)) {
+      const at = places[e.code] || (e.code.startsWith('STATUS_') ? 'credentialStatus' : 'proof');
+      err(e.code, at, e.detail);
+    }
+  }
 
   const valid = errors.length === 0;
   const verified = signature === 'verified';
@@ -414,6 +426,7 @@ function verifyDte(credential, options = {}) {
     issuer: credential?.issuer ?? null,
     id: credential?.id ?? null,
     proof: proofSummary,
+    ...(trust.statusCheck ? { statusCheck: trust.statusCheck } : {}),
     ...(verification ? { keyTrustCaveat: SIGNING_LIMITS[0] } : {}),
     ...(comparison ? { sourceComparison: comparison } : {}),
   };

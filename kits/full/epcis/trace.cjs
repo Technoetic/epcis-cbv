@@ -2207,7 +2207,7 @@ function trace(h, root, at, options = {}) {
   }
   const packingAmounts = packing.relevant(affected, notYet, alerts);
   const clock = options.clockSkewMs ? clockSensitivity(events, moves, look, reading, alerts, options) : null;
-  const handover = options.handover ? handoverOf(flow, alerts, options.disclosure === true) : null;
+  const handover = options.handover ? handoverOf(flow, alerts, { full: options.disclosure === true, allowSplitHandover: options.allowSplitHandover === true }) : null;
   const finished = merge(alerts);
   // A step outside the standard may mean that goods left. That is a question
   // only about goods of which the documents do not say what became of them.

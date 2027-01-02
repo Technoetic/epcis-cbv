@@ -597,12 +597,35 @@ function assessTrust(document, options = {}) {
 
   // The issuer withdraws a credential through this member and nowhere else.
   const statuses = [].concat(source.credentialStatus ?? []).filter(x => x !== null);
-  const statusOpen = statuses.length > 0 && options.statusChecked !== true;
-  if (statusOpen) {
-    alerts.push(entry('CREDENTIAL_STATUS_NOT_CHECKED', 'the issuer can revoke or suspend this credential at the address below, and this tool looks nothing up; look there, then say so with --status-checked',
-      { count: statuses.length, statuses: statuses.slice(0, 3).map(statusOf) }));
-  } else if (statuses.length) {
-    notices.push(entry('CREDENTIAL_STATUS_STATED_BY_CALLER', 'the caller has said that the status of this credential was looked up', { count: statuses.length }));
+  const hasStatusLists = Array.isArray(options.statusLists) && options.statusLists.length > 0;
+  check(!(hasStatusLists && options.statusChecked === true), 'statusList',
+    'supply either --status-list or --status-checked, not both', 'InvalidInput');
+  let statusCheck = null;
+  let statusOpen = false;
+  if (statuses.length > 0 && hasStatusLists) {
+    const { verifyStatusListEntries } = require('./statuslist.cjs');
+    statusCheck = verifyStatusListEntries(statuses, options.statusLists, {
+      at: checkedAt,
+      verifyKey: options.statusListKey ?? options.verifyKey ?? options.publicKey,
+      keyOwner: options.statusListKeyOwner ?? keyOwner,
+      credentialIssuer: issuerOf(source),
+      maxStatusAgeHours: options.maxStatusAgeHours,
+      allowDifferentStatusIssuer: options.allowDifferentStatusIssuer,
+    });
+    errors.push(...statusCheck.errors);
+    alerts.push(...statusCheck.alerts);
+    notices.push(...statusCheck.notices);
+    if (!statusCheck.authenticated) statusOpen = true;
+  } else {
+    statusOpen = statuses.length > 0 && options.statusChecked !== true;
+    if (statusOpen) {
+      alerts.push(entry('CREDENTIAL_STATUS_NOT_CHECKED', 'the issuer can revoke or suspend this credential at the address below, and this tool looks nothing up; look there, then say so with --status-checked',
+        { count: statuses.length, statuses: statuses.slice(0, 3).map(statusOf) }));
+    } else if (statuses.length) {
+      notices.push(entry('CREDENTIAL_STATUS_STATED_BY_CALLER', 'the caller has said that the status of this credential was looked up', { count: statuses.length }));
+    } else if (hasStatusLists) {
+      notices.push(entry('STATUS_LIST_UNUSED', 'a status list was supplied, but this file declares no credentialStatus entry'));
+    }
   }
   const unevaluated = notEvaluated(source, picked.proof);
   if (unevaluated.length) {
@@ -633,6 +656,7 @@ function assessTrust(document, options = {}) {
   const authenticated = verified && errors.length === 0 && !oddPurpose && !proofCheck.unsignedContexts && !statusOpen &&
     ['current', 'not-stated'].includes(status) && signer.startsWith('matches-');
   return { signature, validity, signer, keyOwner: keyOwner ?? null, authenticated,
+    ...(statusCheck ? { statusCheck } : {}),
     errors, alerts, notices, verification: proofCheck };
 }
 

@@ -2,7 +2,14 @@
 
 최신 버전부터 적었습니다. 자세한 내용은 버전 제목의 릴리스 안내에 있습니다. 설치한 플러그인을 올리는 방법은 [설치와 이전](rename.md#update)을 보세요.
 
-**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0, v0.18.0, v0.18.1, v0.18.2, v0.18.3, v0.19.0**입니다. PostgreSQL 17 스키마는 v0.6.0부터 v0.17.0까지 바뀌지 않았고, v0.18.0에서 Full 키트의 스키마가 바뀌었습니다. v0.18.1부터 v0.19.0까지는 스키마를 바꾸지 않습니다.
+**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0, v0.18.0, v0.18.1, v0.18.2, v0.18.3, v0.19.0**입니다. PostgreSQL 17 스키마는 v0.6.0부터 v0.17.0까지 바뀌지 않았고, v0.18.0에서 Full 키트의 스키마가 바뀌었습니다. v0.18.1부터 v0.20.0까지는 스키마를 바꾸지 않습니다.
+
+## [v0.20.0](releases/v0.20.0.md)
+
+모두 옵트인 기능이며 기본 출력과 PostgreSQL 17 스키마는 v0.19.0과 같습니다.
+
+- **오프라인 폐기 목록·목격자 공동서명·SD-JWT 확장**: `contracts createStatusList`와 `--status-list`로 W3C Bitstring Status List v1.0을 오프라인 검증합니다([폐기 목록](signing.md#status-list)). `contracts witnessCheckpoint`와 `verifyTransparency --checkpoint --quorum --compare-checkpoint`로 C2SP 다중 목격자 쿼럼과 분기(split-view)를 점검합니다([투명성 로그](signing.md#log)). `dte sd-sign`·`sd-disclose`·`sd-verify`는 배열 원소 선택 공개(`--disclose-array-field`)와 보유자 키 바인딩(`kb+jwt`)을 지원합니다([SD-JWT](signing.md#sd-jwt)).
+- **콜드체인 MKT·질량수지·대조 감사·분할 인도**: `sensorTraceAnomaly`에 `--mkt`, `--device-switch-audit`, `--dq-gate`를 더했습니다([센서 안내](sensor-benchmark.md#v0200-thermal)). `contracts massBalanceAudit`는 자동 보정 없이 `TransformationEvent` 질량 보존을 점검합니다([질량수지](epcis.md#mass-balance)). `partnerReconcile`·`snapshotRevisit`에 `--audit-resolution`, `trace`·`statusBasis`에 `--allow-split-handover`를 추가했습니다.
 
 ## [v0.19.0](releases/v0.19.0.md)
 

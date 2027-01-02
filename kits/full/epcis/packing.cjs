@@ -11,9 +11,11 @@ function clockSkew(value) {
   return Number(value);
 }
 
-function agreements({ packingAmount, packingRules, handover, clockSkewMs }) {
+function agreements({ packingAmount, packingRules, handover, allowSplitHandover, clockSkewMs }) {
   check([undefined, 'extra', 'total'].includes(packingAmount), 'packingAmount', 'extra or total');
   check(handover === undefined || typeof handover === 'boolean', 'handover', 'boolean');
+  check(allowSplitHandover === undefined || typeof allowSplitHandover === 'boolean', 'allowSplitHandover', 'boolean');
+  check(!allowSplitHandover || handover === true, 'allowSplitHandover', 'allowSplitHandover requires handover: true');
   check(clockSkewMs === undefined || (Number.isSafeInteger(clockSkewMs) && clockSkewMs > 0 && clockSkewMs <= 86400000),
     'clockSkewMs', '1..86400000 milliseconds');
   const byEvent = new Map();

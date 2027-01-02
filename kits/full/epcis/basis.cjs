@@ -89,7 +89,7 @@ function statusBasis(documents, options = {}) {
   const root = keyOf(expand(rootRaw, h.context[1]));
   const traceResult = trace(h, rootRaw, atParam, {
     inputAmount: options.inputAmount, packingAmount: options.packingAmount, packingRules: options.packingRules,
-    handover: options.handover, clockSkewMs: options.clockSkewMs,
+    handover: options.handover, allowSplitHandover: options.allowSplitHandover, clockSkewMs: options.clockSkewMs,
   });
 
   // Build scope of entities reached from root.

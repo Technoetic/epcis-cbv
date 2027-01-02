@@ -5,6 +5,7 @@
 | 하려는 일 | 쓰는 것 |
 |---|---|
 | 보낸 파일이 바뀌지 않았음을 확인하게 하기 | [서명](#sign) |
+| 증명서가 폐기·정지되지 않았는지 오프라인으로 확인하기 | [폐기 목록](#status-list) |
 | 기록을 나중에 끼워 넣거나 지우지 않았음을 보이기 | [투명성 로그](#log) |
 | 로트·일련번호를 숨긴 채 사건만 넘기기 | [가리기](#mask) |
 | 서명을 유지한 채 일부 필드만 빼고 넘기기 | [일부만 보여 주기](#sd-jwt) |
@@ -99,7 +100,21 @@ node scripts/epcis.cjs dte verify --file dte.json --verify-key ../my-keys/signin
 
 **덧붙은 `@context`.** `@context`는 필드 이름이 무엇을 뜻하는지 정합니다. W3C 규칙은 서명한 목록 뒤에 다른 것이 붙어도 서명을 맞는 것으로 봅니다. 그래서 `signature`는 `verified`이지만, 덧붙은 부분은 서명한 사람의 말이 아니므로 파일 전체를 믿지 않습니다. 보낸 쪽에서 원래 파일을 다시 받으세요.
 
-**폐지된 증명서.** 발행자는 이미 보낸 증명서를 `credentialStatus`에 적힌 목록에서 취소합니다. 이 도구는 인터넷에 연결하지 않으므로 그 목록을 보지 않고, 주소(`address`), 번호(`index`), 용도(`purpose`)만 알려 줍니다. 목록에서 폐지되지 않았음을 직접 확인했다면 `dte verify`나 `contracts verifyArtifact`에 `--status-checked`를 붙입니다. 확인했다는 말은 `notices`의 `CREDENTIAL_STATUS_STATED_BY_CALLER`로 남습니다.
+**폐지된 증명서.** 발행자는 이미 보낸 증명서를 `credentialStatus`에 적힌 목록에서 취소합니다. 이 도구는 인터넷에 연결하지 않으므로 원격 주소를 조회하지 않습니다. 대신 v0.20.0부터 로컬 파일로 전달한 [W3C Bitstring Status List v1.0](#status-list) 스냅샷을 `--status-list`로 오프라인 검증할 수 있습니다. 목록 파일 없이 직접 확인했다면 `--status-checked`를 붙이고, 그 사실은 `notices`의 `CREDENTIAL_STATUS_STATED_BY_CALLER`로 남습니다(`--status-list`와 `--status-checked`는 함께 쓸 수 없습니다).
+
+<a id="status-list"></a>
+### 오프라인 폐기·정지 목록 (W3C Bitstring Status List v1.0)
+
+`contracts createStatusList`로 [W3C Bitstring Status List v1.0](https://www.w3.org/TR/vc-bitstring-status-list/) 증명서를 만들고, `dte wrap`이나 `dte sd-sign`에 `--credential-status` JSON 파일을 넣어 발행합니다. 받는 쪽은 인터넷 없이 `--status-list`, `--status-list-key`(발행자 키와 다를 때), `--max-status-age-hours`(최대 허용 경과 시간)로 확인합니다.
+
+```sh
+node scripts/epcis.cjs contracts createStatusList --id https://example.org/status/rev-1 --issuer did:web:example.org --revoked 99 --valid-from 2026-12-26T00:00:00Z --sign-key ../my-keys/signing-key.pem --verification-method did:web:example.org#key-1 > status-list.json
+```
+
+- **압축 해제 상한**: GZIP 해제 크기를 2 MiB로 제한해 압축 해제 폭탄을 차단합니다(`TooLarge`).
+- **실패 닫힘 검증**: 비트가 1인 `revocation` 항목은 `CREDENTIAL_REVOKED`, `suspension` 항목은 `CREDENTIAL_SUSPENDED`, `--max-status-age-hours` 초과 스냅샷은 `STATUS_LIST_STALE`로 종료 코드 2를 반환합니다. 상태 목록의 발행자가 증명서 발행자와 다르면 `STATUS_LIST_ISSUER_DIFFERS` 경고와 함께 `authenticated: false`가 됩니다.
+- **군집 익명성 진단(Temporal Herd Privacy)**: 기본 목록 크기는 W3C 권장 하한인 131,072비트이며, 더 작은 목록(`STATUS_LIST_SMALL_HERD`)이나 폐기 비트가 1건뿐인 단일 폐기(`STATUS_LIST_SINGLETON_HERD`)는 반복 관찰 시 익명성이 약화될 수 있음을 `notices`와 `statusCheck.results[].privacy`에 알립니다.
+- **한계**: 호출자가 전달한 로컬 스냅샷 시점의 비트만 검사합니다. 그 이후 새로 발행된 폐기 목록은 자동으로 내려받지 않으므로 별도 경로로 최신 스냅샷을 갱신하고 `--max-status-age-hours`로 시효를 제한하세요.
 
 증명서에 이 도구가 뜻을 살피지 않은 항목이 더 있으면 `notices`의 `FIELDS_NOT_EVALUATED`에 이름이 나옵니다. 예를 들어 `termsOfUse`나 발행자가 직접 만든 `revoked`입니다. 이 알림은 `authenticated`를 바꾸지 않으니 내용을 직접 읽으세요.
 
@@ -167,6 +182,20 @@ node scripts/epcis.cjs contracts verifyTransparency --entry dte.json --receipt i
 ```
 
 거래처와 `rootHash`를 정해진 날마다 주고받아 두면 한쪽이 몰래 로그를 바꿀 수 없습니다. 항목마다 적힌 `recordedAt`은 v0.15.0에서 만든 로그부터 대표값에 들어가므로 나중에 고치면 드러납니다. v0.14.x 로그의 `recordedAt`은 보호되지 않습니다. 어느 쪽이든 로그를 만든 사람이 적은 시각입니다. 서명 없이 `--root`만으로 확인하면 `RECORDED_TIME_RESTS_ON_ROOT`가 함께 나옵니다. 그 로그를 이 도구가 만들었는지 대표값만으로는 알 수 없기 때문입니다.
+
+### 다중 목격자 공동서명과 분기(split-view) 탐지
+
+v0.20.0부터 독립 목격자(witness)가 [C2SP `tlog-checkpoint`](https://c2sp.org/tlog-checkpoint) 형식의 체크포인트에 Ed25519 공동서명을 붙이고(`contracts witnessCheckpoint`), 검증자는 운영자 키나 `--root`와 독립적으로 목격자 쿼럼(`--checkpoint`, `--witness-key`, `--quorum`)을 신뢰 앵커(`anchors: ["witness-quorum"]`)로 검증할 수 있습니다.
+
+```sh
+node -e "const c=require('node:crypto'),f=require('node:fs'),d='../my-keys/',k=c.generateKeyPairSync('ed25519');f.writeFileSync(d+'witness-key.pem',k.privateKey.export({type:'pkcs8',format:'pem'}),{flag:'wx',mode:0o600});f.writeFileSync(d+'witness-key.pub.pem',k.publicKey.export({type:'spki',format:'pem'}),{flag:'wx'})"
+node scripts/epcis.cjs contracts witnessCheckpoint --log log-2.json --origin example.org/epcis-log --witness-key ../my-keys/witness-key.pem --verification-method did:web:witness.example.org#key-1 > checkpoint.json
+node scripts/epcis.cjs contracts verifyTransparency --entry dte.json --receipt inclusion.json --checkpoint checkpoint.json --witness-key ../my-keys/witness-key.pub.pem --quorum 1
+```
+
+- **운영자 자가 서명 제외**: 로그 운영자의 키로 직접 붙인 목격자 서명은 `WITNESS_EQUALS_OPERATOR`로 경고하고 독립 쿼럼 수에서 제외합니다.
+- **분기(split-view) 및 롤백 탐지**: `witnessCheckpoint --previous-checkpoint`에 이전 체크포인트와 `--consistency` 증명을 주면 `treeSize` 역행이나 불일치 시 서명을 거부합니다. `verifyTransparency --compare-checkpoint`(크기가 다르면 `--compare-consistency` 포함)는 같은 `origin`에서 서로 다른 `rootHash`를 보인 분기를 `SPLIT_VIEW_EQUIVOCATION`(종료 코드 2)으로 탐지합니다.
+- **중계 로그 출처 표시**: 다른 저장소 기록을 중계해 담을 때는 `transparencyLog --relayed-from <원본>`을 지정합니다. 결과에 `relayedFrom`과 `RELAYED_ORIGIN_UNPROVEN` 알림이 남아 `recordedAt`이 원본 최초 수집 시각이 아님을 명시합니다.
 
 <a id="mask"></a>
 ## 5. 식별자를 가려서 넘기기
@@ -269,8 +298,10 @@ node scripts/epcis.cjs dte sd-verify --file sd-redacted.json --source kits/full/
 ### 알아 둘 것
 
 - 한 번 서명한 파일에서 만든 두 결과는 서명이 같습니다. 두 거래처가 서로 견주면 같은 원본에서 나온 것을 알 수 있습니다.
-- 목록의 원소 하나만 가린 파일과, 넘기는 쪽이 자기 키로 한 번 더 서명한 파일(`kb+jwt`)은 읽지 못합니다. `sd-verify`는 종료 코드 2로, `sd-disclose`는 1로 거절합니다. 발행자의 DID 문서와 폐지 목록도 찾지 않습니다. 폐지 목록을 직접 확인했으면 `dte verify`처럼 `--status-checked`를 주세요.
+- **배열 원소 선택 공개 (v0.20.0)**: `dte sd-sign --disclose-array-field epcList`로 목록(`epcList`, `childEPCs` 등)의 개별 원소를 `{"...": "<digest>"}` 자리표시자로 서명하고, `dte sd-disclose --hide "event[0].epcList[1]"`처럼 일부 원소만 가릴 수 있습니다. `--source` 대조는 공개된 원소가 원본 배열의 순서 보존 부분열인지 검증합니다.
+- **보유자 키 바인딩 `kb+jwt` (v0.20.0)**: `dte sd-sign --holder-key <보유자 공개키>`로 `cnf.jwk`를 서명하고, 넘기는 쪽이 `dte sd-disclose --kb-sign-key <보유자 개인키> --nonce <도전값> --audience <검증자 URI>`로 `kb+jwt`(`sd_hash` 결합)를 붙입니다. 받는 쪽은 `dte sd-verify --expected-nonce --expected-audience --require-key-binding`으로 보유자 서명과 `sd_hash`를 검증합니다.
+- **폐기 목록**: 발행자의 DID 문서와 원격 폐기 목록은 인터넷에서 찾지 않습니다. 로컬 목록 파일은 `--status-list`로, 직접 확인한 경우에만 `--status-checked`로 검증합니다.
 - 증명서 하나에 사건은 1,000개, 가릴 수 있는 필드는 100,000개, 파일은 64 MiB까지입니다.
 - v0.17.0에서 `sd-disclose`로 만든 파일을 이미 보냈다면 [v0.18.0 안내](releases/v0.18.0.md#v0170-options)를 읽으세요. 가린 필드의 이름과 개수가 파일에 적혀 있었습니다.
 
-쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0170)에 있습니다.
+쓰는 표준과 구현 근거는 [참고문헌](references.md#evidence-v0200)에 있습니다.

@@ -17,6 +17,7 @@ const { canonicalJson } = require('./dte.cjs');
 const { contentKey } = require('./hash.cjs');
 const { FOCUS_THRESHOLD, MIN_REFERENCE, focusOnlineDetect, intervalWeightedStatistics } = require('./sensor-focus.cjs');
 const { analyzePeriodicDefrost, pdrsLinearDetect, crossSensorCoherenceAudit } = require('./sensor-periodic.cjs');
+const { TEMP_UOMS, DEFAULT_EA_KJ_PER_MOL, THERMAL_LIMITS, computeMktAndBudget, auditDeviceSwitch, auditQualityStream } = require('./sensor-thermal.cjs');
 const { evaluateCooccurrenceNullControl } = require('./cooccurrence-stats.cjs');
 
 const COOCCURRENCE_CAVEAT =
@@ -1095,6 +1096,12 @@ function sensorTraceAnomaly(documents, options = {}) {
   const intervalWeighted = options.intervalWeighted === true;
   const periodicDefrost = options.periodicDefrost === true;
   const crossSensorDrift = options.crossSensorDrift === true;
+  const mkt = options.mkt === true;
+  const eaKj = options.eaKj === undefined ? undefined : Number(options.eaKj);
+  const mktMax = options.mktMax === undefined ? undefined : Number(options.mktMax);
+  const maxExcursionMinutes = options.maxExcursionMinutes === undefined ? undefined : Number(options.maxExcursionMinutes);
+  const deviceSwitchAudit = options.deviceSwitchAudit === true;
+  const dqGate = options.dqGate === true;
   const defrostFap = options.defrostFap === undefined ? 0.01 : Number(options.defrostFap);
   const driftThreshold = options.driftThreshold === undefined ? undefined : Number(options.driftThreshold);
   const windowSize = options.windowSize === undefined ? 4 : Number(options.windowSize);
@@ -1125,10 +1132,18 @@ function sensorTraceAnomaly(documents, options = {}) {
   check(Number.isFinite(defrostFap) && defrostFap > 0 && defrostFap < 1,
     'defrostFap', 'expected a number in (0, 1)', 'InvalidInput');
   if (options.driftThreshold !== undefined) {
-    check(crossSensorDrift, 'driftThreshold', 'driftThreshold requires crossSensorDrift', 'InvalidInput');
+    check(crossSensorDrift || deviceSwitchAudit, 'driftThreshold', 'driftThreshold requires crossSensorDrift or deviceSwitchAudit', 'InvalidInput');
   }
   check(driftThreshold === undefined || (Number.isFinite(driftThreshold) && driftThreshold > 0),
     'driftThreshold', 'expected a positive number', 'InvalidInput');
+  if (options.eaKj !== undefined || options.mktMax !== undefined || options.maxExcursionMinutes !== undefined) {
+    check(mkt, 'mkt', 'eaKj, mktMax and maxExcursionMinutes require mkt: true', 'InvalidInput');
+  }
+  check(eaKj === undefined || (Number.isFinite(eaKj) && eaKj > 0 && eaKj <= 500),
+    'eaKj', 'expected activation energy in (0, 500] kJ/mol', 'InvalidInput');
+  check(mktMax === undefined || Number.isFinite(mktMax), 'mktMax', 'expected a finite number', 'InvalidInput');
+  check(maxExcursionMinutes === undefined || (Number.isFinite(maxExcursionMinutes) && maxExcursionMinutes >= 0),
+    'maxExcursionMinutes', 'expected a non-negative number of minutes', 'InvalidInput');
   if (method === 'focus-online') {
     check(!scoreAxes, 'scoreAxes', 'scoreAxes is only supported with method knn', 'InvalidInput');
     check(Number.isSafeInteger(warmup) && warmup >= 3, 'warmup', 'expected an integer >= 3', 'InvalidInput');
@@ -1169,12 +1184,15 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const side of ['min', 'max']) check(limits[side] === undefined || Number.isFinite(limits[side]), side, 'expected a number', 'InvalidInput');
     check(limits.min === undefined || limits.max === undefined || limits.min <= limits.max, 'min', 'the lower limit is above the upper limit', 'InvalidInput');
   }
+  if (maxExcursionMinutes !== undefined) {
+    check(limits !== null, 'maxExcursionMinutes', 'maxExcursionMinutes requires --min or --max limits', 'InvalidInput');
+  }
   if (target !== undefined || baselineFrom !== undefined) {
     check(method === 'focus-online', 'method', 'target and baselineFrom require method focus-online', 'InvalidInput');
     check(target === undefined || baselineFrom === undefined, 'target', 'give target or baselineFrom, not both', 'InvalidInput');
     check(target === undefined || Number.isFinite(target), 'target', 'expected a number', 'InvalidInput');
   }
-  check((options.measurement === undefined && options.uom === undefined && options.component === undefined) || limits || target !== undefined,
+  check((options.measurement === undefined && options.uom === undefined && options.component === undefined) || limits || target !== undefined || mktMax !== undefined,
     'measurement', 'measurement, component and uom say what limits or a target apply to; give one of those too', 'InvalidInput');
 
   const h = loadHistory(documents, options);
@@ -2036,6 +2054,65 @@ function sensorTraceAnomaly(documents, options = {}) {
     if (!orderedSeriesForCross.length) tell(alerts, 'DEVICES_NOT_COMPARED', 'there is no series of a device that could be compared with another');
   }
   if (unitGapKeys.size) tell(alerts, 'MIXED_UNITS', 'one device reports one measurement in several units; those series were not scored');
+
+  // Opt-in v0.20.0 cold-chain Arrhenius MKT & cumulative excursion budget,
+  // deviceID-switch step/drift divergence audit, and auxiliary DQ stream gating.
+  let thermalAudit = null;
+  if (mkt) {
+    const tempSeries = orderedSeriesForCross.filter(s => TEMP_UOMS.has(s.uom) && applies(s));
+    if (mktMax !== undefined && options.uom === undefined) {
+      const tempUnits = [...new Set(tempSeries.map(s => s.uom))];
+      check(tempUnits.length <= 1, 'uom',
+        'temperature series appear in multiple units (' + tempUnits.join(', ') + '); state which unit --mkt-max is in with --uom', 'InvalidInput');
+      if (tempUnits.length === 1 && tempUnits[0] !== 'CEL') {
+        tell(alerts, 'LIMIT_UNIT_NOT_STATED',
+          `--mkt-max was compared as a number with temperatures in ${tempUnits[0]}, not CEL; state --uom explicitly`);
+      }
+    }
+    const thermalSeries = [];
+    for (const s of tempSeries) {
+      const mktPts = s.points.map(p => ({ t: p.t, v: p.value }));
+      const res = computeMktAndBudget(mktPts, s.uom, {
+        eaKj, mktMax, maxExcursionMinutes, timeGapFactor,
+        min: limits?.min, max: limits?.max,
+      });
+      const key = { type: s.type, component: s.component, uom: s.uom, deviceID: s.deviceID };
+      thermalSeries.push({ key, ...res });
+      for (const a of res.alerts || []) tell(alerts, a.reason, a.detail, key);
+    }
+    if (!thermalSeries.length) {
+      tell(alerts, 'MKT_NO_TEMPERATURE_SERIES', 'no ordered temperature series (CEL, FAH or KEL) was available for Arrhenius MKT calculation');
+    }
+    const verdict = thermalSeries.some(x => x.verdict === 'exceeded') ? 'exceeded'
+      : (!thermalSeries.length || thermalSeries.some(x => x.verdict === 'incomplete' || x.verdict === 'censored')) ? 'incomplete'
+      : (mktMax !== undefined || maxExcursionMinutes !== undefined) ? 'within'
+      : 'evaluated';
+    thermalAudit = {
+      schema: 'epcis/sensor-thermal-audit/1.0',
+      verdict,
+      eaKj: eaKj ?? DEFAULT_EA_KJ_PER_MOL,
+      mktMax: mktMax ?? null,
+      maxExcursionMinutes: maxExcursionMinutes ?? null,
+      series: thermalSeries,
+      limits: [...THERMAL_LIMITS],
+    };
+  }
+
+  let deviceSwitchResult = null;
+  if (deviceSwitchAudit) {
+    deviceSwitchResult = auditDeviceSwitch(
+      orderedSeriesForCross.map(s => ({ ...s, points: s.points.map(p => ({ t: p.t, v: p.value })) })),
+      { ...(driftThreshold !== undefined ? { stepThreshold: driftThreshold } : {}) },
+    );
+    for (const a of deviceSwitchResult.alerts || []) tell(alerts, a.reason, a.detail);
+  }
+
+  let dqGateResult = null;
+  if (dqGate) {
+    dqGateResult = auditQualityStream(events);
+    for (const a of dqGateResult.alerts || []) tell(alerts, a.reason, a.detail, undefined, a.count ?? 1);
+  }
+
   for (const a of anomalies) {
     if (a.reason !== 'UNIT_GAP') tell(alerts, 'ANOMALIES_FOUND', 'see anomalies', a.reason + ' ' + a.interval.start);
   }
@@ -2067,7 +2144,10 @@ function sensorTraceAnomaly(documents, options = {}) {
   // Without a stated one it depends on the unit; each group of the audit names its own.
   const usedThresholds = [...new Set((crossSensorAudit?.groups || []).map(g => g.driftThreshold))];
   const separated = { ...(periodicDefrost ? { periodicDefrost: true, defrostFap } : {}),
-    ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? (usedThresholds.length > 1 ? null : usedThresholds.length ? usedThresholds[0] : 1.5) } : {}) };
+    ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? (usedThresholds.length > 1 ? null : usedThresholds.length ? usedThresholds[0] : 1.5) } : {}),
+    ...(mkt ? { mkt: true, eaKj: eaKj ?? DEFAULT_EA_KJ_PER_MOL, ...(mktMax !== undefined ? { mktMax } : {}), ...(maxExcursionMinutes !== undefined ? { maxExcursionMinutes } : {}) } : {}),
+    ...(deviceSwitchAudit ? { deviceSwitchAudit: true } : {}),
+    ...(dqGate ? { dqGate: true } : {}) };
   const parameters = method === 'focus-online'
     ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
         ...(target !== undefined ? { target } : {}),
@@ -2104,6 +2184,9 @@ function sensorTraceAnomaly(documents, options = {}) {
     anomalies,
     ...(sourceAudit ? { sourceAudit } : {}),
     ...(crossSensorAudit ? { crossSensorAudit } : {}),
+    ...(thermalAudit ? { thermalAudit } : {}),
+    ...(deviceSwitchResult ? { deviceSwitchAudit: deviceSwitchResult } : {}),
+    ...(dqGateResult ? { dqGate: dqGateResult } : {}),
     ...(classification ? { classification } : {}),
     ...(scoreAxesSummary ? { scoreAxes: scoreAxesSummary } : {}),
     disclosure: queryWindowDisclosure({

@@ -548,6 +548,26 @@ node scripts/epcis.cjs contracts snapshotRevisit --before kits/full/examples/epc
 
 `partnerReconcile`은 내용이 어긋난 사건 말고도 한쪽에만 있는 사건과, 한쪽이 취소했는데 다른 쪽이 아직 쓰는 사건을 알립니다. `snapshotRevisit`은 새로 생기거나 새로 취소한 사건은 알리지 않고, 취소 기록 없이 사라지거나 되살아난 사건을 알립니다. `--fail-on-review`를 주면 확인할 것이 있을 때 2로 끝납니다. 한쪽에 사건이 하나도 없으면 견줄 수 없으므로 3으로 끝납니다. 이유와 할 일은 [결과 읽는 법](results.md#reconcile)에 있습니다.
 
+- **보존·카디널리티 감사 (`--audit-resolution`, v0.20.0)**: `partnerReconcile`과 `snapshotRevisit`에 `--audit-resolution`을 붙이면 `resolutionAudit` 블록이 추가됩니다. 양쪽 원시 사건이 누락 없이 분류되었는지 검증하는 보존 항등식(`allSidesConserved`, `partitionComplete`), 동일 이름공간 내 서로 다른 원시 표기·한정자가 하나의 정규 키로 충돌하는 N:1 모호성(`IDENTIFIER_CARDINALITY_AMBIGUOUS`), 4방향 근거 요약(`supported`/`refuted`/`inconclusive`/`conflict`), 그리고 오프라인 대조가 답하지 않는 경계(`notAnswered`)를 함께 보고합니다.
+
+<a id="mass-balance"></a>
+### 변환 질량수지 보존 게이트 (`massBalanceAudit`, v0.20.0)
+
+`contracts massBalanceAudit`는 유효한 `TransformationEvent`(같은 `transformationID` 묶음 포함)의 투입 합계와 산출 합계를 결정론적으로 대조합니다. 누락된 수량이나 공정 손실을 자동으로 추정·보정하지 않습니다.
+
+```sh
+node scripts/epcis.cjs contracts massBalanceAudit --file kits/full/examples/epcis/r7.json
+```
+
+- `--tolerance <분율>`: 허용 가능한 계통 오차 상한(0..0.5, 기본 0). 산출이 투입×(1+허용오차)를 넘으면 `MASS_BALANCE_EXCEEDS_INPUT`(`verdict: "conflict"`)을 알립니다.
+- `--min-yield <분율>`: 최소 수율 하한(0..1]. 산출/투입 비율이 그보다 낮으면 `MASS_BALANCE_YIELD_LOW`(`verdict: "yield_low"`)을 알립니다.
+- `--convert-units`: `GRM`↔`KGM`처럼 QUDT 표에 정의된 같은 차원의 물리 단위를 환산해 합산합니다. 일련번호 개수와 물리 단위(kg 등)는 섞어 환산하지 않고 `MASS_BALANCE_UNCOMPARABLE`로 보류합니다.
+- `--fail-on-review`: 알림이 있으면 종료 코드 2로 끝납니다. 결과에는 4방향 `evidenceSummary`와 물리적 계량 정확도·미기록 스크랩을 배제한 `notAnswered` 경계가 포함됩니다.
+
+### 분할 인도 수량 누적 (`--handover --allow-split-handover`, v0.20.0)
+
+기본 `--handover`는 같은 거래 번호·로트·단위에 출하 또는 입고 스캔이 둘 이상이면 중복 스캔일 가능성을 배제할 수 없어 `MULTIPLE_SCANS`로 보류합니다. 한 주문을 여러 차량·회차로 나눠 출하·입고하는 현장에서 명시적으로 누적 확인하려면 `trace`나 `contracts statusBasis`에 `--handover --allow-split-handover`를 함께 줍니다. 같은 포장 사건을 공유하거나 60초 이내에 같은 장소·업무 단계·수량으로 반복된 스캔은 중복 의심(`DUPLICATE_SCAN_SUSPECTED`)으로 합산하지 않고 차단합니다.
+
 <a id="null-control"></a>
 ### 우연히 함께 나온 짝 가려내기
 

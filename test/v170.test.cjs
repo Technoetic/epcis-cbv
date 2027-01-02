@@ -189,11 +189,12 @@ test('P0: SD-JWT verification fails closed on tampering, collisions, duplicates,
   assert.equal(badDiscRes.valid, false);
   assert.ok(badDiscRes.errors.some(e => e.code === 'INVALID_DISCLOSURE'));
 
-  // 8. Non-empty KB-JWT slot rejected offline
+  // 8. Malformed or unbound KB-JWT slot rejected offline (fails closed)
   const kbCompact = issued.compact + 'eyJhbGciOiJFZERTQSJ9.e30.sig';
   const kbRes = sdVerifyDte(kbCompact, { verifyKey: keys.publicKey, at: '2026-07-01T00:00:00Z' });
   assert.equal(kbRes.valid, false);
-  assert.ok(kbRes.errors.some(e => e.code === 'UNSUPPORTED_KB_JWT'));
+  assert.equal(kbRes.authenticated, false);
+  assert.ok(kbRes.errors.some(e => ['INVALID_KB_JWT', 'MISSING_HOLDER_CNF', 'KB_SD_HASH_MISMATCH'].includes(e.code)));
 
   // 9. Source modification detection on disclosed fields
   const alteredDoc = structuredClone(r7Doc);

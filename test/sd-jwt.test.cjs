@@ -295,14 +295,19 @@ test('hiding any field of a good event leaves it valid and says which rule was n
   assert.match(examples[0].rule, /expected objects/);
 });
 
-test('hidden elements of a list are refused, shown or not', () => {
+test('hidden elements of a list are supported when valid, and malformed placeholders are refused', () => {
   const element = Buffer.from(JSON.stringify(['0123456789abcdef', 'https://id.gs1.org/01/09521321000018/21/S2'])).toString('base64url');
   const ev = event(), listed = token(payload({ ...ev, epcList: [...ev.epcList, { '...': hashDisclosure(element) }] }));
-  for (const text of [listed, listed + element + '~']) {
-    const report = verify(text);
-    assert.deepEqual([report.valid, report.authenticated], [false, false]);
-    assert.ok(codes(report).includes('UNSUPPORTED_ARRAY_DISCLOSURE'));
-  }
+  const hiddenRes = verify(listed);
+  assert.deepEqual([hiddenRes.valid, hiddenRes.authenticated], [true, true]);
+  assert.equal(hiddenRes.reconstructed.credentialSubject[0].epcList.length, 1);
+  const shownRes = verify(listed + element + '~');
+  assert.deepEqual([shownRes.valid, shownRes.authenticated], [true, true]);
+  assert.equal(shownRes.reconstructed.credentialSubject[0].epcList.length, 2);
+  // Malformed array placeholder with extra sibling key fails closed
+  const bad = verify(token(payload({ ...ev, epcList: [{ '...': hashDisclosure(element), extra: 1 }] })));
+  assert.deepEqual([bad.valid, bad.authenticated], [false, false]);
+  assert.ok(codes(bad).includes('INVALID_ARRAY_DISCLOSURE'));
 });
 
 test('one digest in two places is refused, and names that the format needs are not signed', () => {
@@ -378,10 +383,13 @@ test('what breaks the format is refused, shown or not', () => {
   }
   assert.throws(() => hashDisclosure('YQ=='), { code: 'InvalidInput' });
   for (const digest of [7, null, 'YQ==', '']) assert.ok(codes(verify(token(payload({ ...event(), _sd: [digest] })))).includes('INVALID_SD_DIGEST'), String(digest));
-  // A file that is bound to the key of a receiver cannot be cut down again.
+  // A file that is bound to the key of a receiver cannot be cut down again,
+  // and a malformed or unbound KB-JWT fails closed.
   const bound = sign(r7).compact + 'e30.e30.AAAA';
   assert.throws(() => sdDisclose(bound, { hide: ['readPoint'] }), /key-binding/);
-  assert.deepEqual(codes(verify(bound)), ['UNSUPPORTED_KB_JWT']);
+  const boundReport = verify(bound);
+  assert.deepEqual([boundReport.valid, boundReport.authenticated], [false, false]);
+  assert.ok(codes(boundReport).some(c => ['INVALID_KB_JWT', 'MISSING_HOLDER_CNF', 'KB_SD_HASH_MISMATCH'].includes(c)));
 });
 
 test('the dates of the token count to the second', () => {
