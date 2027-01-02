@@ -1089,10 +1089,37 @@ const NUMBERS = ['value', 'meanValue', 'minValue', 'maxValue', 'percValue'];
 const isPresence = report => 'booleanValue' in report && (report.chemicalSubstance ?? report.microorganism) !== undefined;
 const isQuantity = (report, type) => !isPresence(report) && report.exception === undefined && lookup(type)?.entry.group === 'MeasurementType';
 
+const OBJECTIVE_PRESETS = Object.freeze({
+  alert: Object.freeze({
+    lossFocus: 'earliest_alarm_detection',
+    recommendedMethod: 'focus-online',
+    thresholds: Object.freeze({ knn: 2.2, 'focus-online': 8.5, 'pdrs-linear': 3.0 }),
+  }),
+  segment: Object.freeze({
+    lossFocus: 'interval_boundary_localization',
+    recommendedMethod: 'pdrs-linear',
+    thresholds: Object.freeze({ knn: 2.5, 'focus-online': 10, 'pdrs-linear': 3.5 }),
+  }),
+  score: Object.freeze({
+    lossFocus: 'continuous_severity_ranking',
+    recommendedMethod: 'knn',
+    thresholds: Object.freeze({ knn: 2.0, 'focus-online': 8.0, 'pdrs-linear': 2.8 }),
+  }),
+});
+
 function sensorTraceAnomaly(documents, options = {}) {
   const method = options.method === undefined ? 'knn' : options.method;
   check(['knn', 'focus-online', 'pdrs-linear'].includes(method), 'method',
     'expected knn, focus-online or pdrs-linear', 'InvalidInput');
+  const objective = options.objective;
+  check(objective === undefined || Object.hasOwn(OBJECTIVE_PRESETS, objective), 'objective',
+    'expected alert, segment or score', 'InvalidInput');
+  const evidenceAttribution = options.evidenceAttribution === true || options.knownAnomalies !== undefined;
+  const knownAnomalies = options.knownAnomalies;
+  if (knownAnomalies !== undefined) {
+    check(Array.isArray(knownAnomalies) && knownAnomalies.length <= 256, 'knownAnomalies',
+      'expected an array of at most 256 known anomaly entries', 'InvalidInput');
+  }
   const intervalWeighted = options.intervalWeighted === true;
   const periodicDefrost = options.periodicDefrost === true;
   const crossSensorDrift = options.crossSensorDrift === true;
@@ -1111,7 +1138,8 @@ function sensorTraceAnomaly(documents, options = {}) {
   const distanceName = options.distance || 'euclidean';
   const normalize = options.normalize || 'zscore';
   const threshold = options.threshold === undefined
-    ? (method === 'focus-online' ? FOCUS_THRESHOLD : method === 'pdrs-linear' ? 3.5 : 2.5)
+    ? (objective !== undefined ? OBJECTIVE_PRESETS[objective].thresholds[method]
+      : (method === 'focus-online' ? FOCUS_THRESHOLD : method === 'pdrs-linear' ? 3.5 : 2.5))
     : Number(options.threshold);
   const timeGapFactor = options.timeGapFactor === undefined ? 3 : Number(options.timeGapFactor);
   const warmup = options.warmup === undefined ? 6 : Number(options.warmup);
@@ -2113,6 +2141,89 @@ function sensorTraceAnomaly(documents, options = {}) {
     for (const a of dqGateResult.alerts || []) tell(alerts, a.reason, a.detail, undefined, a.count ?? 1);
   }
 
+  let attributionSummary = null;
+  if (evidenceAttribution) {
+    const seriesByKey = new Map(seriesOut.map(s => [JSON.stringify(s.key), s]));
+    const byRule = {};
+    const matchedIds = new Set();
+    let knownMatched = 0;
+    let novelCount = 0;
+    const normKnown = (knownAnomalies || []).map((item, idx) => {
+      const p = `knownAnomalies[${idx}]`;
+      check(item !== null && typeof item === 'object' && !Array.isArray(item), p,
+        'expected a known anomaly matcher object', 'InvalidInput');
+      const hasStart = item.start !== undefined && item.start !== null;
+      const hasEnd = item.end !== undefined && item.end !== null;
+      const reason = item.reason !== undefined && item.reason !== null ? item.reason : null;
+      const deviceID = item.deviceID !== undefined && item.deviceID !== null ? item.deviceID : null;
+      const type = item.type !== undefined && item.type !== null ? item.type : null;
+      check(reason !== null || deviceID !== null || type !== null || hasStart || hasEnd, p,
+        'known anomaly entry must specify at least one matcher field (reason, deviceID, type, start or end)', 'InvalidInput');
+      const start = hasStart ? instant(item.start, p + '.start') : null;
+      const end = hasEnd ? instant(item.end, p + '.end') : null;
+      check(start === null || end === null || start <= end, p, 'start must not be after end', 'InvalidInput');
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `known-${idx + 1}`,
+        reason,
+        deviceID,
+        type,
+        start,
+        end,
+      };
+    });
+    for (const a of anomalies) {
+      const ser = seriesByKey.get(JSON.stringify(a.key));
+      const baseMed = ser?.baseline?.median ?? (ser?.points?.length ? median(ser.points.map(p => p.value)) : null);
+      const ruleThreshold = a.reason === 'LIMIT_EXCEEDED' ? a.limit
+        : a.reason === 'TIME_GAP' ? timeGapFactor
+        : a.reason === 'UNIT_GAP' ? null
+        : threshold;
+      const ruleValue = a.reason === 'LIMIT_EXCEEDED' ? a.extreme : a.score;
+      const attr = {
+        rule: a.reason,
+        value: ruleValue ?? null,
+        threshold: ruleThreshold ?? null,
+        baseline: baseMed !== null ? round6(baseMed) : null,
+        score: a.score ?? null,
+        unit: a.key?.uom ?? null,
+        events: a.evidenceEventIDs || [],
+      };
+      if (knownAnomalies !== undefined) {
+        const aStart = instant(a.interval.start, 'anomaly.start');
+        const aEnd = instant(a.interval.end, 'anomaly.end');
+        const hits = normKnown.filter(k =>
+          (k.reason === null || k.reason === a.reason) &&
+          (k.deviceID === null || k.deviceID === a.key?.deviceID) &&
+          (k.type === null || k.type === a.key?.type) &&
+          (k.start === null || aEnd >= k.start) &&
+          (k.end === null || aStart <= k.end)).map(k => k.id);
+        attr.knownMatch = { matched: hits.length > 0, matchedIds: hits };
+        if (hits.length > 0) {
+          knownMatched++;
+          for (const id of hits) matchedIds.add(id);
+        } else {
+          novelCount++;
+        }
+      }
+      a.evidenceAttribution = attr;
+      byRule[a.reason] = (byRule[a.reason] || 0) + 1;
+    }
+    attributionSummary = {
+      totalAttributed: anomalies.length,
+      byRule,
+      ...(knownAnomalies !== undefined ? { knownMatched, novelCount, matchedIds: [...matchedIds].sort(compareText) } : {}),
+    };
+  }
+
+  const decisionObjective = objective !== undefined ? {
+    objective,
+    lossFocus: OBJECTIVE_PRESETS[objective].lossFocus,
+    recommendedMethod: OBJECTIVE_PRESETS[objective].recommendedMethod,
+    method,
+    thresholdApplied: threshold,
+    thresholdExplicit: options.threshold !== undefined,
+  } : null;
+
   for (const a of anomalies) {
     if (a.reason !== 'UNIT_GAP') tell(alerts, 'ANOMALIES_FOUND', 'see anomalies', a.reason + ' ' + a.interval.start);
   }
@@ -2147,7 +2258,9 @@ function sensorTraceAnomaly(documents, options = {}) {
     ...(crossSensorDrift ? { crossSensorDrift: true, driftThreshold: driftThreshold ?? (usedThresholds.length > 1 ? null : usedThresholds.length ? usedThresholds[0] : 1.5) } : {}),
     ...(mkt ? { mkt: true, eaKj: eaKj ?? DEFAULT_EA_KJ_PER_MOL, ...(mktMax !== undefined ? { mktMax } : {}), ...(maxExcursionMinutes !== undefined ? { maxExcursionMinutes } : {}) } : {}),
     ...(deviceSwitchAudit ? { deviceSwitchAudit: true } : {}),
-    ...(dqGate ? { dqGate: true } : {}) };
+    ...(dqGate ? { dqGate: true } : {}),
+    ...(objective !== undefined ? { objective } : {}),
+    ...(evidenceAttribution ? { evidenceAttribution: true } : {}) };
   const parameters = method === 'focus-online'
     ? { method, calculation: 'focus-online/2', warmup, minShift, scaleFloor, threshold, timeGapFactor,
         ...(target !== undefined ? { target } : {}),
@@ -2189,6 +2302,8 @@ function sensorTraceAnomaly(documents, options = {}) {
     ...(dqGateResult ? { dqGate: dqGateResult } : {}),
     ...(classification ? { classification } : {}),
     ...(scoreAxesSummary ? { scoreAxes: scoreAxesSummary } : {}),
+    ...(decisionObjective ? { decisionObjective } : {}),
+    ...(attributionSummary ? { attributionSummary } : {}),
     disclosure: queryWindowDisclosure({
       filtersApplied: [
         ...(options.root ? [{ param: 'root', value: options.root }] : []),

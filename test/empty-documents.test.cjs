@@ -94,6 +94,9 @@ function calls({ put, key, sdJwt }, doc) {
     partnerReconcile: [['contracts', 'partnerReconcile', '--left', file[1], '--right', file[1]], 3, 'NO_EVENTS'],
     snapshotRevisit: [['contracts', 'snapshotRevisit', '--before', file[1], '--after', file[1]], 3, 'NO_EVENTS'],
     judgmentStaleness: [['contracts', 'judgmentStaleness', '--judgment', put('judgment.json', require('../kits/full/epcis/lineage.cjs').judge([doc], { root: LOT })), ...file], 0, 'JUDGMENT_HAS_ALERTS'],
+    verifyChallenge: [['contracts', 'verifyChallenge', '--challenge', put('challenge.json', require('../kits/full/epcis/challenge.cjs').createChallenge({ id: 'https://example.org/challenges/empty-test', profile: 'compatible' })), ...file], 2, 'NO_EVENTS'],
+    resilienceAudit: [['contracts', 'resilienceAudit', ...file, ...root], 0, 'ROOT_NOT_OBSERVED'],
+    exportOcel2: [['contracts', 'exportOcel2', ...file], 0, 'NO_EVENTS'],
   };
 }
 
@@ -111,8 +114,8 @@ test('no command answers a document without an event with 0 and without a word',
     for (const group of ['contracts', 'dte']) {
       for (const command of Object.keys(commands[group])) {
         const { values } = accepted(group, command);
-        // verifyArtifact is about a signature, whatever was signed, and sd-disclose reads what sd-sign made.
-        if (['file', 'original', 'left', 'before'].some(x => values.includes(x)) && !['verifyArtifact', 'sd-disclose'].includes(command)) assert.ok(covered.includes(group + ' ' + command), command);
+        // verifyArtifact, auditOcel2, verifyUntp and auditLinkset read non-EPCIS artifacts, and sd-disclose reads what sd-sign made.
+        if (['file', 'original', 'left', 'before'].some(x => values.includes(x)) && !['verifyArtifact', 'sd-disclose', 'auditOcel2', 'verifyUntp', 'auditLinkset'].includes(command)) assert.ok(covered.includes(group + ' ' + command), command);
       }
     }
   }
@@ -186,7 +189,7 @@ test('every command that reads several documents names the empty one, and no oth
     assert.doesNotMatch(complete.err + complete.out, /NO_EVENTS/, call);
     compared++;
   }
-  assert.equal(compared, 34);
+  assert.equal(compared, 37);
   const plan = { schema: 'epcis-coverage-manifest/v1', sources: [{ id: 'a', plant: 'p', documentIndex: 0 }, { id: 'b', plant: 'p', documentIndex: 1 }], expected: [] };
   const coverage = await run(t, ['contracts', 'expectedEventCoverage', '--manifest', dir.put('plan.json', plan), '--file', more, '--file', none]);
   assert.match(coverage.err, /NO_EVENTS \([^()]*none\.json\)$/);

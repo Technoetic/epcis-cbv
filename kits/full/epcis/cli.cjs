@@ -21,10 +21,10 @@ const HELP = [
   '  epcis cbv list|lookup|validate|normalize|party|demo [--help]',
   '  epcis demo [--out new.html]',
   '  epcis validate --file document.json [--file another.json] [--target 1.2 | --cbv compliant|compatible]',
-  '  epcis hash --file document.json [--index 0]',
+  '  epcis hash --file document.json [--index 0] [--cbv-version 2.0|2.1|compare]',
   '  epcis trace --root URI [--at instant] [--as-of-record-time instant] [--input-amount extra|total] [--packing-amount extra|total | --packing-rules file] [--handover [--allow-split-handover]] [--clock-skew-ms N] [--disclosure] [--single-parent] [--lead-time] [--fail-on-review] (--file document.json ... | DB)',
   '  epcis query [--where query.json] [--effective] [--disclosure] [--budget-milestones] (--file document.json ... | DB)',
-  '  epcis fold --file document.json ... [--at instant] [--as-of-record-time instant]',
+  '  epcis fold --file document.json ... [--at instant] [--as-of-record-time instant] [--verify-leak-free]',
   '  epcis dl translate|validate|schemes [--help]',
   '  epcis dte wrap|verify|secret|mask|prove|sd-sign|sd-disclose|sd-verify [--help]',
   '  epcis contracts --help    recall scope, judgments, receipts, signatures, units and analysis',
@@ -38,7 +38,7 @@ const HELP = [
 ].join('\n');
 
 const flags = {
-  demo: ['out'], validate: ['file', 'target', 'cbv'], hash: ['file', 'index'],
+  demo: ['out'], validate: ['file', 'target', 'cbv'], hash: ['file', 'index', 'cbv-version'],
   trace: ['file', 'root', 'at', 'as-of-record-time', 'input-amount', 'packing-amount', 'packing-rules', 'handover', 'allow-split-handover', 'clock-skew-ms', 'disclosure', 'single-parent', 'lead-time', 'fail-on-review', 'envelope', 'budget-milestones'],
   query: ['file', 'where', 'effective', 'disclosure', 'envelope', 'budget-milestones'],
   capture: ['file', 'policy', 'cbv'], serve: ['port', 'cbv'],
@@ -120,11 +120,23 @@ function oldAddress(event, ext) {
 }
 
 // One row per event, so that one event nobody can hash does not hide the rest.
-function hashRow(event, ext, index) {
+function hashRow(event, ext, index, cbvVersion = '2.0') {
   if (event?.errorDeclaration) {
     return { index, status: 'declaration', reason: 'a declaration keeps the ID of the event it corrects, so there is nothing to compute' };
   }
   try {
+    if (cbvVersion === '2.1') {
+      const { eventHashCbv21 } = require('./untp-adapter.cjs');
+      const digest = eventHashCbv21(event, ext);
+      const foreign = digest.matches === null && /^ni:/i.test(event.eventID || '');
+      return { index, status: foreign ? 'unsupported' : digest.matches === null ? 'no-hash-id' : digest.matches ? 'match' : 'mismatch', ...digest,
+        ...(foreign && { path: 'eventID', reason: 'only SHA-256 IDs of CBV 2.1 can be compared in --cbv-version 2.1 mode' }) };
+    }
+    if (cbvVersion === 'compare') {
+      const { compareHashVersions } = require('./untp-adapter.cjs');
+      const cmp = compareHashVersions(event, ext);
+      return { index, status: cmp.identicalPreHash ? 'identical-prehash' : 'differs-prehash', ...cmp };
+    }
     const digest = eventHash(event, ext);
     const old = digest.matches !== true && oldAddress(event, ext);
     if (old) {
@@ -227,14 +239,16 @@ async function run(argv) {
     return nothingIn(files, docs);
   }
   if (command === 'hash') {
+    const cbvVersion = opts['cbv-version'] || '2.0';
+    check(['2.0', '2.1', 'compare'].includes(cbvVersion), 'cbv-version', 'expected 2.0, 2.1 or compare');
     const { events, ext } = envelope(docs[0], true);
     if (opts.index !== undefined) {
       check(/^(0|[1-9]\d*)$/.test(opts.index) && Number(opts.index) < events.length, 'index', 'out of range');
-      const row = hashRow(events[Number(opts.index)], ext, Number(opts.index));
+      const row = hashRow(events[Number(opts.index)], ext, Number(opts.index), cbvVersion);
       process.exitCode = hashExit([row]);
       return output(row);
     }
-    const rows = events.map((ev, i) => hashRow(ev, ext, i));
+    const rows = events.map((ev, i) => hashRow(ev, ext, i, cbvVersion));
     process.exitCode = hashExit(rows);
     output(rows);
     return nothingIn(files, docs);

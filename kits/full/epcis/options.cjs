@@ -76,6 +76,7 @@ const commands = {
       ['allow-split-handover', null, 'with --handover: sum distinct non-duplicate split deliveries or receipts on one transaction'],
       ['clock-skew-ms', 'N', 'check unpacking order near a departure within a measured 1..86400000 ms difference'],
       ['no-retracted', null, 'leave out things whose only evidence was declared wrong'],
+      ['completeness-census', null, 'add basis-share distribution, operational direct/inferred breakdown and entity-kind rollup'],
       REVIEW,
     ] },
     lineageLeadTime: { does: 'Time from the root to each product, along the recorded processes.', guide: 'docs/epcis.md#v080', options: [
@@ -266,6 +267,10 @@ const commands = {
       ['max-excursion-minutes', 'N', 'with --mkt and --min/--max: maximum cumulative minutes outside limits'],
       ['device-switch-audit', null, 'audit deviceID handoffs for step discontinuities and overlapping drift divergence'],
       ['dq-gate', null, 'audit auxiliary sensorReport.exception and calibration metadata quality flags'],
+      ['objective', 'alert|segment|score', 'decision-theoretic changepoint objective preset (applied only when --threshold is omitted)'],
+      ['evidence-attribution', null, 'attach per-rule structured attribution (rule, value, threshold, baseline, events) to every anomaly'],
+      ['known-anomalies', 'known.json', 'cross-check detected anomalies against a list of previously reviewed anomalies'],
+      ['format', 'json|prov-json', 'export format (default: json; prov-json includes sensor instrument and calibration provenance)'],
       AT, KNOWN_AT, CONTENT_ORDER, ENVELOPE, REVIEW,
     ] },
     massBalanceAudit: { does: 'Check deterministic input-output mass conservation on TransformationEvents without auto-repair.', guide: 'docs/epcis.md#mass-balance', options: [
@@ -278,6 +283,8 @@ const commands = {
 
     expectedEventCoverage: { does: 'Compare explicitly declared expected counts with attributed local EPCIS records.', guide: 'docs/expected-event-coverage.md', options: [
       ['manifest', 'coverage.json', 'declared sources, scopes and counts', 'required'], SOME_DOCS,
+      ['completeness-census', null, 'add status-share census and per-plant / per-bizStep rollups'],
+      ['prior-report', 'prev.json', 'compare against a prior expectedEventCoverage report to compute incremental delta'],
     ] },
     partnerReconcile: { does: 'Compare the EPCIS documents of two partners, separating explained differences from conflicts. Exit 3 if one side holds no event.', guide: 'docs/epcis.md#reconcile', options: [
       ['left', 'document.json', 'left-hand partner EPCIS document, up to 16', 'required repeat'],
@@ -295,6 +302,64 @@ const commands = {
       ['unit-tolerance', 'fraction', 'accepted share of an amount or sensor value, from 0 to below 1; counts have to be equal (default 0.001)'],
       ['audit-resolution', null, 'add self-verifying conservation, identifier cardinality and 4-way evidence audit'],
       ['format', 'json|prov-json', 'export format (default: json)'],
+      REVIEW,
+    ] },
+
+    // challenge, resilience, OCEL 2.0, UNTP & partition cutover (v0.21.0)
+    createChallenge: { does: 'Pin the current ruleset, rule files, assumption allowlist and verifier quorum into a sealed challenge spec.', guide: 'docs/epcis.md#challenge', options: [
+      ['id', 'URI', 'absolute URI identifier of the challenge spec', 'required'],
+      ['profile', 'compliant|compatible', 'CBV profile required by the challenge (default: compliant)'],
+      ['created', 'instant', 'creation timestamp (default: now)'],
+      ['packing-rules', 'rules.json', 'pin SHA-256 of this packing-rules JSON file'],
+      ['shacl-shapes', 'shapes.ttl', 'pin SHA-256 of this SHACL shapes file'],
+      ['context-allowlist', 'contexts.json', 'pin JSON array of permitted external @context URLs'],
+      ['permit-assumption', 'name', 'allow a named relaxation (allowLegacy, allowGuessable, allowSplitHandover, allowExtraContexts, allowUnsignedReceipt)', 'repeat'],
+      ['max-clock-skew-ms', 'N', 'maximum permitted clock-skew-ms assumption'],
+      ['max-unit-tolerance', 'fraction', 'maximum permitted unit-tolerance assumption'],
+      ['max-mass-tolerance', 'fraction', 'maximum permitted mass-tolerance assumption'],
+      ['require-verifier', 'name', 'independent verifier required in the cross-check matrix (default: node-native)', 'repeat'],
+      ['quorum', 'N', 'minimum passing required verifiers (default: all required verifiers)'],
+    ] },
+    verifyChallenge: { does: 'Verify an untrusted partner submission against a verifier-pinned challenge spec and multi-verifier matrix.', guide: 'docs/epcis.md#challenge', options: [
+      ['challenge', 'challenge.json', 'verifier-pinned challenge spec created by createChallenge', 'required'],
+      ['receipt', 'receipt.json', 'submitted validation receipt'],
+      SOME_DOCS,
+      ['packing-rules', 'rules.json', 'submitted packing-rules JSON file when pinned by the challenge'],
+      ['shacl-shapes', 'shapes.ttl', 'submitted SHACL shapes file when pinned by the challenge'],
+      ['assumptions', 'assumptions.json', 'JSON declaring relaxations and tolerance caps used by the submission'],
+      ['verifier-report', 'report.json', 'offline independent verifier report (e.g. Python SHACL or PostgreSQL replay JSON)', 'repeat'],
+      ...CHECK_SIGNATURE.slice(0, -1),
+      REVIEW,
+    ] },
+    resilienceAudit: { does: 'Audit single-event deletion bottlenecks on a trace and optionally verify bitemporal future-perturbation invariance.', guide: 'docs/epcis.md#resilience', options: [
+      ROOT, DOCS, AT, KNOWN_AT,
+      ['verify-leak-free', null, 'also inject synthetic post-cutoff events and prove foldState digest invariance'],
+      ['top-k', 'N', 'number of highest-impact bottleneck events to list (default 10)'],
+      REVIEW,
+    ] },
+    exportOcel2: { does: 'Export local EPCIS 2.0 histories deterministically into standard OCEL 2.0 JSON.', guide: 'docs/epcis.md#ocel2', options: [
+      DOCS, AT, KNOWN_AT,
+      ['include-retracted', null, 'include original events later retracted by ErrorDeclaration'],
+    ] },
+    auditOcel2: { does: 'Lint an OCEL 2.0 JSON log offline for orphan links, undeclared types, timestamp order and O2O cycles.', guide: 'docs/epcis.md#ocel2', options: [
+      ['file', 'log.ocel.json', 'OCEL 2.0 JSON file to audit', 'required'],
+      REVIEW,
+    ] },
+    verifyUntp: { does: 'Verify an offline UNTP DigitalProductPassport (DPP) or DigitalConformityCredential (DCC) envelope and cross-links.', guide: 'docs/signing.md#untp-dpp-dcc', options: [
+      ['file', 'credential.json', 'UNTP DPP or DCC JSON-LD credential file', 'required'],
+      ['dte', 'dte.json', 'offline DTE or EPCIS document to cross-check against a DPP', 'repeat'],
+      ['dpp', 'dpp.json', 'offline DPP credential to cross-check against a DCC'],
+      ...CHECK_SIGNATURE, STATUS, ...STATUS_LIST,
+      REVIEW,
+    ] },
+    auditLinkset: { does: 'Audit an RFC 9264 application/linkset+json / UNTP Identity Resolver document offline.', guide: 'docs/signing.md#untp-dpp-dcc', options: [
+      ['file', 'linkset.json', 'RFC 9264 linkset JSON file', 'required'],
+      ['credential', 'cred.json', 'offline DPP/DTE/DCC credential to cross-check against linkset hrefs and anchors', 'repeat'],
+      ['allow-http', null, 'do not warn on unencrypted http:// target hrefs'],
+      REVIEW,
+    ] },
+    partitionCutoverAudit: { does: 'Verify PostgreSQL 17 partition range tiling, empty DEFAULT spillover and row-count/checksum parity before cutover.', guide: 'docs/epcis.md#partition-cutover', options: [
+      ['manifest', 'partitions.json', 'partition inventory JSON manifest (epcis/partition-inventory/1.0)', 'required'],
       REVIEW,
     ] },
 
@@ -395,6 +460,7 @@ const commands = {
   fold: {
     '': { does: 'The events that hold after every correction and withdrawal, as of a moment.', guide: 'docs/epcis.md#fold', options: [
       DOCS, AT, KNOWN_AT, CONTENT_ORDER,
+      ['verify-leak-free', null, 'inject synthetic post-cutoff perturbations and prove byte-invariance of stateDigest'],
     ] },
   },
 };

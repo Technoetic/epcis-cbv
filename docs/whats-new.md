@@ -2,7 +2,14 @@
 
 최신 버전부터 적었습니다. 자세한 내용은 버전 제목의 릴리스 안내에 있습니다. 설치한 플러그인을 올리는 방법은 [설치와 이전](rename.md#update)을 보세요.
 
-**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0, v0.18.0, v0.18.1, v0.18.2, v0.18.3, v0.19.0**입니다. PostgreSQL 17 스키마는 v0.6.0부터 v0.17.0까지 바뀌지 않았고, v0.18.0에서 Full 키트의 스키마가 바뀌었습니다. v0.18.1부터 v0.20.0까지는 스키마를 바꾸지 않습니다.
+**기존 결과가 달라질 수 있는 버전은 v0.9.0, v0.11.0, v0.12.1, v0.15.0, v0.16.0, v0.18.0, v0.18.1, v0.18.2, v0.18.3, v0.19.0**입니다. PostgreSQL 17 스키마는 v0.6.0부터 v0.17.0까지 바뀌지 않았고, v0.18.0에서 Full 키트의 스키마가 바뀌었습니다. v0.18.1부터 v0.21.0까지는 스키마를 바꾸지 않습니다.
+
+## [v0.21.0](releases/v0.21.0.md)
+
+모두 옵트인 기능이며 기본 출력, 기존 CBV 2.0 규칙 해시(`RULE_FILES`), PostgreSQL 17 스키마는 v0.20.0과 같습니다.
+
+- **비신뢰 내보내기 검증·회복력 감사**: `contracts createChallenge`·`verifyChallenge`로 검증자 고정 규칙·파일 해시·가정 허용 목록과 다중 검증기 교차 행렬을 점검합니다([챌린지 검증](epcis.md#challenge)). `fold --verify-leak-free`와 `contracts resilienceAudit`으로 이중시점 미래 섭동 누수 없음과 단일 사건 삭제 단일 장애점(SPOF)을 감사합니다([회복력 감사](epcis.md#resilience)).
+- **OCEL 2.0·UNTP DPP/DCC/Linkset·CBV 2.1·파티션 컷오버·이상 근거 귀속**: `contracts exportOcel2`·`auditOcel2`로 OCEL 2.0 JSON 내보내기와 구조 린트를 제공합니다([OCEL 2.0](epcis.md#ocel2)). `contracts verifyUntp`·`auditLinkset`과 `hash --cbv-version 2.1|compare`로 오프라인 UNTP DPP/DCC·RFC 9264 Linkset·CBV 2.1 초안 해시 차이를 점검합니다([UNTP·Linkset](signing.md#untp-dpp-dcc)). `contracts partitionCutoverAudit`으로 PG 17 파티션 타일링 컷오버를 증명하고([파티션 컷오버](epcis.md#partition-cutover)), `expectedEventCoverage`·`statusBasis`에 `--completeness-census`, `sensorTraceAnomaly`에 `--objective`, `--evidence-attribution`, `--known-anomalies`, 계측기 출처 `--format prov-json`을 더했습니다([이상 귀속](sensor-benchmark.md#v0210-attribution)).
 
 ## [v0.20.0](releases/v0.20.0.md)
 

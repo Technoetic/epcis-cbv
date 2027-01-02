@@ -135,7 +135,67 @@ function together(rows, asOf) {
   });
 }
 
-function expectedEventCoverage(manifest, documents) {
+const STATUS_ORDER = ['present', 'missing', 'ambiguous', 'not_expected', 'unread', 'not_known'];
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const round6 = n => Number(n.toFixed(6));
+
+function buildCoverageCensus(scopes, priorReport, totalRecords) {
+  const total = scopes.length;
+  const statusDistribution = {};
+  for (const st of STATUS_ORDER) {
+    const count = scopes.filter(s => s.status === st).length;
+    statusDistribution[st] = { count, share: total > 0 ? round6(count / total) : null };
+  }
+  const byPlantMap = new Map();
+  const byStepMap = new Map();
+  for (const s of scopes) {
+    if (!byPlantMap.has(s.plant)) byPlantMap.set(s.plant, { plant: s.plant, scopes: 0, observed: 0, expectedKnown: 0, statuses: {} });
+    const pl = byPlantMap.get(s.plant);
+    pl.scopes++;
+    pl.observed += s.observed;
+    if (s.expectedCount !== null) pl.expectedKnown += s.expectedCount;
+    pl.statuses[s.status] = (pl.statuses[s.status] || 0) + 1;
+
+    if (!byStepMap.has(s.bizStep)) byStepMap.set(s.bizStep, { bizStep: s.bizStep, scopes: 0, observed: 0, statuses: {} });
+    const bs = byStepMap.get(s.bizStep);
+    bs.scopes++;
+    bs.observed += s.observed;
+    bs.statuses[s.status] = (bs.statuses[s.status] || 0) + 1;
+  }
+  const census = {
+    totalScopes: total,
+    statusDistribution,
+    byPlant: [...byPlantMap.values()].sort((a, b) => compareText(a.plant, b.plant)),
+    byBizStep: [...byStepMap.values()].sort((a, b) => compareText(a.bizStep, b.bizStep)),
+  };
+  if (priorReport !== undefined) {
+    object(priorReport, 'priorReport');
+    check(priorReport.schema === 'epcis-expected-event-coverage/v1' && Array.isArray(priorReport.scopes),
+      'priorReport', 'expected a prior epcis-expected-event-coverage/v1 report', 'InvalidInput');
+    const priorById = new Map(priorReport.scopes.map(s => [s.id, s]));
+    const scopesResolved = [];
+    const scopesRegressed = [];
+    for (const s of scopes) {
+      const prev = priorById.get(s.id);
+      if (!prev) continue;
+      if (prev.status !== 'present' && s.status === 'present') scopesResolved.push(s.id);
+      else if (prev.status === 'present' && s.status !== 'present') scopesRegressed.push(s.id);
+    }
+    const recordsBefore = Number.isSafeInteger(priorReport.records) ? priorReport.records : 0;
+    census.incrementalDelta = {
+      recordsBefore,
+      recordsAfter: totalRecords,
+      recordsAdded: totalRecords - recordsBefore,
+      scopesBefore: priorReport.scopes.length,
+      scopesAfter: total,
+      scopesResolved: scopesResolved.sort(compareText),
+      scopesRegressed: scopesRegressed.sort(compareText),
+    };
+  }
+  return census;
+}
+
+function expectedEventCoverage(manifest, documents, options = {}) {
   const { asOf, sources, expected } = normalize(manifest, documents);
   const { reads, rows, prefixes } = read(sources, documents);
   // A copy without an ID that differs in some other field is counted as one more event.
@@ -231,11 +291,13 @@ function expectedEventCoverage(manifest, documents) {
   // treated as empty or used to change a scope's denominator.
   for (const source of reads) if (source.status === 'unread' && !expected.some(s => s.plant === source.plant))
     incompleteReasons.push({ source: source.id, code: 'unread_source_outside_scope' });
+  const wantsCensus = options.completenessCensus === true || options.priorReport !== undefined;
   return { schema: 'epcis-expected-event-coverage/v1', manifestSchema: VERSION,
     asOfRecordTime: manifest.asOfRecordTime ?? null, sourceAttribution: 'declared_manifest_only',
     eventBasis: 'raw_original_assertions_not_effective_state',
     verdict: findings.length ? 'fail' : incompleteReasons.length ? 'incomplete' : 'pass',
     sources: reads, scopes, findings, incompleteReasons, records: rows.length, declarationRecords: rows.filter(x => x.event.errorDeclaration).length,
+    ...(wantsCensus ? { completenessCensus: buildCoverageCensus(scopes, options.priorReport, rows.length) } : {}),
     caveat: 'Declared local coverage only. No inferred expectations, plant ownership, effective shipment state or physical completeness. Scopes may share events; no aggregate denominator or coverage is inferred.' };
 }
 module.exports = { expectedEventCoverage };

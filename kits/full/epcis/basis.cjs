@@ -319,6 +319,45 @@ function statusBasis(documents, options = {}) {
   const alerts = [...traceResult.alerts, ...(retractedEntities.length ? [entry('ONLY_RETRACTED_EVIDENCE', retractedEntities)] : [])];
   const notices = [...traceResult.notices, ...(weakBasisEntities.length ? [entry('STATE_WITHOUT_DIRECT_SCAN', weakBasisEntities)] : [])];
 
+  let completenessCensus = null;
+  if (options.completenessCensus === true) {
+    const total = entities.length;
+    const round6 = n => Number(n.toFixed(6));
+    const basisShares = Object.fromEntries(BASIS_LADDER.map(b => [b.basis, {
+      count: countsByBasis[b.basis],
+      share: total > 0 ? round6(countsByBasis[b.basis] / total) : null,
+    }]));
+    const shippedEntities = entities.filter(e => e.operationalRoles.shipped);
+    const receivedEntities = entities.filter(e => e.operationalRoles.received);
+    const byKind = {};
+    for (const e of entities) {
+      if (!byKind[e.kind]) byKind[e.kind] = { total: 0, directConfirmed: 0, inferredOnly: 0, retractedOnly: 0 };
+      byKind[e.kind].total++;
+      if (e.directConfirmed) byKind[e.kind].directConfirmed++;
+      if (e.inferredOnly) byKind[e.kind].inferredOnly++;
+      if (e.retractedOnly) byKind[e.kind].retractedOnly++;
+    }
+    completenessCensus = {
+      basisShares,
+      operationalBreakdown: {
+        shipped: {
+          total: shippedEntities.length,
+          direct: shippedEntities.filter(e => e.operationalRoles.shipmentBasis === 'direct-serial-observation' ||
+            e.operationalRoles.shipmentBasis === 'direct-class-observation').length,
+          inferred: shippedEntities.filter(e => e.operationalRoles.shipmentBasis === 'aggregation-inferred').length,
+        },
+        received: {
+          total: receivedEntities.length,
+          direct: receivedEntities.filter(e => e.operationalRoles.receiptBasis === 'direct-serial-observation' ||
+            e.operationalRoles.receiptBasis === 'direct-class-observation').length,
+          inferred: receivedEntities.filter(e => e.operationalRoles.receiptBasis === 'aggregation-inferred').length,
+        },
+        persistentFlagged: entities.filter(e => e.operationalRoles.persistentFlagged).length,
+      },
+      byKind,
+    };
+  }
+
   return {
     schema: 'epcis/status-basis/2.0',
     root,
@@ -335,6 +374,7 @@ function statusBasis(documents, options = {}) {
     ladder: BASIS_LADDER.map(({ basis, rank, direct, meaning }) => ({ basis, rank, direct, meaning })),
     countsByBasis,
     summary,
+    ...(completenessCensus ? { completenessCensus } : {}),
     weakBasisEntities,
     retractedEntities,
     entities,
